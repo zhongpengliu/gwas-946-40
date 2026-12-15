@@ -35,13 +35,17 @@ rule s03_admixture_k:
     shell:
         r"""
         set -euo pipefail
-        mkdir -p {S03_ADM} $(dirname {log})
-        cd {S03_ADM}
+        wdir="{S03_ADM}/work_k{wildcards.k}"
+        rm -rf "$wdir" && mkdir -p "$wdir" {S03_ADM} $(dirname {log})
+        cd "$wdir"
         ln -sf {input.bed} {PRE}.ld_core.bed
         ln -sf {input.bim} {PRE}.ld_core.bim
         ln -sf {input.fam} {PRE}.ld_core.fam
         {SING} admixture --cv -s {params.seed} -j{threads} {PRE}.ld_core.bed {wildcards.k} > {output.alog} 2>&1
+        mv -f {PRE}.ld_core.{wildcards.k}.Q {output.qmat}
+        mv -f {PRE}.ld_core.{wildcards.k}.P {output.pmat}
         cp -f {output.alog} {log}
+        rm -rf "$wdir"
         """
 
 

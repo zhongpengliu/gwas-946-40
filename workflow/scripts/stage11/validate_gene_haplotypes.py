@@ -72,6 +72,8 @@ def main():
     min_hap = int(gcfg["min_hap_samples"])
     miss_cut = float(gcfg["untyped_miss_cut"])
     dp_cut = float(gcfg["untyped_dp_cut"])
+    up_bp = int(gcfg.get("gene_up_bp", 2000))
+    down_bp = int(gcfg.get("gene_down_bp", 1000))
 
     fam_iids = [l.split()[1] for l in open(args.clean_fam, encoding="utf-8") if l.strip()]
     idx_map = {iid: i for i, iid in enumerate(fam_iids)}
@@ -101,13 +103,18 @@ def main():
     if Path(args.top_genes).is_file():
         for r in csv.DictReader(open(args.top_genes, newline="", encoding="utf-8"), delimiter="\t"):
             if r["Is_TE"] == "No" and r["QTL_ID"] not in {t["QTL_ID"] for t in targets}:
+                st_g, en_g, strand = int(r["Start"]), int(r["End"]), r.get("Strand", "+")
+                lo_p = max(1, st_g - down_bp) if strand == "-" else max(1, st_g - up_bp)
+                hi_p = en_g + up_bp if strand == "-" else en_g + down_bp
                 targets.append({"QTL_ID": r["QTL_ID"], "Gene_ID": r["Gene_ID"], "Symbol": r["Known_Symbol"],
-                                "Chrom": f"Chr{r['CHR']}", "Start": int(r["Start"]), "End": int(r["End"])})
+                                "Chrom": f"Chr{r['CHR']}", "Start": st_g, "End": en_g,
+                                "Prom_Start": lo_p, "Prom_End": hi_p})
                 seen_g.add(r["Gene_ID"])
     for anc in (cfg.get("finemapping", {}).get("conditional_anchors", []) or []):
         if anc["gene_id"] not in seen_g:
             targets.append({"QTL_ID": f"Anchor_{anc['name']}", "Gene_ID": anc["gene_id"], "Symbol": anc["name"],
-                            "Chrom": anc["chrom"], "Start": int(anc["start"]), "End": int(anc["end"])})
+                            "Chrom": anc["chrom"], "Start": int(anc["start"]), "End": int(anc["end"]),
+                            "Prom_Start": max(1, int(anc["start"]) - up_bp), "Prom_End": int(anc["end"]) + down_bp})
 
     strat_lines = ["QTL_ID\tGene_ID\tSymbol\tSubpop_Stratum\tHap_Group\tN\tMean_Trait\tSD_Trait\tTrait_Name\n"]
     con_lines = ["QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tHap_List\tOverall_Raw_P\tQK_Net_Contrast_P\tWithin_Subpop_Notes\n"]
@@ -118,6 +125,12 @@ def main():
         cmd = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
                "-s", s_csv, "-r", reg, "-f", "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:%DP]\n", args.raw_vcf]
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+        # Fallback to strand-aware [up 2kb, down 1kb] promoter+gene window when gene body has 0 raw SNPs
+        if not res.stdout.strip() and "Prom_Start" in t:
+            reg_p = f"{t['Chrom']}:{t['Prom_Start']}-{t['Prom_End']}"
+            cmd_p = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
+                     "-s", s_csv, "-r", reg_p, "-f", "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:%DP]\n", args.raw_vcf]
+            res = subprocess.run(cmd_p, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
 
         samp_calls = defaultdict(list)
         samp_miss = defaultdict(int)

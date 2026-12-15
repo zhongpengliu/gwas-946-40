@@ -24,6 +24,9 @@ localrules: all, target_qc, target_stage04, target_gwas, target_consensus
 
 rule all:
     input:
+        f"{S04_OUT}/gwas_lambda_qc.tsv",
+        f"{S04_OUT}/AllTraits_CampA_Overview.tsv",
+        expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_manhattan.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
         f"{OUT}/ALL40_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
         f"{OUT}/ALL40_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
 

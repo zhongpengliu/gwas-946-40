@@ -19,6 +19,7 @@ def main():
     p.add_argument("--gwas-tsv", required=True)
     p.add_argument("--bfile", required=True)
     p.add_argument("--qc-json", required=True)
+    p.add_argument("--trait-file", default="", help="Optional per-trait 2-col phenotype file to subset LD & N to non-missing samples")
     p.add_argument("--susie-dir", required=True)
     p.add_argument("--plink", required=True)
     p.add_argument("--L", type=int, default=5)
@@ -58,6 +59,21 @@ def main():
 
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     n_samples = int(qc["n_samples"])
+    non_miss_iids = []
+    if args.trait_file and Path(args.trait_file).is_file():
+        fam_map = {}
+        fam_p = Path(args.bfile + ".fam")
+        if fam_p.is_file():
+            for ln in fam_p.read_text(encoding="utf-8").splitlines():
+                ps = ln.split()
+                if len(ps) >= 2:
+                    fam_map[ps[1]] = ps[0]
+        for ln in Path(args.trait_file).read_text(encoding="utf-8").splitlines():
+            ps = ln.split()
+            if len(ps) >= 2 and ps[1] not in ("NA", "NaN", "nan", "") and ps[0] in fam_map:
+                non_miss_iids.append((fam_map[ps[0]], ps[0]))
+        if len(non_miss_iids) >= 15:
+            n_samples = len(non_miss_iids)
 
     # Index GWAS summary stats (BETA, SE, A1 effect allele)
     gwas_idx = {}
@@ -100,11 +116,15 @@ def main():
         tmpd = Path(tempfile.mkdtemp(prefix="susie_w_"))
         try:
             bpref = tmpd / "reg"
-            subprocess.run(
-                [args.plink, "--bfile", args.bfile, "--chr", str(ch), "--from-bp", str(st), "--to-bp", str(en),
-                 "--maf", str(args.min_maf), "--recode", "A", "--keep-allele-order", "--allow-no-sex", "--out", str(bpref)],
-                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
+            plink_cmd = [
+                args.plink, "--bfile", args.bfile, "--chr", str(ch), "--from-bp", str(st), "--to-bp", str(en),
+                "--maf", str(args.min_maf), "--recode", "A", "--keep-allele-order", "--allow-no-sex", "--out", str(bpref),
+            ]
+            if len(non_miss_iids) >= 15:
+                keep_f = tmpd / "keep_nonmiss.txt"
+                keep_f.write_text("\n".join(f"{fid}\t{iid}" for fid, iid in non_miss_iids) + "\n", encoding="utf-8")
+                plink_cmd.extend(["--keep", str(keep_f)])
+            subprocess.run(plink_cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             raw_path = Path(str(bpref) + ".raw")
             if not raw_path.is_file():
                 meta = {"window": wname, "QTL_ID": qid, "n_snps": 0, "n_credible_sets": 0, "max_pip": 0.0, "status": "EMPTY_REGION"}

@@ -78,7 +78,14 @@ def main():
                 if snp not in bim_map:
                     continue
                 chrom, bp, a1, a2 = bim_map[snp]
-                beta = ps[1]
+                # PLINK --recode 12 codes .bim A1 as 1 and A2 as 2; EMMAX regresses on count of '2' (A2).
+                # Negate BETA so standardized BETA/STAT always reflect the effect of A1 (matching GEMMA & rMVP).
+                try:
+                    beta_val = -float(ps[1])
+                    beta = f"{beta_val:.8g}"
+                except ValueError:
+                    beta_val = None
+                    beta = ps[1]
                 se = ps[2]
                 p_str = ps[-1]
                 try:
@@ -88,7 +95,10 @@ def main():
                 if not math.isfinite(pval) or pval < 0 or pval > 1:
                     continue
                 pval = max(pval, 1e-300)
-                stat = f"{float(beta)/float(se):.6g}" if se not in ("0", "NA", "nan") else "NA"
+                try:
+                    stat = f"{beta_val/float(se):.6g}" if (beta_val is not None and se not in ("0", "NA", "nan")) else "NA"
+                except Exception:
+                    stat = "NA"
                 rows.append((snp, chrom, bp, a1, a2, beta, se, pval, stat, args.model))
 
     elif args.model == "gemma_lmm":

@@ -917,7 +917,7 @@ def draw_tiered_manhattan_on_ax(
     # Render local legend FIRST (if requested) so we measure its exact forbidden rectangle!
     legend_rect_ax = None
     if draw_local_legend:
-        handles = make_tier_legend_handles(selected_tiers, show_interchr_ld, counts_by_key=by_key)
+        handles = make_tier_legend_handles(selected_tiers, show_interchr_ld, bonf_y=bonf_y, peff_y=peff_y, counts_by_key=by_key)
         leg = ax.legend(handles=handles, loc="upper right", fontsize=7.2, ncol=2, frameon=True, facecolor="white", framealpha=0.94)
         ax.figure.canvas.draw()
         r_px = leg.get_window_extent(ax.figure.canvas.get_renderer())
@@ -962,7 +962,7 @@ def draw_tiered_manhattan_on_ax(
     return by_key, number_key_rows, y_tf.active
 
 
-def make_tier_legend_handles(selected_tiers, show_interchr_ld, counts_by_key=None):
+def make_tier_legend_handles(selected_tiers, show_interchr_ld, bonf_y=7.91, peff_y=6.92, counts_by_key=None):
     handles = []
     for t in sorted(selected_tiers):
         pkey = "Tier {}".format(t)
@@ -984,8 +984,8 @@ def make_tier_legend_handles(selected_tiers, show_interchr_ld, counts_by_key=Non
                 mlines.Line2D([], [], color=st["peak_color"], marker=st["marker"], linestyle="None",
                               markersize=7.2, markeredgecolor="white", markeredgewidth=0.5, label=lbl)
             )
-    handles.append(mlines.Line2D([], [], color="#C62828", ls="--", lw=1.0, label="Bonferroni (7.91)"))
-    handles.append(mlines.Line2D([], [], color="#546E7A", ls=":", lw=0.95, label="M_eff (6.92)"))
+    handles.append(mlines.Line2D([], [], color="#C62828", ls="--", lw=1.0, label="Bonferroni ({:.2f})".format(bonf_y)))
+    handles.append(mlines.Line2D([], [], color="#546E7A", ls=":", lw=0.95, label="M_eff ({:.2f})".format(peff_y)))
     return handles
 
 
@@ -1180,7 +1180,7 @@ def run_modules_manhattan_and_grid(
             r_i, c_i = divmod(idx_empty, ncols)
             axes[r_i][c_i].axis("off")
 
-        master_handles = make_tier_legend_handles(selected_tiers, show_interchr_ld, counts_by_key=None)
+        master_handles = make_tier_legend_handles(selected_tiers, show_interchr_ld, bonf_y=bonf_y, peff_y=peff_y, counts_by_key=None)
         fig.suptitle(
             "Combined {}-Trait Manhattan Panel ({} | Highlighted: {})".format(
                 n_tr, mlabel, ", ".join("Tier {}".format(t) for t in sorted(selected_tiers))
@@ -1248,7 +1248,7 @@ def run_module_model_compare(
                 fontsize=9.8, fontweight="bold", loc="left", pad=4,
             )
 
-        handles = make_tier_legend_handles(selected_tiers, show_interchr_ld, counts_by_key=None)
+        handles = make_tier_legend_handles(selected_tiers, show_interchr_ld, bonf_y=bonf_y, peff_y=peff_y, counts_by_key=None)
         fig.suptitle(
             "{} [{}] — {}-Model Single-Locus LMM Comparison ({})".format(
                 tr, TRAIT_EN_META.get(tr, tr), nm, ", ".join("Tier {}".format(t) for t in sorted(selected_tiers))
@@ -1497,9 +1497,10 @@ def build_one_locus_pack(
             ax3.scatter(rng.normal(xp, 0.07, len(arr)), arr, s=7, color="#263238", alpha=0.34, rasterized=True)
         _, pv_all = stats.mannwhitneyu(d0, d2, alternative="two-sided") if (len(d0) > 1 and len(d2) > 1) else (0, 1.0)
         ax3.set_xticks([0, 1])
+        tag0, tag2 = ("Major", "Minor") if len(d0) >= len(d2) else ("Minor", "Major")
         ax3.set_xticklabels([
-            "Major {}\n(n={}, mean={:.2f})".format(gt0, len(d0), np.mean(d0)),
-            "Minor {}\n(n={}, mean={:.2f})".format(gt2, len(d2), np.mean(d2)),
+            "{} {}\n(n={}, mean={:.2f})".format(tag0, gt0, len(d0), np.mean(d0)),
+            "{} {}\n(n={}, mean={:.2f})".format(tag2, gt2, len(d2), np.mean(d2)),
         ], fontweight="bold", fontsize=8.3)
         ax3.set_title("C. Whole-Panel Allelic Effect (MW P = {})".format(fmt_p(pv_all)), fontsize=9.6, fontweight="bold")
     ax3.set_ylabel(en_lbl, fontweight="bold", fontsize=8.5)
@@ -1755,7 +1756,11 @@ def main():
 
     known_by_chr, known_by_msu = load_known_genes_catalog(pipe / "known gene lists-(geneID).xlsx")
     phe_df = pd.read_csv(pipe / "output/Stage02_Phenotype/traits.clean.tsv", sep="\t").set_index("Taxa")
-    meta_df = pd.read_csv("/public/home/liuzhongpeng/population_snp/Phenotype_curation/output/sample_metadata_946.tsv", sep="\t").set_index("Taxa")
+    sample_meta_path = Path(cfg.get(
+        "sample_metadata_tsv",
+        "/public/home/liuzhongpeng/population_snp/Phenotype_curation/output/sample_metadata_946.tsv",
+    ))
+    meta_df = pd.read_csv(sample_meta_path, sep="\t").set_index("Taxa")
     subpop_df = pd.read_csv(pipe / "output/Stage03_StructureLD/admixture/sample_subpop.tsv", sep="\t").set_index("Sample")
 
     if "phenotype" in active_plots:

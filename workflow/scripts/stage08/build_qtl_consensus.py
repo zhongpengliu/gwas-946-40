@@ -470,10 +470,14 @@ def main():
                 win_rows.append((f"{q['QTL_ID']}_w{idx}", q["QTL_ID"], ch, ws, we, src))
                 idx += 1
             else:
-                # Tile cleanly with max_win_bp step
+                # Tile cleanly enforcing BOTH max_win_bp AND max_win_snps caps
                 cur_s = ws
-                while cur_s < we:
+                while cur_s <= we:
                     cur_e = min(we, cur_s + max_win_bp)
+                    c_lo = bisect.bisect_left(positions, cur_s)
+                    c_hi = bisect.bisect_right(positions, cur_e)
+                    if (c_hi - c_lo) > max_win_snps:
+                        cur_e = max(cur_s, positions[c_lo + max_win_snps - 1])
                     win_rows.append((f"{q['QTL_ID']}_w{idx}", q["QTL_ID"], ch, cur_s, cur_e, f"{src}_tiled"))
                     idx += 1
                     cur_s = cur_e + 1

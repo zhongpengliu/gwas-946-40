@@ -37,7 +37,11 @@ chr_to_num <- setNames(as.character(chr_map$V2), as.character(chr_map$V1))
 chrom_num <- ifelse(as.character(bim$V1) %in% names(chr_to_num), chr_to_num[as.character(bim$V1)], sub("^[Cc]hr", "", as.character(bim$V1)))
 myGM <- data.frame(SNP = bim$V2, Chromosome = as.integer(chrom_num), Position = bim$V4, stringsAsFactors = FALSE)
 
-gmat <- as.matrix(bm[]); storage.mode(gmat) <- "double"; gmat[is.na(gmat)] <- 0
+gmat <- as.matrix(bm[]); storage.mode(gmat) <- "double"
+col_means <- colMeans(gmat, na.rm = TRUE)
+col_means[!is.finite(col_means)] <- 0
+na_idx <- which(is.na(gmat), arr.ind = TRUE)
+if (nrow(na_idx) > 0L) gmat[na_idx] <- col_means[na_idx[, 2]]
 myGD <- data.frame(Taxa = fam_ids, gmat, check.names = FALSE, stringsAsFactors = FALSE)
 colnames(myGD)[-1] <- bim$V2
 rm(gmat); gc()
@@ -78,7 +82,8 @@ out_dt <- data.table(
   A2 = ifelse(snps %in% names(a2_map), a2_map[snps], "NA"),
   BETA = eff_vec, SE = "NA", P = as.numeric(dt[[pcol]]), STAT = "NA", MODEL = "blink"
 )
-out_dt <- out_dt[is.finite(P) & P > 0]
+out_dt <- out_dt[is.finite(P) & P >= 0 & P <= 1]
+out_dt[P < 1e-300, P := 1e-300]
 fwrite(out_dt, "blink.manht.tsv", sep = "\t", quote = FALSE, na = "NA")
 thr <- 0.05 / max(nrow(out_dt), 1L)
 sig_dt <- out_dt[P < thr]

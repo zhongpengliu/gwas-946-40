@@ -7,11 +7,12 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
-#SBATCH --output=log/stage13/stage13-%j.out
-#SBATCH --error=log/stage13/stage13-%j.err
+#SBATCH --output=log/stage13-%j.out
+#SBATCH --error=log/stage13-%j.err
 
 set -euo pipefail
 cd /public/home/liuzhongpeng/population_snp/rice_gwas_946
+mkdir -p log
 TAG="${1:-no_bpea}"
 PY="/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python"
 

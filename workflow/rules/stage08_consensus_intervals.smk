@@ -15,6 +15,7 @@ rule s08_build_qtl_consensus:
         camp_a = [f"{S04_STD}/{m}.{{trait}}.sig.tsv" for m in CAMP_A_ENABLED],
         camp_b = [f"{T_S05}/{m}/{m}.sig.tsv" for m in CAMP_B_ENABLED] if CAMP_B_ENABLED else [],
         bpea = f"{T_S06}/bpea/qtl.intervals.tsv" if USE_BPEA else [],
+        qei = f"{OUT}/Stage06_QEI/qei_hits.tsv" if (M_SW.get("fast3_qei", False) and len(QEI_TRAITS) >= 2) else [],
         remmax = f"{T_S06}/remmax/epiAA_standardized.tsv" if M_SW.get("remmax", True) else [],
     output:
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
@@ -45,7 +46,7 @@ rule s08_build_qtl_consensus:
             --camp-a-sigs {input.camp_a} \
             --camp-b-sigs {input.camp_b} \
             --bpea "{input.bpea}" \
-            --qei "" \
+            --qei "{input.qei}" \
             --remmax "{input.remmax}" \
             --out-master {output.master} \
             --out-windows {output.windows} \

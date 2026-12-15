@@ -77,6 +77,7 @@ locus_settings:
 # 9. 服务器底层路径（一般无需改动）
 threads: 8
 pipeline_dir: "/public/home/liuzhongpeng/population_snp/rice_gwas_946"
+sample_metadata_tsv: "/public/home/liuzhongpeng/population_snp/Phenotype_curation/output/sample_metadata_946.tsv"
 plink_bin: "/public/home/liuzhongpeng/software/plink_1.9/plink"
 gff3_path: "/public/home/liuzhongpeng/population_snp/genome/msu7/msu.gff3"
 

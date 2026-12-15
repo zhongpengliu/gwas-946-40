@@ -27,4 +27,4 @@ exec "$SNAKEMAKE_BIN" \
   --configfile config/config.yaml \
   --rerun-incomplete \
   $EXTRA_ARGS \
-  "$TARGET"
+  -- "$TARGET"

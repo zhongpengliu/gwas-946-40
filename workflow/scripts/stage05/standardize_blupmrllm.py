@@ -90,7 +90,8 @@ def main():
                 pval = 10 ** (-x) if (is_log or x > 1) else x
             except Exception:
                 continue
-            if snp and bp and math.isfinite(pval) and 0 < pval <= 1:
+            if snp and bp and math.isfinite(pval) and 0 <= pval <= 1:
+                pval = max(pval, 1e-300)
                 g.write(f"{snp}\t{chrom}\t{bp}\t{pval:.10e}\n")
                 n_manht += 1
     tmp_m.replace(args.out_manht)

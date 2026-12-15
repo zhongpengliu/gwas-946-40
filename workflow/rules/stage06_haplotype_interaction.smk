@@ -33,6 +33,7 @@ if USE_BPEA:
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
+            rm -f {params.outdir}/*intervals*.tsv
             {HOST_PY} {SCRIPTS}/stage06/prep_bpea_gwas.py {input.gwas} {params.outdir}/bpea_gwas.tsv > {log} 2>&1
             export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS={threads}
             {params.bpea_bin} qtl --bfile {S01_OUT}/{PRE}.final_clean \

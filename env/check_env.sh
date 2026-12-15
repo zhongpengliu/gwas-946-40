@@ -89,7 +89,6 @@ sing_prefix = ["singularity", "exec", "-B", bind, sif]
 for tool, cmd in [
     ("bcftools", sing_prefix + ["bcftools", "--version"]),
     ("plink", sing_prefix + ["plink", "--version"]),
-    ("gcta", sing_prefix + ["gcta", "--version"]),
     ("admixture", sing_prefix + ["admixture", "--version"]),
     ("gemma", sing_prefix + ["gemma", "-h"]),
     ("emmax", sing_prefix + ["emmax-intel64"]),
@@ -114,6 +113,7 @@ env_checks = [
     ("Fast3VmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && export LD_LIBRARY_PATH="${{CONDA_PREFIX}}/lib/R/lib:${{CONDA_PREFIX}}/lib:${{LD_LIBRARY_PATH:-}}" && export LD_PRELOAD="${{CONDA_PREFIX}}/lib/libtbb.so.2" && Rscript -e \'library(Fast3VmrMLM); library(mrMLM); library(gaston); library(abess); cat("FAST3_MRMLM_OK=TRUE\n")\''),
     ("remmax_gmat", f'source "{conda_sh}" && conda activate {rt["remmax_conda_env"]} && python -c "import gmat, numpy; print(\x27GMAT_OK=\x27, numpy.__version__)"'),
     ("ricepilaf", f'source "{conda_sh}" && conda activate {rt["ricepilaf_conda_env"]} && python -c "import pandas; print(\x27RICEPILAF_PY_OK=\x27, pandas.__version__)"'),
+    ("HiTE_plotting", '/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python -c "import matplotlib, openpyxl, scipy, yaml, pandas; print(\x27HITE_PLOT_OK=\x27, matplotlib.__version__)"'),
 ]
 for ename, sh_cmd in env_checks:
     ok, out = run_cmd(["bash", "-c", sh_cmd])

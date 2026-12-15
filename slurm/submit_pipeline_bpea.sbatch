@@ -28,4 +28,4 @@ exec "$SNAKEMAKE_BIN" \
   --config use_bpea=true \
   --rerun-incomplete \
   $EXTRA_ARGS \
-  "$TARGET"
+  -- "$TARGET"

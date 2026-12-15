@@ -26,6 +26,7 @@ rule s09_susie_inf_finemap:
         meansq = config["finemapping"]["meansq"],
         min_maf = config["finemapping"]["min_maf"],
         outdir = f"{T_S09}/susie_inf",
+        trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
     log:
         f"{LOG_DIR}/stage09/s09_susie_inf_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
@@ -43,6 +44,7 @@ rule s09_susie_inf_finemap:
         {HOST_PY} {SCRIPTS}/stage09/run_susie_inf_psd.py \
             --windows-tsv {input.windows} --gwas-tsv {input.gwas} \
             --bfile {S01_OUT}/{PRE}.final_clean --qc-json {input.qc_json} \
+            --trait-file "{params.trait_file}" \
             --susie-dir {params.susie_dir} --plink {HOST_PLINK} \
             --L {params.L} --coverage {params.cov} --purity {params.pur} \
             --method {params.method} --meansq {params.meansq} --min-maf {params.min_maf} \

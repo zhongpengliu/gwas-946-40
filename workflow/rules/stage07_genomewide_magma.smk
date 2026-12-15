@@ -51,6 +51,7 @@ if M_SW.get("magma", True):
             trait = TRAIT_REGEX,
         params:
             outdir = T_S07,
+            trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         log:
             f"{LOG_DIR}/stage07/s07_magma_{{trait}}.log",
         benchmark:
@@ -64,7 +65,14 @@ if M_SW.get("magma", True):
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
-            N_SAMP=$({HOST_PY} -c "import json; print(json.load(open('{input.qc_json}'))['n_samples'])")
+            if [ -s "{params.trait_file}" ]; then
+                N_SAMP=$(awk '$2 != "NA" && $2 != "NaN" && $2 != "nan" && $2 != "" {{n++}} END{{print n+0}}' "{params.trait_file}")
+            else
+                N_SAMP=0
+            fi
+            if [ "$N_SAMP" -lt 15 ]; then
+                N_SAMP=$({HOST_PY} -c "import json; print(json.load(open('{input.qc_json}'))['n_samples'])")
+            fi
             awk 'BEGIN{{OFS="\t"; print "SNP","P"}} NR>1 && $8!="NA" {{print $1, $8}}' {input.gwas} > {params.outdir}/magma_pval.tsv
             {SING} magma --bfile {S01_OUT}/{PRE}.final_clean \
                 --gene-annot {input.annot} \
