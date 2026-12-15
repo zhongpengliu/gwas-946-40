@@ -1,0 +1,203 @@
+project_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946
+output_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946/output
+log_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946/log
+benchmark_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946/benchmarks
+tmpdir: /public/home/liuzhongpeng/.tmp
+prefix: rice946
+random_seed: 2026
+runtime:
+  sif: /public/home/liuzhongpeng/population_snp/genek_gwas_20240328/sif/GWAS_genek2024.sif
+  singularity_bind: /public
+  snakemake_bin: /public/home/liuzhongpeng/miniconda3/envs/braker4_env/bin/snakemake
+  host_python: /public/home/liuzhongpeng/miniconda3/bin/python3
+  host_plink: /public/home/liuzhongpeng/software/plink_1.9/plink
+  host_rscript: /public/home/liuzhongpeng/software/gwas_plot_Rscript
+  blink_rscript: /public/home/liuzhongpeng/miniconda3/envs/gwas_analysis/bin/Rscript
+  conda_sh: /public/home/liuzhongpeng/miniconda3/etc/profile.d/conda.sh
+  fast3_conda_env: Fast3VmrMLM
+  remmax_conda_env: remmax_gmat
+  ricepilaf_conda_env: ricepilaf
+  bpea_bin: /public/home/liuzhongpeng/software/BPEA-0.1.0-linux-x86_64/bpea
+  ricepilaf_dir: /public/home/liuzhongpeng/software/rice-pilaf/rice-pilaf
+  susie_inf_dir: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow_geno025/tools/fine-mapping-inf
+  r_libs_dir: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow_geno025/tools/R_libs
+input:
+  vcf: /public/home/liuzhongpeng/population_snp/genek_deleterious_mutation_2026/analysis_rice946/01.filter/output/genome.del.vcf.gz
+  keep_samples_list: /public/home/liuzhongpeng/population_snp/Phenotype_curation/output/keep.samples.946.list
+  traits_table: /public/home/liuzhongpeng/population_snp/Phenotype_curation/output/gwas_ready/phenotypes_946_master_recommended.tsv
+  chrom_map: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow/data/chrom.mapid
+  genome_length: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow/data/genome.length
+  ref_fasta: /public/home/liuzhongpeng/population_snp/genome/msu7/msu.genome.fa
+  ref_gff3: /public/home/liuzhongpeng/population_snp/genome/msu7/msu.gff3
+  heritability_table: /public/home/liuzhongpeng/population_snp/Phenotype_curation/output/multienv_blup/trait_family_heritability.csv
+qc:
+  enable_sample_filter: true
+  sample_core_geno: 0.1
+  sample_core_maf: 0.05
+  sample_max_missing: 0.2
+  sample_het_sd_fold: 3.0
+  sample_het_hard_max: null
+  sample_ibd_pihat_min: 1.01
+  ld_window: 50
+  ld_step: 10
+  ld_r2: 0.2
+  variant_max_missing: 0.25
+  gemma_miss: 0.25
+  variant_min_maf: 0.05
+  variant_max_obs_het: 0.2
+  variant_min_hom_minor: 3
+  variant_min_inbreeding_f: 0.2
+  panel30k_ld_window: 100
+  panel30k_ld_step: 50
+  panel30k_ld_r2: 0.1
+  panel30k_max_snps: 30000
+  meff_ld_window: 50
+  meff_ld_step: 10
+  meff_ld_r2: 0.5
+  bonferroni_alpha: 0.05
+  suggestive_alpha: 1.0
+traits:
+  primary_trait: LC_BLUP
+  gwas_traits:
+  - CSQ_field_all_BLUP
+  - CSQ_field_lowmidlat_BLUP
+  - CSQ_YD_YG_BLUP
+  - LC_BLUP
+  - LK_BLUP
+  - QLZ_BLUP
+  - CKB_BLUP
+  - LH_BLUP
+  - ZG_BLUP
+  - SC_BLUP
+  - YXFN_BLUP
+  - YXSS_BLUP
+  - YCZG_BLUP
+  - ECZG_BLUP
+  - SSLS_BLUP
+  - DSLS_BLUP
+  - JYCD_BLUP
+  - JYKD_BLUP
+  - JYJD_BLUP
+  - HYCD_zBLUP
+  - ZTCD_zBLUP
+  - MWB_BLUP
+  - ZFNS_2018_Nanning
+  - NLspad_22LiaoNing
+  - NDL_22ZheJiang
+  - NDLfns_22ZheJiang
+  - NDLcc_22ZheJiang
+  - NLhltrl_24HaiNroom
+  - NLhlard_24HaiNroom
+  - NLhltrv_24HaiNroom
+  - HNLhltrsa_24HaiNroom
+  - NLhltrpa_24HaiNroom
+  - NLhltrt_24HaiNroom
+  - NLcl1_24HaiNroom
+  - NLd_24HaiNroom
+  - P6_2018_Beijing
+  - C5_2018_Beijing
+  - T1_2018_Beijing
+  - K85_2018_Beijing
+  - NLfyl_22LiaoNing
+  include_blue_in_gwas: false
+  qei_traits: []
+  constant_shift_sd_tol: 1.0e-06
+structure:
+  pca_pcs: 10
+  pca_num_pcs: 4
+  admixture_k_list:
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  subpop_min_q: 0.6
+  ld_decay_max_dist_kb: 500
+models:
+  emmax: true
+  emmax_cov: true
+  gemma_lmm: true
+  rmvp_mlm: true
+  rmvp_farmcpu: true
+  fast3_qtn: true
+  fast3_qei: false
+  blupmrllm: true
+  blink: true
+  bpea: false
+  remmax: true
+  magma: true
+  susie_inf: true
+  snpeff: true
+  ldblockshow: true
+  ricepilaf: true
+  conditional_lmm: true
+fast3:
+  svpal: 0.01
+  svrad: 20000
+  svmlod: 3
+  n_threads: 32
+blupmrllm:
+  cri_lod: 3
+  search_radius: 20
+  select_variable: 50
+  n_threads: 32
+bpea:
+  p1: 1.0e-05
+  run_infer: true
+  n_threads: 32
+remmax:
+  model: AA
+  p_cut: 1.0e-05
+  fdr_alpha: 0.05
+  exploratory_p: 1.0e-08
+  n_threads: 32
+consensus:
+  seed_pad_bp: 100000
+  merge_gap_bp: 200000
+  max_finemap_window_bp: 500000
+  max_finemap_snps: 8000
+  qc_min_hom_minor: 3
+  qc_max_interchr_r2: 0.25
+  samechr_high_ld_r2: 0.3
+  high_missing_note_cut: 0.1
+  remmax_match_pad_bp: 100000
+  qei_match_pad_bp: 100000
+  region_overrides: []
+finemapping:
+  susie_source_model: gemma_lmm
+  L: 5
+  coverage: 0.95
+  purity: 0.5
+  method: MLE
+  meansq: 1.0
+  min_maf: 0.01
+  n_threads: 16
+  enable_conditional_lmm: true
+  raw_depth_local_pad_bp: 100000
+  max_ldblock_plots: 20
+  conditional_anchors: []
+ricepilaf:
+  coexpression_network: OS-CX
+  coexpression_algorithm: clusterone
+  coexpression_module_size: 30
+  top_n: 3
+  n_threads: 8
+gene_prioritization:
+  gene_up_bp: 2000
+  gene_down_bp: 1000
+  dim1_pip_min: 0.1
+  dim2_magma_p_max: 0.001
+  dim3_mlm_p_max: 0.01
+  dim4_ricepilaf_top_n: 3
+  dim4_ricepilaf_min_score: 10
+  top_genes_per_qtl: 3
+  min_hap_samples: 5
+  untyped_miss_cut: 0.2
+  untyped_dp_cut: 2.0
+  known_hd_genes: {}
+slurm:
+  partition: Low
+  account: liuzhongpeng
+  qos: user_liuzhongpeng_3171
+  exclude: comput3
+downstream_tag: auto

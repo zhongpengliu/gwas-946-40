@@ -1,0 +1,918 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Downstream integration for rice_gwas_946:
+1. Clean & deduplicate user's known rice functional gene list (sheet "汇总").
+2. Cross-annotate all 40 traits' Tier 1/2 QTLs (physical interval overlap) and prioritized candidate genes (exact MSUID match).
+3. Integrate Stage 04 lambda QC, Stage 10 snpEff HIGH/MODERATE coding mutations, Stage 11 haplotype Q+K contrasts & stratified means.
+4. Classify positive controls vs. ranked novel star candidates (distinguishing pure novel QTLs vs. known-gene-bearing QTLs).
+5. Cluster cross-trait pleiotropic Tier 1/2 QTL hotspots.
+6. Export 5 TSVs + 1 styled multi-sheet Excel workbook + 1 Chinese Markdown summary report.
+
+Reusable for both `--downstream-tag no_bpea` and `--downstream-tag with_bpea`.
+"""
+
+import argparse
+import csv
+import math
+import os
+import re
+from collections import defaultdict
+from pathlib import Path
+
+import openpyxl
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+
+MSU_RE = re.compile(r"LOC_Os\d{2}g\d{5}", re.IGNORECASE)
+RAP_RE = re.compile(r"Os\d{2}g\d{7}", re.IGNORECASE)
+
+
+def parse_float(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    if s == "" or s.lower() in ("na", "nan", "none", "-"):
+        return None
+    try:
+        v = float(s)
+        if math.isnan(v) or math.isinf(v):
+            return None
+        return v
+    except ValueError:
+        return None
+
+
+def parse_int(val):
+    v = parse_float(val)
+    if v is None:
+        return None
+    return int(round(v))
+
+
+def parse_chr(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    m = re.search(r"(\d+)", s)
+    if not m:
+        return None
+    c = int(m.group(1))
+    if 1 <= c <= 12:
+        return c
+    return None
+
+
+def fmt_p(v):
+    if v is None:
+        return "NA"
+    if v == 0:
+        return "0"
+    if v < 1e-3:
+        return "{:.3e}".format(v)
+    return "{:.4f}".format(v)
+
+
+def uniq_join(items, sep="; "):
+    seen = set()
+    out = []
+    for x in items:
+        if x is None:
+            continue
+        s = str(x).strip()
+        if not s or s == "-":
+            continue
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return sep.join(out)
+
+
+def load_trait_meta(path):
+    meta = {}
+    if not path or not os.path.isfile(path):
+        return meta
+    with open(path, "r", encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            t = (row.get("性状列名") or "").strip()
+            if not t:
+                continue
+            meta[t] = {
+                "order": parse_int(row.get("序号")) or 999,
+                "tier_group": (row.get("梯队") or "").strip(),
+                "category": (row.get("生物学分类") or "").strip(),
+                "cn_name": (row.get("中文名称") or t).strip(),
+                "n_env": (row.get("环境数") or "").strip(),
+                "n_valid": (row.get("有效样本数") or "").strip(),
+                "h2": (row.get("广义遗传力H2") or "").strip(),
+            }
+    return meta
+
+
+def load_and_clean_known_genes(xlsx_path, out_clean_tsv):
+    wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+    ws = wb["汇总"]
+
+    # Header indices in sheet "汇总":
+    # 0: No., 1: Name, 2: Gene Annotation, 3: Traits, 4: None,
+    # 5: 基因(座)名称, 6: 基因符号, 7: RAPID, 8: MSUID, 9: chr(Chr5), 10: chr(5), 11: start, 12: stop, 13: Http
+    raw_rows = 0
+    no_msu_rows = 0
+    by_msu = {}
+
+    for i, r in enumerate(ws.iter_rows(values_only=True)):
+        if i == 0:
+            continue
+        if not any(r):
+            continue
+        raw_rows += 1
+        vals = list(r) + [None] * max(0, 14 - len(r))
+        name = vals[1] or vals[6]
+        ann = vals[2] or vals[5]
+        trait = vals[3]
+        rapid = vals[7]
+        msu_raw = vals[8]
+        chrom = parse_chr(vals[10]) or parse_chr(vals[9])
+        start = parse_int(vals[11])
+        stop = parse_int(vals[12])
+        url = vals[13]
+
+        msu_ids = []
+        if msu_raw is not None:
+            found = MSU_RE.findall(str(msu_raw))
+            for m in found:
+                # Canonical case: LOC_OsXXgYYYYY
+                m_can = "LOC_Os" + m[6:8] + "g" + m[9:]
+                if m_can not in msu_ids:
+                    msu_ids.append(m_can)
+
+        if not msu_ids:
+            no_msu_rows += 1
+            continue
+
+        if start is not None and stop is not None and start > stop:
+            start, stop = stop, start
+
+        for msu in msu_ids:
+            if msu not in by_msu:
+                by_msu[msu] = {
+                    "MSUID": msu,
+                    "symbols": [],
+                    "annotations": [],
+                    "traits": [],
+                    "rapids": [],
+                    "urls": [],
+                    "chr": chrom,
+                    "start": start,
+                    "stop": stop,
+                }
+            rec = by_msu[msu]
+            if name:
+                rec["symbols"].append(str(name).strip())
+            if ann:
+                rec["annotations"].append(str(ann).strip())
+            if trait is not None and str(trait).strip() not in ("", "0"):
+                rec["traits"].append(str(trait).strip())
+            if rapid:
+                for rp in RAP_RE.findall(str(rapid)):
+                    rec["rapids"].append(rp)
+            if url:
+                rec["urls"].append(str(url).strip())
+            if rec["chr"] is None and chrom is not None:
+                rec["chr"] = chrom
+            if rec["start"] is None and start is not None:
+                rec["start"] = start
+            if rec["stop"] is None and stop is not None:
+                rec["stop"] = stop
+
+    clean_dict = {}
+    by_chr = defaultdict(list)
+
+    os.makedirs(os.path.dirname(out_clean_tsv), exist_ok=True)
+    fieldnames = [
+        "MSUID", "RAPID", "Known_Symbol", "Known_Traits",
+        "Known_Annotation_CN", "CHR", "Start", "Stop", "RiceData_URL"
+    ]
+    with open(out_clean_tsv, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames, delimiter="\t")
+        w.writeheader()
+        for msu in sorted(by_msu.keys()):
+            rec = by_msu[msu]
+            row = {
+                "MSUID": msu,
+                "RAPID": uniq_join(rec["rapids"], "; "),
+                "Known_Symbol": uniq_join(rec["symbols"], " | "),
+                "Known_Traits": uniq_join(rec["traits"], "; "),
+                "Known_Annotation_CN": uniq_join(rec["annotations"], " | "),
+                "CHR": rec["chr"] if rec["chr"] is not None else "",
+                "Start": rec["start"] if rec["start"] is not None else "",
+                "Stop": rec["stop"] if rec["stop"] is not None else "",
+                "RiceData_URL": uniq_join(rec["urls"], "; "),
+            }
+            w.writerow(row)
+            clean_dict[msu] = row
+            if rec["chr"] is not None and rec["start"] is not None and rec["stop"] is not None:
+                by_chr[rec["chr"]].append(row)
+
+    stats = {
+        "raw_rows": raw_rows,
+        "no_msu_rows": no_msu_rows,
+        "unique_msuid": len(clean_dict),
+        "with_coords": sum(len(v) for v in by_chr.values()),
+    }
+    return clean_dict, by_chr, stats
+
+
+def category_matches_known_traits(trait_category, known_traits_str):
+    if not trait_category or not known_traits_str:
+        return False
+    kt = known_traits_str
+    mapping = {
+        "株高": ["株高", "倒伏性", "抗倒伏"],
+        "株型": ["株高", "分蘖数", "倒伏性", "抗倒伏"],
+        "分蘖": ["分蘖数", "株高"],
+        "粒型与粒重": ["千粒重", "品质性状", "每穗粒数"],
+        "穗部与产量构成": ["每穗粒数", "千粒重", "分蘖数", "育性"],
+        "穗部": ["每穗粒数", "千粒重", "分蘖数", "育性"],
+        "剑叶形态": ["株高", "每穗粒数", "千粒重"],
+        "耐冷": ["耐寒性"],
+        "耐冷与生理": ["耐寒性"],
+        "根系": ["干旱性", "耐寒性", "耐盐性"],
+        "抽穗期": ["抽穗期", "生育期", "株高", "每穗粒数"],
+    }
+    for key, targets in mapping.items():
+        if key in trait_category:
+            for t in targets:
+                if t in kt:
+                    return True
+    return False
+
+
+def parse_snpeff_mutations(vcf_path):
+    """Return dict[Gene_ID] -> list of concise HIGH/MODERATE mutation descriptions."""
+    gene_muts = defaultdict(list)
+    seen_per_gene = defaultdict(set)
+    if not os.path.isfile(vcf_path):
+        return gene_muts
+    with open(vcf_path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not line or line.startswith("#"):
+                continue
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 8:
+                continue
+            chrom, pos, _vid, ref, alt, _q, _flt, info = parts[:8]
+            ann_str = ""
+            for kv in info.split(";"):
+                if kv.startswith("ANN="):
+                    ann_str = kv[4:]
+                    break
+            if not ann_str:
+                continue
+            for entry in ann_str.split(","):
+                f = entry.split("|")
+                if len(f) < 11:
+                    continue
+                effect = f[1]
+                impact = f[2]
+                gene_id = f[3].strip() or f[4].strip()
+                hgvs_p = f[10].strip()
+                hgvs_c = f[9].strip()
+                if impact not in ("HIGH", "MODERATE"):
+                    continue
+                if not gene_id:
+                    continue
+                m = MSU_RE.search(gene_id)
+                if m:
+                    gene_id = "LOC_Os" + m.group(0)[6:8] + "g" + m.group(0)[9:]
+                change = hgvs_p if hgvs_p else hgvs_c
+                short_eff = effect.split("&")[0].replace("_variant", "")
+                key = (chrom, pos, change)
+                if key in seen_per_gene[gene_id]:
+                    continue
+                seen_per_gene[gene_id].add(key)
+                tag = "{}:{}[{}|{}|{}]".format(chrom, pos, impact, short_eff, change)
+                gene_muts[gene_id].append((0 if impact == "HIGH" else 1, tag))
+    out = {}
+    for gid, items in gene_muts.items():
+        items.sort(key=lambda x: x[0])
+        tags = [x[1] for x in items]
+        if len(tags) > 5:
+            out[gid] = "; ".join(tags[:5]) + " (+{} more)".format(len(tags) - 5)
+        else:
+            out[gid] = "; ".join(tags)
+    return out
+
+
+def parse_haplotype_summary(strat_path):
+    """Return dict[(QTL_ID, Gene_ID)] -> concise contrast of highest vs lowest major Hap (N>=10, All stratum)."""
+    by_key = defaultdict(list)
+    if not os.path.isfile(strat_path):
+        return {}
+    with open(strat_path, "r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            if row.get("Subpop_Stratum") != "All":
+                continue
+            hg = (row.get("Hap_Group") or "").strip()
+            if hg in ("Heterozygous", "Untyped", "Other_Rare", ""):
+                continue
+            n = parse_int(row.get("N"))
+            mean = parse_float(row.get("Mean_Trait"))
+            if n is None or mean is None or n < 10:
+                continue
+            by_key[(row.get("QTL_ID", ""), row.get("Gene_ID", ""))].append((mean, n, hg))
+    summary = {}
+    for k, vals in by_key.items():
+        if len(vals) < 2:
+            continue
+        vals.sort(key=lambda x: x[0])
+        lo_m, lo_n, lo_h = vals[0]
+        hi_m, hi_n, hi_h = vals[-1]
+        diff = hi_m - lo_m
+        summary[k] = "{}(N={}, {:.2f}) vs {}(N={}, {:.2f}) | delta={:.2f}".format(
+            lo_h, lo_n, lo_m, hi_h, hi_n, hi_m, diff
+        )
+    return summary
+
+
+def write_tsv(path, fieldnames, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames, delimiter="\t")
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in fieldnames})
+
+
+def build_excel(xlsx_path, sheets_spec):
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+
+    header_fill = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    body_font = Font(name="Calibri", size=10)
+    tier_a_fill = PatternFill(start_color="E2EFDA", end_color="E2EFDA", fill_type="solid")
+    match_fill = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
+
+    for sheet_name, cols, rows in sheets_spec:
+        ws = wb.create_sheet(title=sheet_name[:31])
+        ws.append(cols)
+        for col_idx in range(1, len(cols) + 1):
+            c = ws.cell(row=1, column=col_idx)
+            c.fill = header_fill
+            c.font = header_font
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        max_lens = [len(str(c)) + 4 for c in cols]
+        for r_idx, row in enumerate(rows, start=2):
+            vals = [row.get(c, "") for c in cols]
+            ws.append(vals)
+            highlight = None
+            if row.get("Priority_Class") == "Novel_Star_TierA" and row.get("QTL_Has_Known_Gene") == "No":
+                highlight = tier_a_fill
+            elif row.get("Trait_Category_Match") == "Yes":
+                highlight = match_fill
+
+            for c_idx, v in enumerate(vals, start=1):
+                cell = ws.cell(row=r_idx, column=c_idx)
+                cell.font = body_font
+                if highlight is not None:
+                    cell.fill = highlight
+                s = str(v) if v is not None else ""
+                if len(s) + 2 > max_lens[c_idx - 1]:
+                    max_lens[c_idx - 1] = min(len(s) + 2, 48)
+
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = "A1:{}{}".format(get_column_letter(len(cols)), max(1, len(rows) + 1))
+        for c_idx, width in enumerate(max_lens, start=1):
+            ws.column_dimensions[get_column_letter(c_idx)].width = max(10, min(width, 48))
+
+    os.makedirs(os.path.dirname(xlsx_path), exist_ok=True)
+    wb.save(xlsx_path)
+
+
+def main():
+    p = argparse.ArgumentParser(description="Integrate known rice gene list with 40-trait GWAS results.")
+    p.add_argument("--pipeline-dir", default="/public/home/liuzhongpeng/population_snp/rice_gwas_946")
+    p.add_argument("--known-xlsx", required=True)
+    p.add_argument("--trait-meta", required=True)
+    p.add_argument("--downstream-tag", default="no_bpea")
+    args = p.parse_args()
+
+    pipe = Path(args.pipeline_dir)
+    tag = args.downstream_tag
+    out_dir = pipe / "output" / "Downstream_Integration" / tag
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_known_tsv = pipe / "resources" / "known_genes" / "known_genes_clean.tsv"
+    known_dict, known_by_chr, known_stats = load_and_clean_known_genes(args.known_xlsx, str(clean_known_tsv))
+    trait_meta = load_trait_meta(args.trait_meta)
+
+    # 1. Load Lambda QC
+    lambda_map = defaultdict(dict)
+    lambda_path = pipe / "output" / "Stage04_SingleLocus_LMM" / "gwas_lambda_qc.tsv"
+    if lambda_path.is_file():
+        with lambda_path.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                t = row.get("Trait", "")
+                m = row.get("Model", "")
+                lambda_map[t][m] = (row.get("Lambda_GC", ""), row.get("Lambda_Gate(0.85-1.15)", ""))
+
+    # 2. Load ALL40 Pipeline Summary & ALL40 Master QTL Summary
+    pipe_sum_path = pipe / "output" / "ALL40_Pipeline_Summary.{}.tsv".format(tag)
+    master_qtl_path = pipe / "output" / "ALL40_Master_QTL_Summary.{}.tsv".format(tag)
+
+    pipe_summary = {}
+    trait_order = []
+    with pipe_sum_path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            t = row["Trait"].strip()
+            pipe_summary[t] = row
+            trait_order.append(t)
+
+    tier12_qtls = []
+    qtl_lookup = {}
+    with master_qtl_path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            tier = (row.get("Evidence_Tier") or "").strip()
+            t = (row.get("Trait") or "").strip()
+            qid = (row.get("QTL_ID") or "").strip()
+            qtl_lookup[(t, qid)] = row
+            if tier in ("Tier 1", "Tier 2"):
+                tier12_qtls.append(row)
+
+    # 3. Load per-trait Stage 10/11/12 gene & haplotype details
+    all_genes_by_trait_qtl = defaultdict(dict)  # (trait, qid) -> {gid: row}
+    top_genes_rows = []
+    contrasts_map = {}  # (trait, qid, gid) -> row
+    hap_summary_map = {}  # (trait, qid, gid) -> str
+    snpeff_by_trait = {}
+
+    for t in trait_order:
+        tdir = pipe / "output" / "traits" / t / tag
+        all_g_path = tdir / "Stage11_Gene_Haplotype_Valid" / "Master_Gene_Prioritization_All.tsv"
+        top_g_path = tdir / "Stage12_Final_Delivery" / "Top_Candidate_Genes_Per_QTL.tsv"
+        con_path = tdir / "Stage11_Gene_Haplotype_Valid" / "Top_Gene_Haplotype_Contrasts.tsv"
+        strat_path = tdir / "Stage12_Final_Delivery" / "Top_Gene_Haplotypes_Stratified.tsv"
+        vcf_path = tdir / "Stage10_Functional_MultiOmics" / "snpeff" / "tier12_all.ann.vcf"
+
+        if all_g_path.is_file():
+            with all_g_path.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh, delimiter="\t"):
+                    all_genes_by_trait_qtl[(t, row.get("QTL_ID", ""))][row.get("Gene_ID", "")] = row
+
+        if con_path.is_file():
+            with con_path.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh, delimiter="\t"):
+                    contrasts_map[(t, row.get("QTL_ID", ""), row.get("Gene_ID", ""))] = row
+
+        for (qid, gid), s in parse_haplotype_summary(str(strat_path)).items():
+            hap_summary_map[(t, qid, gid)] = s
+
+        snpeff_by_trait[t] = parse_snpeff_mutations(str(vcf_path))
+
+        if top_g_path.is_file():
+            with top_g_path.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh, delimiter="\t"):
+                    row["_Trait"] = t
+                    top_genes_rows.append(row)
+
+    top_gid_set = set((r["_Trait"], r.get("QTL_ID", ""), r.get("Gene_ID", "")) for r in top_genes_rows)
+
+    # 4. Dimension A: Tier 1/2 QTL Interval Overlap with Known Rice Genes
+    qtl_known_hits = []
+    qtl_to_known_syms = defaultdict(list)  # (trait, qid) -> list of known symbols
+    trait_known_qtls = defaultdict(set)
+    trait_known_genes = defaultdict(set)
+    trait_matched_known_syms = defaultdict(list)
+
+    for q in tier12_qtls:
+        t = q["Trait"].strip()
+        qid = q["QTL_ID"].strip()
+        tier = q["Evidence_Tier"].strip()
+        chrom = parse_chr(q.get("CHR"))
+        q_start = parse_int(q.get("Start"))
+        q_end = parse_int(q.get("End"))
+        rep_bp = parse_int(q.get("Rep_BP"))
+        min_p = parse_float(q.get("Min_P"))
+        tm = trait_meta.get(t, {})
+        cn_name = tm.get("cn_name", t)
+        cat = tm.get("category", "")
+
+        hits_msu = set()
+        # A1: physical interval overlap against known_by_chr
+        if chrom is not None and q_start is not None and q_end is not None:
+            for kg in known_by_chr.get(chrom, []):
+                gs = parse_int(kg["Start"])
+                ge = parse_int(kg["Stop"])
+                if gs is not None and ge is not None and gs <= q_end and ge >= q_start:
+                    hits_msu.add(kg["MSUID"])
+
+        # A2: also catch any gene listed in Master_Gene_Prioritization_All for this QTL
+        for gid in all_genes_by_trait_qtl.get((t, qid), {}).keys():
+            if gid in known_dict:
+                hits_msu.add(gid)
+
+        for msu in sorted(hits_msu):
+            kg = known_dict[msu]
+            gs = parse_int(kg["Start"])
+            ge = parse_int(kg["Stop"])
+            dist_kb = None
+            if rep_bp is not None and gs is not None and ge is not None:
+                if gs <= rep_bp <= ge:
+                    dist_kb = 0.0
+                else:
+                    dist_kb = min(abs(rep_bp - gs), abs(rep_bp - ge)) / 1000.0
+            ginfo = all_genes_by_trait_qtl.get((t, qid), {}).get(msu, {})
+            cinfo = contrasts_map.get((t, qid, msu), {})
+            cat_match = category_matches_known_traits(cat, kg["Known_Traits"])
+            in_top3 = "Yes" if (t, qid, msu) in top_gid_set else "No"
+
+            qtl_known_hits.append({
+                "Trait": t,
+                "中文性状名": cn_name,
+                "生物学分类": cat,
+                "QTL_ID": qid,
+                "Evidence_Tier": tier,
+                "Trait_Category_Match": "Yes" if cat_match else "No",
+                "CHR": chrom,
+                "QTL_Start": q_start,
+                "QTL_End": q_end,
+                "Min_P": fmt_p(min_p),
+                "Rep_SNP": q.get("Rep_SNP", ""),
+                "Rep_BP": rep_bp,
+                "MSUID": msu,
+                "RAPID": kg["RAPID"],
+                "Known_Symbol": kg["Known_Symbol"],
+                "Known_Traits": kg["Known_Traits"],
+                "Known_Annotation_CN": kg["Known_Annotation_CN"],
+                "Gene_Start": gs if gs is not None else "",
+                "Gene_Stop": ge if ge is not None else "",
+                "Dist_to_RepBP_kb": "{:.1f}".format(dist_kb) if dist_kb is not None else "NA",
+                "In_Top3_Prioritized": in_top3,
+                "Max_PIP": ginfo.get("Max_PIP", "NA"),
+                "MAGMA_P": ginfo.get("MAGMA_P", "NA"),
+                "N_High_Mod": ginfo.get("N_High_Mod", "NA"),
+                "QK_Net_Contrast_P": fmt_p(parse_float(cinfo.get("QK_Net_Contrast_P"))),
+                "RiceData_URL": kg["RiceData_URL"],
+                "_sort_tier": 0 if tier == "Tier 1" else 1,
+                "_sort_match": 0 if cat_match else 1,
+                "_sort_dist": dist_kb if dist_kb is not None else 1e9,
+                "_sort_p": min_p if min_p is not None else 1.0,
+            })
+            first_sym = kg["Known_Symbol"].split(";")[0].split("|")[0].strip()
+            qtl_to_known_syms[(t, qid)].append("{}({})".format(first_sym, msu))
+            trait_known_qtls[t].add(qid)
+            trait_known_genes[t].add(msu)
+            if cat_match:
+                trait_matched_known_syms[t].append(first_sym)
+
+    qtl_known_hits.sort(key=lambda x: (x["_sort_match"], x["_sort_tier"], x["_sort_dist"], x["_sort_p"]))
+
+    # 5. Dimension B: Enrich ALL Top_Candidate_Genes_Per_QTL across 40 traits + Rank Novel Star Candidates
+    annotated_top_rows = []
+    novel_ranked_rows = []
+    trait_novel_tierA_cnt = defaultdict(int)
+    trait_novel_pure_tierA_cnt = defaultdict(int)
+    trait_novel_tierB_cnt = defaultdict(int)
+
+    for r in top_genes_rows:
+        t = r["_Trait"]
+        qid = r.get("QTL_ID", "")
+        gid = r.get("Gene_ID", "")
+        qrow = qtl_lookup.get((t, qid), {})
+        tier = (qrow.get("Evidence_Tier") or "").strip()
+        min_p = parse_float(qrow.get("Min_P"))
+        tm = trait_meta.get(t, {})
+        cn_name = tm.get("cn_name", t)
+        cat = tm.get("category", "")
+
+        kg = known_dict.get(gid)
+        is_known = kg is not None
+        cinfo = contrasts_map.get((t, qid, gid), {})
+        raw_p = parse_float(cinfo.get("Overall_Raw_P"))
+        qk_p = parse_float(cinfo.get("QK_Net_Contrast_P"))
+        n_haps = cinfo.get("N_Typed_Haps", "NA")
+        ev_dims = parse_int(r.get("Evidence_Dimensions_Met")) or 0
+        n_hm = parse_int(r.get("N_High_Mod")) or 0
+        max_pip = parse_float(r.get("Max_PIP"))
+        magma_p = parse_float(r.get("MAGMA_P"))
+        func_p = parse_float(r.get("Func_Var_MLM_P"))
+
+        qtl_known_list = qtl_to_known_syms.get((t, qid), [])
+        qtl_has_known = "Yes" if len(qtl_known_list) > 0 else "No"
+        qtl_known_str = "; ".join(qtl_known_list[:4]) + (" (+{} more)".format(len(qtl_known_list) - 4) if len(qtl_known_list) > 4 else "")
+
+        if is_known:
+            pclass = "Known_Positive_Control"
+        elif qk_p is not None and qk_p < 0.05 and ev_dims >= 2 and n_hm >= 1:
+            pclass = "Novel_Star_TierA"
+            trait_novel_tierA_cnt[t] += 1
+            if qtl_has_known == "No":
+                trait_novel_pure_tierA_cnt[t] += 1
+        elif (qk_p is not None and qk_p < 0.05) or (ev_dims >= 2 and n_hm >= 1):
+            pclass = "Novel_Strong_TierB"
+            trait_novel_tierB_cnt[t] += 1
+        else:
+            pclass = "Novel_Standard_TierC"
+
+        rec = {
+            "Priority_Class": pclass,
+            "Trait": t,
+            "中文性状名": cn_name,
+            "生物学分类": cat,
+            "QTL_ID": qid,
+            "Evidence_Tier": tier,
+            "QTL_Min_P": fmt_p(min_p),
+            "CHR": r.get("CHR", ""),
+            "Gene_ID": gid,
+            "Gene_Start": r.get("Start", ""),
+            "Gene_End": r.get("End", ""),
+            "Is_Known_Gene": "Yes" if is_known else "No",
+            "Known_Symbol": kg["Known_Symbol"] if is_known else "-",
+            "Known_Traits": kg["Known_Traits"] if is_known else "-",
+            "Known_Annotation_CN": kg["Known_Annotation_CN"] if is_known else "-",
+            "QTL_Has_Known_Gene": qtl_has_known,
+            "Known_Genes_In_Same_QTL": qtl_known_str if qtl_known_str else "-",
+            "Evidence_Dimensions_Met": ev_dims,
+            "Max_PIP": "{:.4f}".format(max_pip) if max_pip is not None else "NA",
+            "In_95CS": r.get("In_95CS", ""),
+            "MAGMA_P": fmt_p(magma_p),
+            "N_High_Mod": n_hm,
+            "Func_Var_MLM_P": fmt_p(func_p),
+            "N_Typed_Haps": n_haps,
+            "Overall_Raw_P": fmt_p(raw_p),
+            "QK_Net_Contrast_P": fmt_p(qk_p),
+            "Major_Hap_Effect_Summary": hap_summary_map.get((t, qid, gid), "NA"),
+            "Key_Coding_Mutations": snpeff_by_trait.get(t, {}).get(gid, "-"),
+            "MSU7_Note": r.get("MSU7_Note", ""),
+            "RiceData_URL": kg["RiceData_URL"] if is_known else "-",
+            "_sort_class": {"Novel_Star_TierA": 0, "Novel_Strong_TierB": 1, "Known_Positive_Control": 2, "Novel_Standard_TierC": 3}[pclass],
+            "_sort_pure": 0 if qtl_has_known == "No" else 1,
+            "_sort_tier": 0 if tier == "Tier 1" else 1,
+            "_sort_qk": qk_p if qk_p is not None else 1.0,
+            "_sort_dims": -ev_dims,
+            "_sort_p": min_p if min_p is not None else 1.0,
+        }
+        annotated_top_rows.append(rec)
+        if not is_known and pclass in ("Novel_Star_TierA", "Novel_Strong_TierB"):
+            novel_ranked_rows.append(rec)
+
+    annotated_top_rows.sort(key=lambda x: (x["_sort_tier"], x["Trait"], x["QTL_ID"], x["_sort_class"], x["_sort_qk"]))
+    novel_ranked_rows.sort(key=lambda x: (x["_sort_class"], x["_sort_pure"], x["_sort_tier"], x["_sort_qk"], x["_sort_dims"], x["_sort_p"]))
+
+    # 6. Cluster Cross-Trait Pleiotropic Tier 1/2 QTL Hotspots (overlap or gap <= 100 kb)
+    by_chr_qtl = defaultdict(list)
+    for q in tier12_qtls:
+        c = parse_chr(q.get("CHR"))
+        st = parse_int(q.get("Start"))
+        en = parse_int(q.get("End"))
+        if c is not None and st is not None and en is not None:
+            by_chr_qtl[c].append((st, en, q))
+
+    hotspots = []
+    gap_bp = 100000
+    for c in sorted(by_chr_qtl.keys()):
+        items = sorted(by_chr_qtl[c], key=lambda x: (x[0], x[1]))
+        clusters = []
+        for st, en, q in items:
+            if not clusters or st > clusters[-1]["end"] + gap_bp:
+                clusters.append({"start": st, "end": en, "qtls": [q]})
+            else:
+                clusters[-1]["end"] = max(clusters[-1]["end"], en)
+                clusters[-1]["qtls"].append(q)
+
+        for cl in clusters:
+            traits_set = []
+            cats_set = []
+            best_p = None
+            tier1_cnt = 0
+            known_in_cl = []
+            novel_in_cl = []
+            for q in cl["qtls"]:
+                t = q["Trait"].strip()
+                qid = q["QTL_ID"].strip()
+                if t not in traits_set:
+                    traits_set.append(t)
+                cat = trait_meta.get(t, {}).get("category", "")
+                if cat and cat not in cats_set:
+                    cats_set.append(cat)
+                mp = parse_float(q.get("Min_P"))
+                if mp is not None and (best_p is None or mp < best_p):
+                    best_p = mp
+                if q.get("Evidence_Tier") == "Tier 1":
+                    tier1_cnt += 1
+                for ks in qtl_to_known_syms.get((t, qid), []):
+                    known_in_cl.append(ks)
+            if len(traits_set) < 2:
+                continue
+            # Also gather TierA novel genes in this hotspot
+            for rec in novel_ranked_rows:
+                if rec["Priority_Class"] == "Novel_Star_TierA" and parse_chr(rec["CHR"]) == c:
+                    gs = parse_int(rec["Gene_Start"])
+                    ge = parse_int(rec["Gene_End"])
+                    if gs is not None and ge is not None and gs <= cl["end"] and ge >= cl["start"]:
+                        novel_in_cl.append("{}({})".format(rec["Gene_ID"], rec["Trait"]))
+
+            mid_mb = (cl["start"] + cl["end"]) / 2.0 / 1e6
+            hid = "Hotspot_Chr{}_{:.2f}Mb".format(c, mid_mb)
+            traits_cn = [trait_meta.get(t, {}).get("cn_name", t) for t in traits_set]
+            hotspots.append({
+                "Hotspot_ID": hid,
+                "CHR": c,
+                "Start": cl["start"],
+                "End": cl["end"],
+                "Span_kb": "{:.1f}".format((cl["end"] - cl["start"]) / 1000.0),
+                "N_Traits": len(traits_set),
+                "N_Categories": len(cats_set),
+                "N_Tier1_QTLs": tier1_cnt,
+                "Best_Min_P": fmt_p(best_p),
+                "Categories": "; ".join(cats_set),
+                "Traits_CN": "; ".join(traits_cn),
+                "Traits_Raw": "; ".join(traits_set),
+                "Known_Genes_In_Hotspot": uniq_join(known_in_cl[:8]) or "-",
+                "Novel_Star_TierA_In_Hotspot": uniq_join(novel_in_cl[:6]) or "-",
+                "_sort_nt": -len(traits_set),
+                "_sort_nc": -len(cats_set),
+                "_sort_p": best_p if best_p is not None else 1.0,
+            })
+
+    hotspots.sort(key=lambda x: (x["_sort_nt"], x["_sort_nc"], x["_sort_p"]))
+
+    # 7. Build Sheet 1: 40-Trait Overview
+    overview_rows = []
+    for t in trait_order:
+        ps = pipe_summary[t]
+        tm = trait_meta.get(t, {})
+        lm_rmvp, gate_rmvp = lambda_map.get(t, {}).get("rmvp_mlm", ("NA", "NA"))
+        lm_gemma, gate_gemma = lambda_map.get(t, {}).get("gemma_lmm", ("NA", "NA"))
+        t1 = parse_int(ps.get("Tier1_QTLs")) or 0
+        t2 = parse_int(ps.get("Tier2_QTLs")) or 0
+        t3 = parse_int(ps.get("Tier3_QTLs")) or 0
+        overview_rows.append({
+            "序号": tm.get("order", ""),
+            "Trait": t,
+            "中文性状名": tm.get("cn_name", t),
+            "生物学分类": tm.get("category", ""),
+            "梯队": tm.get("tier_group", ""),
+            "广义遗传力H2": tm.get("h2", ""),
+            "Lambda_rMVP": lm_rmvp,
+            "Lambda_GEMMA": lm_gemma,
+            "Tier1_QTLs": t1,
+            "Tier2_QTLs": t2,
+            "Tier3_QTLs": t3,
+            "Total_QTLs": parse_int(ps.get("Total_QTLs")) or 0,
+            "Tier12_QTLs_Hit_Known": len(trait_known_qtls.get(t, set())),
+            "Unique_Known_Genes_Hit": len(trait_known_genes.get(t, set())),
+            "TraitMatched_Known_Symbols": uniq_join(trait_matched_known_syms.get(t, [])[:6]) or "-",
+            "Novel_Star_TierA_All": trait_novel_tierA_cnt.get(t, 0),
+            "Novel_Star_TierA_PureNewQTL": trait_novel_pure_tierA_cnt.get(t, 0),
+            "Novel_Strong_TierB": trait_novel_tierB_cnt.get(t, 0),
+            "Delivery_Dir": ps.get("Delivery_Dir", ""),
+        })
+
+    # 8. Write all 5 TSVs
+    cols_overview = [
+        "序号", "Trait", "中文性状名", "生物学分类", "梯队", "广义遗传力H2",
+        "Lambda_rMVP", "Lambda_GEMMA", "Tier1_QTLs", "Tier2_QTLs", "Tier3_QTLs", "Total_QTLs",
+        "Tier12_QTLs_Hit_Known", "Unique_Known_Genes_Hit", "TraitMatched_Known_Symbols",
+        "Novel_Star_TierA_All", "Novel_Star_TierA_PureNewQTL", "Novel_Strong_TierB", "Delivery_Dir"
+    ]
+    cols_known = [
+        "Trait", "中文性状名", "生物学分类", "QTL_ID", "Evidence_Tier", "Trait_Category_Match",
+        "CHR", "QTL_Start", "QTL_End", "Min_P", "Rep_SNP", "Rep_BP",
+        "MSUID", "RAPID", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
+        "Gene_Start", "Gene_Stop", "Dist_to_RepBP_kb", "In_Top3_Prioritized",
+        "Max_PIP", "MAGMA_P", "N_High_Mod", "QK_Net_Contrast_P", "RiceData_URL"
+    ]
+    cols_top = [
+        "Priority_Class", "Trait", "中文性状名", "生物学分类", "QTL_ID", "Evidence_Tier", "QTL_Min_P",
+        "CHR", "Gene_ID", "Gene_Start", "Gene_End",
+        "Is_Known_Gene", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
+        "QTL_Has_Known_Gene", "Known_Genes_In_Same_QTL",
+        "Evidence_Dimensions_Met", "Max_PIP", "In_95CS", "MAGMA_P", "N_High_Mod", "Func_Var_MLM_P",
+        "N_Typed_Haps", "Overall_Raw_P", "QK_Net_Contrast_P", "Major_Hap_Effect_Summary",
+        "Key_Coding_Mutations", "MSU7_Note", "RiceData_URL"
+    ]
+    cols_hotspot = [
+        "Hotspot_ID", "CHR", "Start", "End", "Span_kb", "N_Traits", "N_Categories",
+        "N_Tier1_QTLs", "Best_Min_P", "Categories", "Traits_CN", "Traits_Raw",
+        "Known_Genes_In_Hotspot", "Novel_Star_TierA_In_Hotspot"
+    ]
+
+    write_tsv(str(out_dir / "00_All40_Traits_Overview.tsv"), cols_overview, overview_rows)
+    write_tsv(str(out_dir / "01_Tier12_QTL_KnownGene_Hits.tsv"), cols_known, qtl_known_hits)
+    write_tsv(str(out_dir / "02_TopCandidates_Annotated_Full.tsv"), cols_top, annotated_top_rows)
+    write_tsv(str(out_dir / "03_Novel_Star_Candidates_Ranked.tsv"), cols_top, novel_ranked_rows)
+    write_tsv(str(out_dir / "04_Pleiotropic_QTL_Hotspots.tsv"), cols_hotspot, hotspots)
+
+    # 9. Build styled Excel workbook
+    xlsx_out = out_dir / "Rice946_GWAS_40Traits_Integration_{}.xlsx".format(tag)
+    build_excel(str(xlsx_out), [
+        ("01_40性状总览", cols_overview, overview_rows),
+        ("02_阳性对照_已知基因命中", cols_known, qtl_known_hits),
+        ("03_全新明星候选基因榜", cols_top, novel_ranked_rows),
+        ("04_全部Tier12候选基因全表", cols_top, annotated_top_rows),
+        ("05_跨性状一因多效热点", cols_hotspot, hotspots),
+    ])
+
+    # 10. Write concise Chinese Markdown summary report
+    matched_hits = [h for h in qtl_known_hits if h["Trait_Category_Match"] == "Yes"]
+    tier_a_all = [r for r in novel_ranked_rows if r["Priority_Class"] == "Novel_Star_TierA"]
+    tier_a_pure = [r for r in tier_a_all if r["QTL_Has_Known_Gene"] == "No"]
+    tier_b_all = [r for r in novel_ranked_rows if r["Priority_Class"] == "Novel_Strong_TierB"]
+    top_known_exact = [r for r in annotated_top_rows if r["Is_Known_Gene"] == "Yes"]
+
+    md_lines = [
+        "# 946 份水稻 40 性状 GWAS（`{}`）已知基因回标与全新候选基因整合报告".format(tag),
+        "",
+        "## 一、核心统计总览",
+        "",
+        "- **已知基因参考库清洗结果**（源表：`known gene lists-(geneID).xlsx` 的 `汇总` 表）：",
+        "  - 原始记录：`{}` 条 → 清洗合并后唯一 `MSUID (LOC_Os...)`：**`{}` 个**（其中 `{}` 个含物理坐标，{} 条原记录缺少有效 MSUID 已跳过）。".format(
+            known_stats["raw_rows"], known_stats["unique_msuid"], known_stats["with_coords"], known_stats["no_msu_rows"]
+        ),
+        "- **Tier 1/2 高置信 QTL 已知基因命中（阳性对照）**：",
+        "  - 40 个性状共 **`{}`** 个 Tier 1/2 QTL，其中有 **`{}`** 条“QTL 区间 × 已知基因”重叠命中记录；",
+        "  - 其中 **性状类别高度吻合的精准阳性对照** 共 **`{}`** 条；",
+        "  - 718 条 Top 优先级候选基因中，直接精确命中已知基因库的有 **`{}`** 条。",
+        "- **全新未报道候选基因筛选结果（核心创新点）**：",
+        "  - **`Novel_Star_TierA`（最硬核明星新基因：未在已知库 + `QK_Net_Contrast_P < 0.05` + `Evidence_Dimensions_Met >= 2` + 带编码区功能突变）**：共 **`{}`** 条（其中位于**完全无已知基因的纯新 QTL 区间**的占 **`{}`** 条！）；",
+        "  - **`Novel_Strong_TierB`（强备选新基因：满足单倍型净效应显著或双维证据+功能突变）**：共 **`{}`** 条。",
+        "- **跨性状一因多效热点区**：共识别出 **`{}`** 个被 ≥2 个性状共享的 Tier 1/2 QTL 热点区。",
+        "",
+        "## 二、代表性性状吻合阳性对照（前 15 条，按距离主峰由近到远）",
+        "",
+    ]
+    md_lines[7] = md_lines[7].format(len(tier12_qtls), len(qtl_known_hits))
+    md_lines[8] = md_lines[8].format(len(matched_hits))
+    md_lines[9] = md_lines[9].format(len(top_known_exact))
+    md_lines[11] = md_lines[11].format(len(tier_a_all), len(tier_a_pure))
+    md_lines[12] = md_lines[12].format(len(tier_b_all))
+    md_lines[13] = md_lines[13].format(len(hotspots))
+
+    for h in matched_hits[:15]:
+        md_lines.append(
+            "- **{}（{}）** | `{}` ({}, Min_P={}) → **`{}`** (`{}`, 距主峰 `{} kb`, {}) — {}".format(
+                h["Trait"], h["中文性状名"], h["QTL_ID"], h["Evidence_Tier"], h["Min_P"],
+                h["Known_Symbol"], h["MSUID"], h["Dist_to_RepBP_kb"], h["Known_Traits"], h["Known_Annotation_CN"]
+            )
+        )
+
+    md_lines.extend([
+        "",
+        "## 三、最硬核全新明星候选基因（`Novel_Star_TierA`，纯新 QTL 优先，前 15 条）",
+        "",
+    ])
+    for r in tier_a_all[:15]:
+        pure_lbl = "纯新QTL" if r["QTL_Has_Known_Gene"] == "No" else "同区间含已知基因: " + r["Known_Genes_In_Same_QTL"]
+        md_lines.append(
+            "- **{}（{}）** | `{}` ({}, {}) → **`{}`** | `QK_Net_P={}` | `Dims={}` | `N_High_Mod={}` | 单倍型: `{}` | 注释: {}".format(
+                r["Trait"], r["中文性状名"], r["QTL_ID"], r["Evidence_Tier"], pure_lbl,
+                r["Gene_ID"], r["QK_Net_Contrast_P"], r["Evidence_Dimensions_Met"],
+                r["N_High_Mod"], r["Major_Hap_Effect_Summary"], r["MSU7_Note"]
+            )
+        )
+
+    md_lines.extend([
+        "",
+        "## 四、跨性状一因多效 QTL 热点区（前 10 个）",
+        "",
+    ])
+    for hs in hotspots[:10]:
+        md_lines.append(
+            "- **`{}`** (`Chr{}:{}-{}`, `{} kb`) | 共享 **{} 个性状**（{}）：{} | 已知基因：`{}`".format(
+                hs["Hotspot_ID"], hs["CHR"], hs["Start"], hs["End"], hs["Span_kb"],
+                hs["N_Traits"], hs["Categories"], hs["Traits_CN"], hs["Known_Genes_In_Hotspot"]
+            )
+        )
+
+    md_lines.extend([
+        "",
+        "## 五、服务器输出文件清单",
+        "",
+        "- 标准化已知基因参考库：`{}`".format(clean_known_tsv),
+        "- 40 性状总览：`{}`".format(out_dir / "00_All40_Traits_Overview.tsv"),
+        "- Tier 1/2 阳性对照命中：`{}`".format(out_dir / "01_Tier12_QTL_KnownGene_Hits.tsv"),
+        "- 全部 Tier 1/2 候选基因注释表：`{}`".format(out_dir / "02_TopCandidates_Annotated_Full.tsv"),
+        "- 全新明星候选基因榜：`{}`".format(out_dir / "03_Novel_Star_Candidates_Ranked.tsv"),
+        "- 跨性状一因多效热点表：`{}`".format(out_dir / "04_Pleiotropic_QTL_Hotspots.tsv"),
+        "- 精排多 Sheet Excel：`{}`".format(xlsx_out),
+    ])
+
+    report_md = out_dir / "INTEGRATION_SUMMARY_REPORT.md"
+    report_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    print("INTEGRATION_DONE")
+    print("KNOWN_STATS:", known_stats)
+    print("TIER12_QTLS:", len(tier12_qtls))
+    print("QTL_KNOWN_HITS:", len(qtl_known_hits), "TRAIT_MATCHED:", len(matched_hits))
+    print("TOP_GENES_TOTAL:", len(annotated_top_rows), "EXACT_KNOWN:", len(top_known_exact))
+    print("NOVEL_TIER_A:", len(tier_a_all), "PURE_NEW_QTL_TIER_A:", len(tier_a_pure), "NOVEL_TIER_B:", len(tier_b_all))
+    print("PLEIOTROPIC_HOTSPOTS:", len(hotspots))
+    print("EXCEL_OUT:", xlsx_out)
+
+
+if __name__ == "__main__":
+    main()

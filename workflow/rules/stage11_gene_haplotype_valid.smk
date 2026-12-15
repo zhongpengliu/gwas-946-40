@@ -1,0 +1,79 @@
+# ============================================================================
+# Stage 11: Strand-Aware 4-Dim Unweighted Gene Prioritization &
+#           Candidate Gene CDS + Untyped Haplotype Stratification Validation per {trait}
+# ============================================================================
+
+
+rule s11_gene_prioritization:
+    input:
+        config_file = "config/config.yaml",
+        windows = f"{T_S08}/tier12_windows.tsv",
+        gff3 = config["input"]["ref_gff3"],
+        susie_pips = f"{T_S09}/susie_inf/susie_all_pips.tsv",
+        magma_fdr = f"{T_S07}/magma.{{trait}}.genes.fdr.tsv",
+        ann_vcf = f"{T_S10}/snpeff/tier12_all.ann.vcf",
+        gwas_mlm = f"{S04_STD}/rmvp_mlm.{{trait}}.gwas.tsv" if "rmvp_mlm" in CAMP_A_ENABLED else f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
+        rp_done = f"{T_S10}/ricepilaf/ricepilaf.done",
+    output:
+        all_genes = f"{T_S11}/Master_Gene_Prioritization_All.tsv",
+        top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage11/s11_gene_prioritization_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage11/s11_gene_prioritization_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 4
+    resources:
+        mem_mb = 16000,
+        runtime = 90,
+        cpus_per_task = 4,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {output.all_genes}) $(dirname {log})
+        {HOST_PY} {SCRIPTS}/stage11/gene_triangulation.py \
+            --config {input.config_file} --windows-tsv {input.windows} --gff3 {input.gff3} \
+            --susie-pips {input.susie_pips} --magma-fdr {input.magma_fdr} \
+            --ann-vcf {input.ann_vcf} --gwas-mlm {input.gwas_mlm} \
+            --ricepilaf-dir $(dirname {input.rp_done}) \
+            --out-all {output.all_genes} --out-top {output.top_genes} > {log} 2>&1
+        """
+
+
+rule s11_haplotype_validation:
+    input:
+        config_file = "config/config.yaml",
+        top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
+        raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
+        fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+        phe = f"{S02_OUT}/traits.clean.tsv",
+        subpop = f"{S03_OUT}/admixture/sample_subpop.tsv",
+        q_uni = f"{S03_OUT}/covariates/pca_covariates.tsv",
+        kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
+    output:
+        strat = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
+        contrasts = f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage11/s11_haplotype_validation_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage11/s11_haplotype_validation_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 4
+    resources:
+        mem_mb = 16000,
+        runtime = 90,
+        cpus_per_task = 4,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {output.strat}) $(dirname {log})
+        {HOST_PY} {SCRIPTS}/stage11/validate_gene_haplotypes.py \
+            --config {input.config_file} --top-genes {input.top_genes} \
+            --raw-vcf {input.raw_vcf} --clean-fam {input.fam} --pheno-tsv {input.phe} \
+            --subpop-tsv {input.subpop} --q-uni {input.q_uni} --kin {input.kin} \
+            --primary-trait {wildcards.trait} \
+            --sif {SIF} --bind {BIND} \
+            --out-strat {output.strat} --out-contrasts {output.contrasts} > {log} 2>&1
+        """

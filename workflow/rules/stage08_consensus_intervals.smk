@@ -1,0 +1,55 @@
+# ============================================================================
+# Stage 08: Cross-Software Consensus Merging per {trait}
+# Independent trait mode: no cross-trait single-env mounting
+# ============================================================================
+
+
+rule s08_build_qtl_consensus:
+    input:
+        config_file = "config/config.yaml",
+        qc_json = f"{S01_OUT}/qc_metrics.json",
+        var_stats = f"{S01_OUT}/03.variant_qc/variant_qc_stats.tsv",
+        bed = f"{S01_OUT}/{PRE}.final_clean.bed",
+        bim = f"{S01_OUT}/{PRE}.final_clean.bim",
+        fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+        camp_a = [f"{S04_STD}/{m}.{{trait}}.sig.tsv" for m in CAMP_A_ENABLED],
+        camp_b = [f"{T_S05}/{m}/{m}.sig.tsv" for m in CAMP_B_ENABLED] if CAMP_B_ENABLED else [],
+        bpea = f"{T_S06}/bpea/qtl.intervals.tsv" if USE_BPEA else [],
+        remmax = f"{T_S06}/remmax/epiAA_standardized.tsv" if M_SW.get("remmax", True) else [],
+    output:
+        master = f"{T_S08}/Master_QTL_Consensus.tsv",
+        windows = f"{T_S08}/tier12_windows.tsv",
+        bed = f"{T_S08}/tier12_all.bed",
+        epi_pairs = f"{T_S08}/REMMAX_QTL_Epistasis_Pairs.tsv",
+        env_peaks = f"{T_S08}/Env_Specific_SingleLocus_Peaks.tsv",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage08/s08_build_qtl_consensus_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage08/s08_build_qtl_consensus_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 4
+    resources:
+        mem_mb = 16000,
+        runtime = 90,
+        cpus_per_task = 4,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {output.master}) $(dirname {log})
+        {HOST_PY} {SCRIPTS}/stage08/build_qtl_consensus.py \
+            --config {input.config_file} \
+            --qc-json {input.qc_json} \
+            --var-stats {input.var_stats} \
+            --bfile {S01_OUT}/{PRE}.final_clean \
+            --camp-a-sigs {input.camp_a} \
+            --camp-b-sigs {input.camp_b} \
+            --bpea "{input.bpea}" \
+            --qei "" \
+            --remmax "{input.remmax}" \
+            --out-master {output.master} \
+            --out-windows {output.windows} \
+            --out-bed {output.bed} \
+            --out-epi-pairs {output.epi_pairs} \
+            --out-env-peaks {output.env_peaks} > {log} 2>&1
+        """

@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Stage 08: Multi-software QTL interval merging, anti-artifact audits, missingness monitoring,
+single-elevation back-mounting, and <=500kb / <=8000-SNP fine-mapping window slicing."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import subprocess
+import tempfile
+import shutil
+from collections import defaultdict
+from pathlib import Path
+import yaml
+
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--config", required=True)
+    p.add_argument("--qc-json", required=True)
+    p.add_argument("--var-stats", required=True)
+    p.add_argument("--bfile", required=True)
+    p.add_argument("--camp-a-sigs", nargs="*", default=[])
+    p.add_argument("--camp-a-single-env", nargs="*", default=[], help="trait:gwas_tsv pairs")
+    p.add_argument("--camp-b-sigs", nargs="*", default=[])
+    p.add_argument("--bpea", default="")
+    p.add_argument("--qei", default="")
+    p.add_argument("--remmax", default="")
+    p.add_argument("--out-master", required=True)
+    p.add_argument("--out-windows", required=True)
+    p.add_argument("--out-bed", required=True)
+    p.add_argument("--out-epi-pairs", required=True)
+    p.add_argument("--out-env-peaks", required=True)
+    return p.parse_args()
+
+
+def norm_chr(c: str) -> int | None:
+    s = str(c or "").strip().replace("Chr", "").replace("chr", "")
+    try:
+        v = int(float(s))
+        return v if 1 <= v <= 12 else None
+    except ValueError:
+        return None
+
+
+def safe_float(x, default=None):
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else default
+    except Exception:
+        return default
+
+
+def load_std_sig(path: str, model_hint: str = ""):
+    rows = []
+    if not path or not Path(path).is_file():
+        return rows
+    with open(path, newline="", encoding="utf-8") as fh:
+        r = csv.DictReader(fh, delimiter="\t")
+        for row in r:
+            ch = norm_chr(row.get("CHR", ""))
+            bp = safe_float(row.get("BP", ""))
+            if ch is None or bp is None:
+                continue
+            pv = safe_float(row.get("P", ""), 1.0)
+            stat = safe_float(row.get("STAT", ""), None)
+            tier = row.get("TIER", "Bonferroni")
+            mod = row.get("MODEL", model_hint)
+            rows.append({"SNP": row["SNP"].strip(), "CHR": ch, "BP": int(bp), "P": pv, "STAT": stat, "TIER": tier, "MODEL": mod})
+    return rows
+
+
+def load_bpea(path: str):
+    ivs = []
+    if not path or not Path(path).is_file():
+        return ivs
+    with open(path, newline="", encoding="utf-8") as fh:
+        r = csv.DictReader(fh, delimiter="\t")
+        if not r.fieldnames:
+            return ivs
+        fmap = {k.lower(): k for k in r.fieldnames}
+        c_chr = fmap.get("chr", fmap.get("chrom", fmap.get("chromosome")))
+        c_st = fmap.get("start", fmap.get("qtl_start", fmap.get("start_bp")))
+        c_en = fmap.get("end", fmap.get("qtl_end", fmap.get("end_bp")))
+        if not all([c_chr, c_st, c_en]):
+            return ivs
+        for row in r:
+            ch = norm_chr(row[c_chr])
+            st = safe_float(row[c_st])
+            en = safe_float(row[c_en])
+            if ch and st is not None and en is not None:
+                ivs.append((ch, min(int(st), int(en)), max(int(st), int(en))))
+    return ivs
+
+
+def load_qei(path: str):
+    hits = []
+    if not path or not Path(path).is_file():
+        return hits
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            ch = norm_chr(row.get("CHR", ""))
+            bp = safe_float(row.get("BP", ""))
+            if ch and bp is not None:
+                hits.append({"SNP": row["SNP"], "CHR": ch, "BP": int(bp), "P": safe_float(row.get("P", ""), None), "SIGNIFICANCE": row.get("SIGNIFICANCE", "")})
+    return hits
+
+
+def load_remmax(path: str):
+    pairs = []
+    if not path or not Path(path).is_file():
+        return pairs
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            c1, b1 = norm_chr(row.get("CHR1", "")), safe_float(row.get("BP1", ""))
+            c2, b2 = norm_chr(row.get("CHR2", "")), safe_float(row.get("BP2", ""))
+            pv = safe_float(row.get("P", ""), 1.0)
+            if c1 and c2 and b1 is not None and b2 is not None:
+                pairs.append({
+                    "SNP1": row.get("SNP1", ""), "CHR1": c1, "BP1": int(b1),
+                    "SNP2": row.get("SNP2", ""), "CHR2": c2, "BP2": int(b2),
+                    "P": pv, "FDR": safe_float(row.get("BH_FDR_FullSet", ""), 1.0),
+                    "SIG_BONF": row.get("SIG_BONF", "No"),
+                    "SIG_BH_FDR": row.get("SIG_BH_FDR", "No"),
+                    "EXP_1E8": row.get("EXPLORATORY_1E8", "No"),
+                })
+    return pairs
+
+
+def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> dict[tuple[str, str], float]:
+    """Compute pairwise r^2 across all extracted SNPs (both intra-chr any distance and inter-chr)."""
+    r2_map = {}
+    uniq_snps = sorted({s for s in snps if s})
+    if len(uniq_snps) < 2:
+        return r2_map
+    tmpd = Path(tempfile.mkdtemp(prefix="qtl_pairwise_ld_"))
+    try:
+        sfile = tmpd / "snps.txt"
+        sfile.write_text("\n".join(uniq_snps) + "\n", encoding="utf-8")
+        outp = tmpd / "ld"
+        subprocess.run(
+            [plink, "--bfile", bfile, "--extract", str(sfile), "--r2", "inter-chr", "--ld-window-r2", "0",
+             "--keep-allele-order", "--allow-extra-chr", "--out", str(outp)],
+            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        ld_file = Path(str(outp) + ".ld")
+        if ld_file.is_file():
+            with ld_file.open(encoding="utf-8") as fh:
+                fh.readline()
+                for line in fh:
+                    ps = line.split()
+                    if len(ps) >= 7:
+                        r2 = safe_float(ps[6], None)
+                        if r2 is not None:
+                            s1, s2 = ps[2], ps[5]
+                            r2_map[(s1, s2)] = r2
+                            r2_map[(s2, s1)] = r2
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+    return r2_map
+
+
+def main():
+    args = parse_args()
+    cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    ccfg = cfg["consensus"]
+    qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
+    bonf_p = float(qc["bonf_p"])
+    m_snps = int(qc["n_snps_M"])
+    plink_bin = cfg["runtime"]["host_plink"]
+
+    seed_pad = int(ccfg["seed_pad_bp"])
+    merge_gap = int(ccfg["merge_gap_bp"])
+    max_win_bp = int(ccfg["max_finemap_window_bp"])
+    max_win_snps = int(ccfg["max_finemap_snps"])
+    min_hom = int(ccfg["qc_min_hom_minor"])
+    max_r2_inter = float(ccfg["qc_max_interchr_r2"])
+    samechr_r2_cut = float(ccfg.get("samechr_high_ld_r2", 0.30))
+    miss_note_cut = float(ccfg["high_missing_note_cut"])
+    rem_pad = int(ccfg["remmax_match_pad_bp"])
+    qei_pad = int(ccfg["qei_match_pad_bp"])
+    overrides = ccfg.get("region_overrides", []) or []
+
+    # Load variant QC stats (N_HOM_MINOR, F_MISS)
+    vstats = {}
+    with open(args.var_stats, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            vstats[row["SNP"]] = {
+                "N_HOM_MINOR": int(float(row["N_HOM_MINOR"])),
+                "F_MISS": float(row["F_MISS"]),
+                "MAF": float(row["MAF"]),
+            }
+
+    # Load bim SNP coordinates for SNP count caps inside fine-mapping windows
+    bim_pos_by_chr = defaultdict(list)
+    with open(args.bfile + ".bim", encoding="utf-8") as fh:
+        for line in fh:
+            ps = line.split()
+            ch = norm_chr(ps[0])
+            if ch:
+                bim_pos_by_chr[ch].append(int(ps[3]))
+    for ch in bim_pos_by_chr:
+        bim_pos_by_chr[ch].sort()
+
+    # Load Camp A & B signals
+    camp_a_raw = []
+    for p in args.camp_a_sigs:
+        camp_a_raw.extend(load_std_sig(p))
+    camp_b_raw = []
+    for p in args.camp_b_sigs:
+        camp_b_raw.extend(load_std_sig(p))
+
+    # Filter Camp A seeds: all Bonferroni OR Suggestive co-detected by >=2 Camp A models within +-100kb
+    camp_a_bonf = [r for r in camp_a_raw if r["P"] < bonf_p or r["TIER"] == "Bonferroni"]
+    camp_a_sugg = [r for r in camp_a_raw if not (r["P"] < bonf_p or r["TIER"] == "Bonferroni")]
+    camp_a_sugg_keep = []
+    for r in camp_a_sugg:
+        models_near = {x["MODEL"] for x in camp_a_raw if x["CHR"] == r["CHR"] and abs(x["BP"] - r["BP"]) <= seed_pad}
+        if len(models_near) >= 2:
+            camp_a_sugg_keep.append(r)
+
+    all_hits = camp_a_bonf + camp_a_sugg_keep + camp_b_raw
+    bpea_ivs = load_bpea(args.bpea)
+    qei_hits = load_qei(args.qei)
+    remmax_pairs = load_remmax(args.remmax)
+
+    # Step 1a & 1b: seed +-100kb, union ONLY overlapping BPEA intervals
+    raw_ivs = []
+    for h in all_hits:
+        st, en = max(1, h["BP"] - seed_pad), h["BP"] + seed_pad
+        for bc, bs, be in bpea_ivs:
+            if bc == h["CHR"] and not (en < bs or st > be):
+                st, en = min(st, bs), max(en, be)
+        raw_ivs.append((h["CHR"], st, en))
+
+    # Apply configurable region overrides (e.g. QTL_Chr7_Cen)
+    ov_by_chr = defaultdict(list)
+    for ov in overrides:
+        ov_by_chr[int(ov["chrom"])].append(ov)
+
+    # Step 1c: merge within merge_gap per chrom
+    merged = []
+    for ch in range(1, 13):
+        ivs = sorted([iv for iv in raw_ivs if iv[0] == ch], key=lambda x: (x[1], x[2]))
+        cur = []
+        for _, st, en in ivs:
+            # Check override containment
+            hit_ov = next((o for o in ov_by_chr[ch] if not (en < int(o["start"]) or st > int(o["end"]))), None)
+            if hit_ov:
+                st, en = min(st, int(hit_ov["start"])), max(en, int(hit_ov["end"]))
+            if not cur or st > cur[-1][1] + merge_gap:
+                cur.append([st, en])
+            else:
+                cur[-1][1] = max(cur[-1][1], en)
+        for st, en in cur:
+            ov = next((o for o in ov_by_chr[ch] if not (en < int(o["start"]) or st > int(o["end"]))), None)
+            merged.append({"CHR": ch, "Start": st, "End": en, "Override": ov})
+
+    # Attach Camp A/B hits to intervals
+    qtls = []
+    for m in merged:
+        ch, st, en = m["CHR"], m["Start"], m["End"]
+        in_a = [h for h in camp_a_raw if h["CHR"] == ch and st <= h["BP"] <= en]
+        in_a_seed = [h for h in (camp_a_bonf + camp_a_sugg_keep) if h["CHR"] == ch and st <= h["BP"] <= en]
+        in_b = [h for h in camp_b_raw if h["CHR"] == ch and st <= h["BP"] <= en]
+        if not in_a_seed and not in_b:
+            continue
+        m_a = sorted({h["MODEL"] for h in in_a})
+        m_a_bonf = sorted({h["MODEL"] for h in in_a if h["P"] < bonf_p or h["TIER"] == "Bonferroni"})
+        m_b = sorted({h["MODEL"] for h in in_b})
+
+        cand_rep = sorted(in_a + in_b, key=lambda x: (x["P"] if x["P"] is not None else 1.0, -(x["STAT"] or 0.0)))
+        rep = cand_rep[0]
+        if m["Override"] and m["Override"].get("rep_snp"):
+            rep_snp = m["Override"]["rep_snp"]
+            rep_bp = int(rep_snp.split("__")[1]) if "__" in rep_snp else rep["BP"]
+            qtl_id = m["Override"]["id"]
+        else:
+            rep_snp = rep["SNP"]
+            rep_bp = rep["BP"]
+            qtl_id = f"QTL_Chr{ch}_{round(rep_bp / 1e6, 2):.2f}Mb"
+
+        # Per-model lead SNPs inside QTL
+        by_mod = {}
+        for h in sorted(in_a + in_b, key=lambda x: (x["P"] if x["P"] is not None else 1.0, -(x["STAT"] or 0.0))):
+            if h["MODEL"] not in by_mod:
+                by_mod[h["MODEL"]] = h["SNP"]
+        model_leads = "; ".join(f"{k}:{v}" for k, v in sorted(by_mod.items()))
+
+        qei_match = any(q["CHR"] == ch and (st - qei_pad) <= q["BP"] <= (en + qei_pad) for q in qei_hits)
+        rem_strict = [rp for rp in remmax_pairs if (rp["SIG_BONF"] == "Yes" or rp["SIG_BH_FDR"] == "Yes") and (
+            (rp["CHR1"] == ch and (st - rem_pad) <= rp["BP1"] <= (en + rem_pad)) or
+            (rp["CHR2"] == ch and (st - rem_pad) <= rp["BP2"] <= (en + rem_pad))
+        )]
+        rem_exp = [rp for rp in remmax_pairs if rp["EXP_1E8"] == "Yes" and (
+            (rp["CHR1"] == ch and (st - rem_pad) <= rp["BP1"] <= (en + rem_pad)) or
+            (rp["CHR2"] == ch and (st - rem_pad) <= rp["BP2"] <= (en + rem_pad))
+        )]
+
+        vs = vstats.get(rep_snp, {"N_HOM_MINOR": -1, "F_MISS": 0.0, "MAF": 0.0})
+        qtls.append({
+            "QTL_ID": qtl_id, "CHR": ch, "Start": st, "End": en, "Length_kb": round((en - st) / 1000.0, 1),
+            "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": rep["P"],
+            "N_Hom_Minor": vs["N_HOM_MINOR"], "Lead_F_MISS": vs["F_MISS"],
+            "Miss_Audit_Note": "NOTE_MISS_10_25" if vs["F_MISS"] > miss_note_cut else "OK",
+            "N_CampA": len(m_a), "N_CampA_Bonf": len(m_a_bonf), "CampA_Models": ",".join(m_a) or "None",
+            "N_CampB": len(m_b), "CampB_Models": ",".join(m_b) or "None",
+            "QEI_Hit": "Yes" if qei_match else "No",
+            "REMMAX_Epi_Hit": "Yes" if rem_strict else "No",
+            "REMMAX_Exploratory_1e8": "Yes" if rem_exp else "No",
+            "Model_Lead_SNPs": model_leads,
+            "Hits": in_a + in_b, "Anchor_List": rem_strict,
+        })
+
+    # Step 2: Generalizable inter-chromosomal confounding audit & same-chromosome long-range LD radar
+    anchors = sorted({(q["Rep_SNP"], q["CHR"]) for q in qtls if q["N_CampA_Bonf"] >= 1})
+    all_rep_snps = sorted({q["Rep_SNP"] for q in qtls} | {asnp for asnp, _ in anchors})
+    r2_map = compute_pairwise_r2(plink_bin, args.bfile, all_rep_snps)
+
+    for q in qtls:
+        flags = []
+        if 0 <= q["N_Hom_Minor"] < min_hom:
+            flags.append("WARN_LowHomMinor")
+        best_r2 = 0.0
+        best_anc = "None"
+        for asnp, ach in anchors:
+            if ach == q["CHR"]:
+                continue
+            val = r2_map.get((q["Rep_SNP"], asnp), 0.0)
+            if val > best_r2:
+                best_r2 = val
+                best_anc = asnp
+        q["Max_InterChr_r2"] = round(best_r2, 4)
+        q["Max_InterChr_Anchor"] = best_anc
+
+        max_same_r2 = 0.0
+        same_partners = []
+        for o in qtls:
+            if o["CHR"] != q["CHR"] or o["QTL_ID"] == q["QTL_ID"]:
+                continue
+            val = 1.0 if o["Rep_SNP"] == q["Rep_SNP"] else r2_map.get((q["Rep_SNP"], o["Rep_SNP"]), 0.0)
+            if val > max_same_r2:
+                max_same_r2 = val
+            if val >= samechr_r2_cut:
+                same_partners.append((val, o["QTL_ID"], o["Rep_SNP"]))
+        same_partners.sort(key=lambda x: (-x[0], x[1]))
+        q["Max_SameChr_QTL_r2"] = round(max_same_r2, 4)
+        q["SameChr_HighLD_Partners"] = (
+            "; ".join(f"{qid}({rsnp}:r2={val:.3f})" for val, qid, rsnp in same_partners)
+            if same_partners else "None"
+        )
+        if best_r2 >= max_r2_inter:
+            flags.append("WARN_InterChrLD")
+        q["QC_Flag"] = "PASS" if not flags else ",".join(flags)
+
+        # Step 3: Three-camp tier classification (REMMAX tag NEVER promotes Tier 3 -> Tier 2)
+        if q["QC_Flag"] != "PASS":
+            q["Evidence_Tier"] = "Tier 3"
+        elif (q["N_CampA"] >= 1 and q["N_CampB"] >= 1) or q["N_CampB"] >= 3:
+            q["Evidence_Tier"] = "Tier 1"
+        elif q["N_CampB"] == 2 or q["N_CampA_Bonf"] >= 2 or ((q["N_CampA"] + q["N_CampB"] >= 1) and q["QEI_Hit"] == "Yes"):
+            q["Evidence_Tier"] = "Tier 2"
+        else:
+            q["Evidence_Tier"] = "Tier 3"
+
+    # Single-elevation Stage 04 back-mounting & Env_Specific_SingleLocus_Peaks
+    env_traits = {}
+    for spec in args.camp_a_single_env:
+        if ":" in spec:
+            tr, gp = spec.split(":", 1)
+            if Path(gp).is_file():
+                env_traits[tr] = gp
+    k_traits = max(1, len(env_traits))
+    study_bonf = bonf_p / k_traits
+    env_peaks = []
+    # Scan single-env gwas files once to attach min_P inside QTLs AND record Bonf peaks
+    qtl_env_min = {q["QTL_ID"]: {tr: 1.0 for tr in env_traits} for q in qtls}
+    for tr, gp in env_traits.items():
+        with open(gp, newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                ch = norm_chr(row.get("CHR", ""))
+                bp = safe_float(row.get("BP", ""))
+                pv = safe_float(row.get("P", ""), 1.0)
+                if not ch or bp is None:
+                    continue
+                bp_i = int(bp)
+                for q in qtls:
+                    if q["CHR"] == ch and q["Start"] <= bp_i <= q["End"] and pv < qtl_env_min[q["QTL_ID"]][tr]:
+                        qtl_env_min[q["QTL_ID"]][tr] = pv
+                if pv < bonf_p:
+                    in_t12 = any(q["Evidence_Tier"] in ("Tier 1", "Tier 2") and q["CHR"] == ch and q["Start"] <= bp_i <= q["End"] for q in qtls)
+                    env_peaks.append((tr, row["SNP"], ch, bp_i, pv, "Yes" if pv < study_bonf else "No", "Yes" if in_t12 else "No"))
+
+    env_tmp = Path(args.out_env_peaks + ".tmp")
+    env_tmp.parent.mkdir(parents=True, exist_ok=True)
+    with env_tmp.open("w", encoding="utf-8") as fh:
+        fh.write("Trait\tSNP\tCHR\tBP\tP\tPass_StudyWide_Bonf\tCovered_By_Primary_Tier12\n")
+        for r in sorted(env_peaks, key=lambda x: (x[0], x[4])):
+            fh.write(f"{r[0]}\t{r[1]}\t{r[2]}\t{r[3]}\t{r[4]:.6e}\t{r[5]}\t{r[6]}\n")
+    env_tmp.replace(args.out_env_peaks)
+
+    # Sort Master QTL table
+    tier_ord = {"Tier 1": 1, "Tier 2": 2, "Tier 3": 3}
+    qtls.sort(key=lambda q: (tier_ord[q["Evidence_Tier"]], -(q["N_CampA"] + q["N_CampB"]), q["Min_P"] if q["Min_P"] is not None else 1.0))
+
+    env_cols = [f"MinP_{tr}" for tr in sorted(env_traits.keys())]
+    m_tmp = Path(args.out_master + ".tmp")
+    with m_tmp.open("w", encoding="utf-8") as fh:
+        hdr = [
+            "QTL_ID", "CHR", "Start", "End", "Length_kb", "Rep_SNP", "Rep_BP", "Min_P",
+            "N_Hom_Minor", "Lead_F_MISS", "Miss_Audit_Note", "Max_InterChr_r2", "Max_InterChr_Anchor", "Max_SameChr_QTL_r2", "SameChr_HighLD_Partners", "QC_Flag",
+            "N_CampA", "N_CampA_Bonf", "CampA_Models", "N_CampB", "CampB_Models",
+            "QEI_Hit", "REMMAX_Epi_Hit", "REMMAX_Exploratory_1e8", "Evidence_Tier", "Model_Lead_SNPs"
+        ] + env_cols
+        fh.write("\t".join(hdr) + "\n")
+        for q in qtls:
+            base = [
+                q["QTL_ID"], q["CHR"], q["Start"], q["End"], q["Length_kb"], q["Rep_SNP"], q["Rep_BP"],
+                f"{q['Min_P']:.3e}" if q["Min_P"] is not None else "NA",
+                q["N_Hom_Minor"], f"{q['Lead_F_MISS']:.4f}", q["Miss_Audit_Note"],
+                q["Max_InterChr_r2"], q["Max_InterChr_Anchor"], q["Max_SameChr_QTL_r2"], q["SameChr_HighLD_Partners"], q["QC_Flag"],
+                q["N_CampA"], q["N_CampA_Bonf"], q["CampA_Models"], q["N_CampB"], q["CampB_Models"],
+                q["QEI_Hit"], q["REMMAX_Epi_Hit"], q["REMMAX_Exploratory_1e8"], q["Evidence_Tier"], q["Model_Lead_SNPs"]
+            ] + [f"{qtl_env_min[q['QTL_ID']][tr]:.3e}" for tr in sorted(env_traits.keys())]
+            fh.write("\t".join(map(str, base)) + "\n")
+    m_tmp.replace(args.out_master)
+
+    # Epistasis pairs table linked to consensus QTLs
+    epi_tmp = Path(args.out_epi_pairs + ".tmp")
+    with epi_tmp.open("w", encoding="utf-8") as fh:
+        fh.write("QTL_ID\tSNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tP\tBH_FDR_FullSet\tSIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\n")
+        for q in qtls:
+            for rp in q["Anchor_List"]:
+                fh.write(f"{q['QTL_ID']}\t{rp['SNP1']}\t{rp['CHR1']}\t{rp['BP1']}\t{rp['SNP2']}\t{rp['CHR2']}\t{rp['BP2']}\t"
+                         f"{rp['P']:.4e}\t{rp['FDR']:.4e}\t{rp['SIG_BONF']}\t{rp['SIG_BH_FDR']}\t{rp['EXP_1E8']}\n")
+    epi_tmp.replace(args.out_epi_pairs)
+
+    # Build <= 500kb / <= 8000-SNP fine-mapping windows and Tier 1/2 BED
+    import bisect
+    anchors_cfg = cfg.get("finemapping", {}).get("conditional_anchors", []) or []
+    t12 = [q for q in qtls if q["Evidence_Tier"] in ("Tier 1", "Tier 2")]
+    win_rows = []
+    bed_rows = []
+    for q in t12:
+        ch = q["CHR"]
+        positions = bim_pos_by_chr.get(ch, [])
+        bed_rows.append((f"Chr{ch}", max(0, q["Start"] - 1), q["End"], q["QTL_ID"]))
+        if (q["End"] - q["Start"]) <= max_win_bp:
+            cand_ivs = [(q["Start"], q["End"], "full_qtl")]
+        else:
+            # Slice sub-peaks +-100kb + configured anchor genes in chrom
+            sub = [(max(1, h["BP"] - seed_pad), h["BP"] + seed_pad) for h in q["Hits"]]
+            for anc in anchors_cfg:
+                if norm_chr(anc.get("chrom", "")) == ch:
+                    sub.append((max(1, int(anc["start"]) - seed_pad), int(anc["end"]) + seed_pad))
+            sub.sort()
+            cand_ivs = []
+            for s, e in sub:
+                if not cand_ivs or s > cand_ivs[-1][1] or (max(cand_ivs[-1][1], e) - cand_ivs[-1][0]) > max_win_bp:
+                    cand_ivs.append([s, e, "subpeak"])
+                else:
+                    cand_ivs[-1][1] = max(cand_ivs[-1][1], e)
+        # Split any window > max_win_bp or > max_win_snps into tiles
+        idx = 1
+        for ws, we, src in cand_ivs:
+            lo_i = bisect.bisect_left(positions, ws)
+            hi_i = bisect.bisect_right(positions, we)
+            if (we - ws) <= max_win_bp and (hi_i - lo_i) <= max_win_snps:
+                win_rows.append((f"{q['QTL_ID']}_w{idx}", q["QTL_ID"], ch, ws, we, src))
+                idx += 1
+            else:
+                # Tile cleanly with max_win_bp step
+                cur_s = ws
+                while cur_s < we:
+                    cur_e = min(we, cur_s + max_win_bp)
+                    win_rows.append((f"{q['QTL_ID']}_w{idx}", q["QTL_ID"], ch, cur_s, cur_e, f"{src}_tiled"))
+                    idx += 1
+                    cur_s = cur_e + 1
+
+    w_tmp = Path(args.out_windows + ".tmp")
+    with w_tmp.open("w", encoding="utf-8") as fh:
+        fh.write("name\tQTL_ID\tchrom\tstart\tend\tsource\n")
+        for w in win_rows:
+            fh.write("\t".join(map(str, w)) + "\n")
+    w_tmp.replace(args.out_windows)
+
+    b_tmp = Path(args.out_bed + ".tmp")
+    with b_tmp.open("w", encoding="utf-8") as fh:
+        for ch_s, bs, be, qid in bed_rows:
+            fh.write(f"{ch_s}\t{bs}\t{be}\t{qid}\n")
+    b_tmp.replace(args.out_bed)
+
+    print(f"[Stage08 Consensus] Total={len(qtls)} T1={sum(q['Evidence_Tier']=='Tier 1' for q in qtls)} T2={sum(q['Evidence_Tier']=='Tier 2' for q in qtls)} Windows={len(win_rows)}")
+
+
+if __name__ == "__main__":
+    main()

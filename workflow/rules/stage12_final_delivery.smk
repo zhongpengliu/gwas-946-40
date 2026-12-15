@@ -1,0 +1,152 @@
+# ============================================================================
+# Stage 12: Per-{trait} Final Delivery + All-40 Cross-Trait Summary
+# ============================================================================
+
+ENV_VER_OPT = f"{OUT}/Stage00_Env/env_versions.json"
+
+
+rule s12_backfill_and_manifest:
+    input:
+        config_file = "config/config.yaml",
+        master_qtl = f"{T_S08}/Master_QTL_Consensus.tsv",
+        top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
+        strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
+        qc_json = f"{S01_OUT}/qc_metrics.json",
+        pheno_json = f"{S02_OUT}/phenotype_audit.json",
+        lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
+        ld_decay = f"{S03_OUT}/ld_decay/ld_decay.summary.tsv",
+        global_blk = f"{S03_OUT}/ldblock/global_ldblock.done",
+    output:
+        master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
+        top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
+        strat_haps = f"{T_S12}/Top_Gene_Haplotypes_Stratified.tsv",
+        manifest = f"{T_S12}/run_manifest.json",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage12/s12_backfill_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage12/s12_backfill_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 1
+    resources:
+        mem_mb = 4000,
+        runtime = 30,
+        cpus_per_task = 1,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {output.master}) $(dirname {log})
+        {HOST_PY} {SCRIPTS}/stage12/finalize_master_and_manifest.py \
+            --config {input.config_file} --master-qtl {input.master_qtl} \
+            --top-genes {input.top_genes} --strat-haps {input.strat_haps} \
+            --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
+            --lambda-qc {input.lambda_qc} --env-json "{ENV_VER_OPT}" \
+            --out-master {output.master} --out-top {output.top_genes} \
+            --out-strat {output.strat_haps} --out-manifest {output.manifest} > {log} 2>&1
+        """
+
+
+rule s12_plot_figures:
+    input:
+        master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
+        top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
+        pips = f"{T_S09}/susie_inf/susie_all_pips.tsv",
+        strat_haps = f"{T_S12}/Top_Gene_Haplotypes_Stratified.tsv",
+    output:
+        fig1_png = f"{T_S12}/Fig1_Multimodel_Consensus.png",
+        fig1_pdf = f"{T_S12}/Fig1_Multimodel_Consensus.pdf",
+        fig2_png = f"{T_S12}/Fig2_FineMapping_Gene_Triangulation.png",
+        fig2_pdf = f"{T_S12}/Fig2_FineMapping_Gene_Triangulation.pdf",
+        fig3_png = f"{T_S12}/Fig3_Candidate_Haplotype_Effects.png",
+        fig3_pdf = f"{T_S12}/Fig3_Candidate_Haplotype_Effects.pdf",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 2
+    resources:
+        mem_mb = 12000,
+        runtime = 60,
+        cpus_per_task = 2,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {output.fig1_png}) $(dirname {log})
+        {SING} Rscript {SCRIPTS}/stage12/plot_publication_figures.R \
+            --qtl {input.master} --top-genes {input.top_genes} \
+            --susie-pips {input.pips} --hap-strat {input.strat_haps} \
+            --trait {wildcards.trait} \
+            --out-dir $(dirname {output.fig1_png}) > {log} 2>&1
+        """
+
+
+rule s12_write_report:
+    input:
+        manifest = f"{T_S12}/run_manifest.json",
+        master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
+        top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
+        depth_audit = f"{T_S09}/audit/lead_raw_depth_audit.tsv",
+        cond_lmm = f"{T_S09}/conditional/conditional_lmm_summary.tsv",
+        hap_contrasts = f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv",
+        ldblock_man = f"{T_S09}/ldblock/ldblock_manifest.tsv",
+    output:
+        report = f"{T_S12}/Final_Integrated_GWAS_Report.md",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage12/s12_write_report_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage12/s12_write_report_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 1
+    resources:
+        mem_mb = 4000,
+        runtime = 30,
+        cpus_per_task = 1,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {output.report}) $(dirname {log})
+        {HOST_PY} {SCRIPTS}/stage12/write_final_report.py \
+            --manifest {input.manifest} --master-qtl {input.master} \
+            --top-genes {input.top_genes} --depth-audit {input.depth_audit} \
+            --cond-lmm {input.cond_lmm} --hap-contrasts {input.hap_contrasts} \
+            --trait {wildcards.trait} \
+            --out-md {output.report} > {log} 2>&1
+        """
+
+
+rule s12_all_traits_summary:
+    input:
+        masters = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Master_QTL_Consensus_with_Genes.tsv", trait=GWAS_TRAITS),
+        top_genes = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Top_Candidate_Genes_Per_QTL.tsv", trait=GWAS_TRAITS),
+        reports = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Final_Integrated_GWAS_Report.md", trait=GWAS_TRAITS),
+        figs = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Fig{{fig}}.{{ext}}", trait=GWAS_TRAITS, fig=["1_Multimodel_Consensus", "2_FineMapping_Gene_Triangulation", "3_Candidate_Haplotype_Effects"], ext=["png", "pdf"]),
+        lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
+    output:
+        qtl_summary = f"{OUT}/ALL40_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
+        pipe_summary = f"{OUT}/ALL40_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
+    params:
+        traits_csv = ",".join(GWAS_TRAITS),
+        traits_dir = f"{OUT}/traits",
+    log:
+        f"{LOG_DIR}/stage12/s12_all_traits_summary_{DOWNSTREAM_TAG}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage12/s12_all_traits_summary_{DOWNSTREAM_TAG}.tsv",
+    threads: 1
+    resources:
+        mem_mb = 8000,
+        runtime = 30,
+        cpus_per_task = 1,
+    shell:
+        r"""
+        set -euo pipefail
+        mkdir -p $(dirname {log})
+        {HOST_PY} {SCRIPTS}/stage12/aggregate_all_traits.py \
+            --traits-dir {params.traits_dir} \
+            --traits-csv "{params.traits_csv}" \
+            --downstream-tag "{DOWNSTREAM_TAG}" \
+            --out-qtl {output.qtl_summary} \
+            --out-summary {output.pipe_summary} > {log} 2>&1
+        """
