@@ -11,7 +11,7 @@ A reproducible Snakemake + Slurm pipeline for **946 rice accessions (926 QC-clea
 | **01** | `workflow/rules/stage01_genotype_qc.smk` | PLINK 1.9 sample & selfing-species SNP QC, effective marker count ($M_{\text{eff}}$) & Bonferroni thresholds |
 | **02** | `workflow/rules/stage02_phenotype_model.smk` | Phenotype curation & multi-environment BLUP (`workflow/scripts/phenotype_curation/`) |
 | **03** | `workflow/rules/stage03_structure_ld.smk` | PCA, ADMIXTURE subpopulation inference, PopLDdecay genome-wide LD decay |
-| **04** | `workflow/rules/stage04_single_locus_lmm.smk` | **Camp A** Single-locus LMMs: GEMMA, EMMAX, rMVP MLM, GCTA-MLMA ($\lambda_{\text{GC}}$ QC) |
+| **04** | `workflow/rules/stage04_single_locus_lmm.smk` | **Camp A** Single-locus LMMs: GEMMA, rMVP MLM, EMMAX+PCA, EMMAX ($\lambda_{\text{GC}}$ QC) |
 | **05** | `workflow/rules/stage05_multilocus_gwas.smk` | **Camp B** Multi-locus models: rMVP FarmCPU, BLINK, 3VmrMLM/FAST3-QTN, BLUPmrMLM |
 | **06** | `workflow/rules/stage06_haplotype_interaction.smk` | Optional haplotype-based BPEA (`no_bpea` / `with_bpea` isolated downstream) & REMMAX epistasis |
 | **07** | `workflow/rules/stage07_genomewide_magma.smk` | MSU7 GFF3 gene mapping & genome-wide MAGMA gene-level association + FDR |
@@ -36,6 +36,12 @@ gwas-946-40/
 ├── workflow/
 │   ├── rules/                 # Snakemake rules (stage01–stage12 + common.smk)
 │   └── scripts/               # Stage-specific Python, R, and Bash scripts + phenotype curation & Stage 13
+├── plotting/                  # Self-service YAML + CLI modular GWAS plotting engine (v2)
+│   ├── run_plots.py           # 5-module engine (Tier 1/2/3 color+marker encoding, skyline collision avoidance, // broken Y)
+│   ├── plot_config.yaml       # User-editable trait, tier, model & plot toggles
+│   ├── run_on_slurm.sh        # One-command Slurm compute-node launcher
+│   ├── pull_plots_from_yazhou.sh
+│   └── 00_自主可控绘图流程使用指南.md
 └── docs/
     └── rice_gwas_946_workflow_documentation.html   # Interactive HTML technical workflow documentation
 ```
@@ -60,5 +66,22 @@ gwas-946-40/
    ```bash
    sbatch slurm/submit_stage13.sbatch
    ```
+5. **Run the self-service modular plotting pipeline (`plotting/`, YAML + CLI override)** for any trait subset without rerunning GWAS:
+   ```bash
+   # List all 40 valid trait IDs & indices
+   bash plotting/run_on_slurm.sh --list-traits
+
+   # Run from plotting/plot_config.yaml
+   bash plotting/run_on_slurm.sh
+
+   # Or override traits, tiers, model, and modules directly from CLI
+   bash plotting/run_on_slurm.sh \
+     --job-name my_xoo_4races \
+     --traits 36-39 \
+     --tiers 1,2,3 \
+     --model gemma_lmm \
+     --plots phenotype,manhattan,grid,model_compare,locus
+   ```
+   See `plotting/00_自主可控绘图流程使用指南.md` for full parameter documentation (distinct Tier 1 ★ / Tier 2 ◆ / Tier 3 ▲ / InterChr-LD ✖ markers, trait-matched known-gene filtering, pixel-exact skyline collision avoidance, and automatic `//` broken Y-axis).
 
 > **Note**: Raw genotypes (`.vcf.gz` / PLINK `.bed/.bim/.fam`), phenotype tables, and intermediate GWAS summary statistics (`output/`, `resources/`) are excluded via `.gitignore`.
