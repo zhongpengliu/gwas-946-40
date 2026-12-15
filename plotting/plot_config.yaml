@@ -58,8 +58,11 @@ annotations:
   match_trait_category: true   # 只优先标注“与当前性状类别匹配”的已知基因（避免抗病图误标粒型/发芽基因）
   show_qtl_labels: true        # 自动添加像素级防遮挡、防穿框、避开 SNP 峰簇的文字标注
   label_style: "compact"       # "compact" = 紧凑两行短标签（推荐，宽度缩减 65%）；"number" = 圆圈编号+底部对照栏（适合超多峰）
-  label_min_mlogp: 4.5         # 打文字框的最低显著度（低于该值的次级点保留彩色符号但不强塞文字框）
-  max_labels_per_plot: 10      # 单张曼哈顿最多文字标注框数
+  label_min_tier1: 4.0         # Tier 1 打文字框的最低 -log10(P)（可自由调低至 0 实现全部标出，也可调高）
+  label_min_tier2: 4.8         # Tier 2 打文字框的最低 -log10(P)
+  label_min_tier3: 6.0         # Tier 3 (PASS) 打文字框的最低 -log10(P)
+  label_min_interchr_ld: 7.0   # Tier 3 (WARN_InterChrLD) 打文字框的最低 -log10(P)
+  max_labels_per_plot: 10      # 单张曼哈顿最多文字标注框数（命令行可用 --max-labels 覆盖）
   y_break: "auto"              # 超高峰断轴 '//' 开关："auto"(峰值>=18自动在12处断轴)、填具体数值(如12)、或 false(不断轴)
   pin_labels: []               # 可选：论文终稿白名单（例如 ["Xa1", "QTL_Chr6_2.53Mb"]，填写后全图只标这些指定位点）
   grid_cols: 0                 # 多性状拼图列数：0 = 自动（2~5性状单列上下对齐，6~14性状双列，>14四列）

@@ -842,7 +842,7 @@ def draw_tiered_manhattan_on_ax(
     ax, df_gwas, snp_tier_code, peak_records, bonf_y, peff_y,
     selected_tiers, show_interchr_ld,
     show_labels=True, show_known=True, max_labels=10,
-    label_min_mlogp=4.5, label_style="compact", y_break_cfg="auto",
+    tier_label_mins=None, label_style="compact", y_break_cfg="auto",
     pin_labels=None, compact=False, draw_local_legend=False
 ):
     """
@@ -939,14 +939,9 @@ def draw_tiered_manhattan_on_ax(
                 if (qid_l in pin_set) or any(p in qid_l for p in pin_set) or bool(pin_set & syms_l):
                     cands.append(pr)
                 continue
-            # Smart significance threshold so flat y=2.5 peaks keep symbols without cluttering text boxes
-            if pk == "Tier 1" and ml >= max(4.0, label_min_mlogp - 0.5):
-                cands.append(pr)
-            elif pk == "Tier 2" and ml >= max(4.8, label_min_mlogp):
-                cands.append(pr)
-            elif pk == "Tier 3" and ml >= max(6.0, label_min_mlogp + 1.2):
-                cands.append(pr)
-            elif pk == "Tier 3_InterChrLD" and ml >= 7.0:
+            # Independent per-Tier significance thresholds (freely adjustable down to 0 or up)
+            tmins = tier_label_mins or {"Tier 1": 4.0, "Tier 2": 4.8, "Tier 3": 6.0, "Tier 3_InterChrLD": 7.0}
+            if ml >= float(tmins.get(pk, 6.0)):
                 cands.append(pr)
 
         cands.sort(key=lambda r: (prio_ord.get(r["Plot_Tier_Key"], 9), -float(r["Model_Peak_mlogP"])))
@@ -1075,7 +1070,7 @@ def _load_and_overlay_worker(args):
 def run_modules_manhattan_and_grid(
     selected_traits, ov_map, primary_model, qtls_by_trait, selected_tiers, show_interchr_ld,
     known_by_chr, match_category, pipe, bonf_y, peff_y, out_dir, do_manhattan, do_grid,
-    show_labels, show_known, max_labels, label_min_mlogp, label_style, y_break_cfg,
+    show_labels, show_known, max_labels, tier_label_mins, label_style, y_break_cfg,
     pin_labels, grid_cols, formats, dpi, threads
 ):
     tasks = []
@@ -1111,7 +1106,7 @@ def run_modules_manhattan_and_grid(
                 ax, df_g, tcode, peaks, bonf_y, peff_y,
                 selected_tiers=selected_tiers, show_interchr_ld=show_interchr_ld,
                 show_labels=show_labels, show_known=show_known, max_labels=max_labels,
-                label_min_mlogp=label_min_mlogp, label_style=label_style,
+                tier_label_mins=tier_label_mins, label_style=label_style,
                 y_break_cfg=y_break_cfg, pin_labels=pin_labels, compact=False,
                 draw_local_legend=True,
             )
@@ -1159,7 +1154,7 @@ def run_modules_manhattan_and_grid(
                 selected_tiers=selected_tiers, show_interchr_ld=show_interchr_ld,
                 show_labels=show_labels, show_known=show_known,
                 max_labels=min(max_labels, 7 if ncols == 1 else 4),
-                label_min_mlogp=label_min_mlogp, label_style=label_style,
+                tier_label_mins=tier_label_mins, label_style=label_style,
                 y_break_cfg=y_break_cfg, pin_labels=pin_labels,
                 compact=(ncols >= 2), draw_local_legend=False,
             )
@@ -1207,7 +1202,7 @@ def run_modules_manhattan_and_grid(
 def run_module_model_compare(
     selected_traits, ov_map, compare_models, qtls_by_trait, selected_tiers, show_interchr_ld,
     known_by_chr, match_category, pipe, bonf_y, peff_y, out_dir, show_labels, show_known,
-    max_labels, label_min_mlogp, label_style, y_break_cfg, pin_labels, formats, dpi, threads
+    max_labels, tier_label_mins, label_style, y_break_cfg, pin_labels, formats, dpi, threads
 ):
     cdir = out_dir / "04_Four_LMM_Model_Comparison"
     cdir.mkdir(parents=True, exist_ok=True)
@@ -1237,7 +1232,7 @@ def run_module_model_compare(
                 selected_tiers=selected_tiers, show_interchr_ld=show_interchr_ld,
                 show_labels=(show_labels and idx_m == 0),
                 show_known=show_known, max_labels=min(max_labels, 8),
-                label_min_mlogp=label_min_mlogp, label_style=label_style,
+                tier_label_mins=tier_label_mins, label_style=label_style,
                 y_break_cfg=y_break_cfg, pin_labels=pin_labels,
                 compact=False, draw_local_legend=False,
             )
@@ -1660,7 +1655,9 @@ def main():
     ap.add_argument("--model", help="Primary LMM model: gemma_lmm, rmvp_mlm, emmax_cov, emmax")
     ap.add_argument("--plots", help="Comma-separated modules: phenotype,manhattan,grid,model_compare,locus (or 'all')")
     ap.add_argument("--label-style", choices=["compact", "number"], help="Annotation style: compact (2-line) or number (circled IDs)")
-    ap.add_argument("--label-min-mlogp", type=float, help="Min -log10(P) for auto text callout boxes (default 4.5)")
+    ap.add_argument("--tier-label-mins", help="Independent min -log10(P) for text boxes: 'T1,T2,T3[,InterChrLD]', e.g. '0,4.5,6.0'")
+    ap.add_argument("--label-min-mlogp", type=float, help="Shortcut base min -log10(P) for auto text boxes (sets T1=v-0.5, T2=v, T3=v+1.2)")
+    ap.add_argument("--max-labels", type=int, help="Max text callout boxes per Manhattan plot (default from config: 10)")
     ap.add_argument("--all-known-genes", action="store_true", help="Disable trait-category filtering for known gene annotations")
     ap.add_argument("--y-break", help="Broken Y-axis for ultra-high peaks: 'auto' (default), a split number (e.g. '12'), or 'off'")
     ap.add_argument("--pin-labels", help="Optional comma-separated QTL IDs or gene symbols to exclusively label")
@@ -1716,9 +1713,25 @@ def main():
     show_known = bool(ann_cfg.get("show_known_genes", True))
     match_category = False if args.all_known_genes else bool(ann_cfg.get("match_trait_category", True))
     show_labels = bool(ann_cfg.get("show_qtl_labels", True))
-    max_labels = int(ann_cfg.get("max_labels_per_plot", 10))
+    max_labels = args.max_labels if args.max_labels is not None else int(ann_cfg.get("max_labels_per_plot", 10))
     label_style = args.label_style or str(ann_cfg.get("label_style", "compact"))
-    label_min_mlogp = args.label_min_mlogp if args.label_min_mlogp is not None else float(ann_cfg.get("label_min_mlogp", 4.5))
+    # Resolve independent per-Tier callout thresholds (CLI --tier-label-mins > CLI --label-min-mlogp > YAML)
+    base_cfg_min = ann_cfg.get("label_min_mlogp", None)
+    t1_min = float(ann_cfg.get("label_min_tier1", max(0.0, float(base_cfg_min) - 0.5) if base_cfg_min is not None else 4.0))
+    t2_min = float(ann_cfg.get("label_min_tier2", float(base_cfg_min) if base_cfg_min is not None else 4.8))
+    t3_min = float(ann_cfg.get("label_min_tier3", float(base_cfg_min) + 1.2 if base_cfg_min is not None else 6.0))
+    tld_min = float(ann_cfg.get("label_min_interchr_ld", 7.0))
+    if args.tier_label_mins:
+        parts = [float(x.strip()) for x in args.tier_label_mins.split(",") if x.strip()]
+        if len(parts) < 3 or len(parts) > 4:
+            raise ValueError("--tier-label-mins expects 3 or 4 numbers 'T1,T2,T3[,InterChrLD]', e.g. '0,4.5,6.0'")
+        t1_min, t2_min, t3_min = parts[0], parts[1], parts[2]
+        if len(parts) == 4:
+            tld_min = parts[3]
+    elif args.label_min_mlogp is not None:
+        v = float(args.label_min_mlogp)
+        t1_min, t2_min, t3_min, tld_min = max(0.0, v - 0.5), max(0.0, v), max(0.0, v + 1.2), max(0.0, v + 2.5)
+    tier_label_mins = {"Tier 1": t1_min, "Tier 2": t2_min, "Tier 3": t3_min, "Tier 3_InterChrLD": tld_min}
     y_break_cfg = args.y_break if args.y_break is not None else ann_cfg.get("y_break", "auto")
     pin_labels = [p.strip() for p in args.pin_labels.split(",") if p.strip()] if args.pin_labels else ann_cfg.get("pin_labels", [])
     grid_cols = args.grid_cols if args.grid_cols is not None else ann_cfg.get("grid_cols", 0)
@@ -1737,8 +1750,8 @@ def main():
     print("[PlotPipeline v2] Selected Traits :", ", ".join(selected_traits))
     print("[PlotPipeline v2] Highlight Tiers :", ", ".join("Tier {}".format(t) for t in selected_tiers),
           "| InterChrLD:", show_interchr_ld, "| Y-Break:", y_break_cfg)
-    print("[PlotPipeline v2] Labels          : style={}, min_mlogP={}, trait_matched_known={}".format(
-        label_style, label_min_mlogp, match_category
+    print("[PlotPipeline v2] Labels          : style={}, tier_mins=(T1>={}, T2>={}, T3>={}, LD>={}), max={}, trait_matched_known={}".format(
+        label_style, t1_min, t2_min, t3_min, tld_min, max_labels, match_category
     ))
     print("=" * 92)
 
@@ -1773,7 +1786,7 @@ def main():
             known_by_chr, match_category, pipe, bonf_y, peff_y, out_dir,
             do_manhattan=("manhattan" in active_plots), do_grid=("grid" in active_plots),
             show_labels=show_labels, show_known=show_known, max_labels=max_labels,
-            label_min_mlogp=label_min_mlogp, label_style=label_style, y_break_cfg=y_break_cfg,
+            tier_label_mins=tier_label_mins, label_style=label_style, y_break_cfg=y_break_cfg,
             pin_labels=pin_labels, grid_cols=grid_cols, formats=formats, dpi=dpi, threads=threads,
         )
 
@@ -1782,7 +1795,7 @@ def main():
             selected_traits, ov_map, compare_models, qtls_by_trait, selected_tiers, show_interchr_ld,
             known_by_chr, match_category, pipe, bonf_y, peff_y, out_dir,
             show_labels=show_labels, show_known=show_known, max_labels=max_labels,
-            label_min_mlogp=label_min_mlogp, label_style=label_style, y_break_cfg=y_break_cfg,
+            tier_label_mins=tier_label_mins, label_style=label_style, y_break_cfg=y_break_cfg,
             pin_labels=pin_labels, formats=formats, dpi=dpi, threads=threads,
         )
 
@@ -1826,8 +1839,8 @@ def main():
         "- **高亮 QTL 等级**：`{}`（跨染色体 LD 降级峰：`{}`）".format(
             ", ".join("Tier {}".format(t) for t in selected_tiers), show_interchr_ld
         ),
-        "- **标注引擎**：`label_style={}` | `match_trait_category={}` | `label_min_mlogp={}` | `y_break={}`\n".format(
-            label_style, match_category, label_min_mlogp, y_break_cfg
+        "- **标注引擎**：`label_style={}` | `match_trait_category={}` | `tier_label_mins=(T1>={}, T2>={}, T3>={}, LD>={})` | `max_labels={}` | `y_break={}`\n".format(
+            label_style, match_category, t1_min, t2_min, t3_min, tld_min, max_labels, y_break_cfg
         ),
     ]
     (out_dir / "00_Run_Manifest.md").write_text("\n".join(manifest), encoding="utf-8")
