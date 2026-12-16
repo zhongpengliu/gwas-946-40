@@ -146,6 +146,7 @@ def main():
     enable = fcfg.get("enable_conditional_lmm", True)
     cond_tiers = set(fcfg.get("conditional_tiers", ["Tier 1", "Tier 2"]))
     local_pad = int(fcfg.get("conditional_local_pad_bp", 500000))
+    scan_pad = max(local_pad, int(fcfg.get("conditional_scan_pad_bp", 1000000)))
     gemma_miss = cfg["qc"]["gemma_miss"]
     anchors = fcfg.get("conditional_anchors", []) or []
 
@@ -179,9 +180,7 @@ def main():
 
     gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad)
 
-    # Cache per-chromosome PLINK bed to avoid repeated chromosome slicing for traits with multiple QTLs on same chr
     chr_tmp_root = Path(tempfile.mkdtemp(prefix="cond_lmm_all_"))
-    chr_bed_cache: dict[str, Path | None] = {}
     n_ok = n_fail = 0
     try:
         for q in targets:
@@ -193,38 +192,37 @@ def main():
             q_en = int(float(q["End"]))
             local_lo = max(1, q_st - local_pad)
             local_hi = q_en + local_pad
+            scan_lo = max(1, q_st - scan_pad)
+            scan_hi = q_en + scan_pad
             _, base_gemma_p = gemma_base.get(qid, ("NA", None))
-
-            if ch not in chr_bed_cache:
-                c_bfile = chr_tmp_root / f"chr{ch}_geno"
-                p_chr = subprocess.run(
-                    ["singularity", "exec", "-B", args.bind, args.sif, "plink", "--bfile", args.bfile,
-                     "--chr", ch, "--make-bed", "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
-                     "--out", str(c_bfile)],
-                    check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                )
-                if p_chr.returncode == 0 and Path(str(c_bfile) + ".bed").is_file():
-                    with open(str(c_bfile) + ".fam", "w", encoding="utf-8") as gf:
-                        for line in open(args.bfile + ".fam", encoding="utf-8"):
-                            ps = line.split()
-                            gf.write(f"{ps[0]} {ps[1]} {ps[2]} {ps[3]} {ps[4]} {phe_map.get(ps[1], 'NA')}\n")
-                    chr_bed_cache[ch] = c_bfile
-                else:
-                    chr_bed_cache[ch] = None
-
-            c_bfile = chr_bed_cache[ch]
-            if c_bfile is None:
-                n_fail += 1
-                rows.append(
-                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                    f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tFAILED_PLINK_CHR\tConditional_Failed_DoNotInterpret\n"
-                )
-                continue
 
             tmpd = Path(tempfile.mkdtemp(prefix=f"cond_{qid}_", dir=chr_tmp_root))
             try:
-                # Extract clean genotype dosage from PLINK bfile first (fallback to raw VCF if absent)
-                gt_dos, gt_miss = extract_snp_dosage_plink(args.bfile, snp, fam_iids, tmpd, args.sif, args.bind)
+                # Slice exact local window [Start - scan_pad, End + scan_pad] (same-locus conditional check, ~20x faster than whole-chr!)
+                c_bfile = tmpd / "win_geno"
+                p_win = subprocess.run(
+                    ["singularity", "exec", "-B", args.bind, args.sif, "plink", "--bfile", args.bfile,
+                     "--chr", ch, "--from-bp", str(scan_lo), "--to-bp", str(scan_hi),
+                     "--make-bed", "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
+                     "--out", str(c_bfile)],
+                    check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                if p_win.returncode != 0 or not Path(str(c_bfile) + ".bed").is_file():
+                    n_fail += 1
+                    rows.append(
+                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
+                    )
+                    continue
+                with open(str(c_bfile) + ".fam", "w", encoding="utf-8") as gf:
+                    for line in open(args.bfile + ".fam", encoding="utf-8"):
+                        ps = line.split()
+                        gf.write(f"{ps[0]} {ps[1]} {ps[2]} {ps[3]} {ps[4]} {phe_map.get(ps[1], 'NA')}\n")
+
+                # Extract clean genotype dosage from local window PLINK bfile (fallback to full bfile / raw VCF)
+                gt_dos, gt_miss = extract_snp_dosage_plink(str(c_bfile), snp, fam_iids, tmpd, args.sif, args.bind)
+                if gt_dos is None:
+                    gt_dos, gt_miss = extract_snp_dosage_plink(args.bfile, snp, fam_iids, tmpd, args.sif, args.bind)
                 if gt_dos is None:
                     s_csv = ",".join(fam_iids)
                     res = subprocess.run(
@@ -288,7 +286,7 @@ def main():
                     rows.append(
                         f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
                         f"{fmt_p(base_gemma_p)}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
-                        f"OK\tSameModel_GEMMA_LocalAndChrom_Diagnostic\n"
+                        f"OK\tSameModel_GEMMA_Local1Mb_Conditional_Diagnostic\n"
                     )
 
                 # Anchor gene sensitivity check (raw Untyped indicator, only if polymorphic)
