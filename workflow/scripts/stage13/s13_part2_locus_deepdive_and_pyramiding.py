@@ -158,6 +158,10 @@ def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir):
     snps_file = work_dir / "extract_snps.list"
     out_pref = work_dir / "extracted_geno"
     uniq_snps = sorted(set(s for s in snp_list if s))
+    if not uniq_snps:
+        # An empty Tier 1/2 list is a valid outcome. Keep panel IDs for coverage reporting.
+        fam = pd.read_csv(str(bfile_prefix) + ".fam", sep=r"\s+", header=None, usecols=[1])
+        return pd.DataFrame(index=pd.Index(fam[1], name="IID")), {}, {}
     snps_file.write_text("\n".join(uniq_snps) + "\n", encoding="utf-8")
     subprocess.run(
         [plink_bin, "--bfile", str(bfile_prefix), "--extract", str(snps_file),
@@ -228,11 +232,11 @@ def render_deepdive_panel(target, pipe, tag, gff_info, phe_df, meta_df, geno_df,
         with pip_path.open("r", encoding="utf-8") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 pv = parse_float(r.get("PIP"))
-                if pv is not None:
+                if pv is not None and r.get("QTL_ID") == qid and r.get("converged") == "Yes":
                     sid = r.get("SNP", "")
                     if sid not in pip_map or pv > pip_map[sid]:
                         pip_map[sid] = pv
-    loc_pip = np.asarray([pip_map.get(s, 0.0) for s in loc_snp])
+    loc_pip = np.asarray([pip_map.get(s, np.nan) for s in loc_snp])
 
     # Read snpEff mutations for this gene
     vcf_path = pipe / "output" / "traits" / trait / tag / "Stage10_Functional_MultiOmics" / "snpeff" / "tier12_all.ann.vcf"
@@ -244,6 +248,9 @@ def render_deepdive_panel(target, pipe, tag, gff_info, phe_df, meta_df, geno_df,
     # --- Panel A: Local Manhattan colored by SuSiE PIP ---
     ax1 = fig.add_subplot(gs[0])
     ax1.axvspan(g_start / 1e6, g_end / 1e6, color="#FFF176", alpha=0.55, zorder=1, label="Candidate Gene Span")
+    unavailable = ~np.isfinite(loc_pip)
+    if unavailable.any():
+        ax1.scatter(loc_bp[unavailable], loc_p[unavailable], s=8, color="#CCCCCC", label="No formal PIP")
     m_low = loc_pip < 0.05
     m_mid = (loc_pip >= 0.05) & (loc_pip < 0.50)
     m_hi = loc_pip >= 0.50
@@ -262,7 +269,7 @@ def render_deepdive_panel(target, pipe, tag, gff_info, phe_df, meta_df, geno_df,
     ax1.set_xlim(win_lo / 1e6, win_hi / 1e6)
     ax1.set_ylabel(r"$-\log_{10}(P)$ (rMVP MLM)", fontsize=9.5)
     ax1.set_xlabel("Chr{} Position (Mb)".format(chrom), fontsize=9.2)
-    kind_tag = "Positive Control (Known Gene)" if is_known else "Pure Novel TierA Candidate"
+    kind_tag = "Catalog overlap" if is_known else "Tier A Candidate (catalog unmatched)"
     ax1.set_title("{} | {} ({})  —  {} [{}]".format(trait, qid, target["Evidence_Tier"], label_name, kind_tag),
                   fontsize=11.0, fontweight="bold", pad=8)
     ax1.spines["top"].set_visible(False)
@@ -530,7 +537,8 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
     ax.set_title("Subspecies Differentiation of {} Tier 1/2 QTL Lead Alleles (Indica vs. Japonica)".format(len(diff_rows)), fontsize=11.5, fontweight="bold", pad=10)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="white")
+    if diff_rows:
+        ax.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="white")
     plt.tight_layout()
     fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.png"), dpi=300)
     fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.pdf"))
@@ -561,7 +569,20 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
 
     for idx_t, (t, title_en, direction) in enumerate(breed_targets):
         ax = axes[idx_t // 3, idx_t % 3]
-        # Pick independent Tier 1/2 QTL lead SNPs (>= 1 Mb apart on same chr, sorted by Min_P)
+        audit = {
+            "Trait": t, "N_Selected_Loci": 0, "N_Valid_Pheno_70pctCalled": 0,
+            "InSample_R2": "NA", "InSample_P": "NA", "CV5_N_Evaluated": 0,
+            "CV5_Coverage": "NA", "CV5_Signed_R2": "NA", "CV5_RMSE": "NA",
+            "Scope_Note": "Direction_and_Slope_CV_Only_FullPanel_QTL_Discovery",
+            "Status": "NO_USABLE_LOCI", "CV5_Status": "NOT_RUN",
+        }
+        cv_audit_rows.append(audit)
+        ax.set_title(title_en, fontsize=8.8)
+        if t not in phe_idx:
+            audit["Status"] = "MISSING_PHENOTYPE_COLUMN"
+            ax.set_axis_off()
+            continue
+        # Pick physically spaced Tier 1/2 QTL lead SNPs (>= 1 Mb apart on same chr, sorted by Min_P)
         t_qtls = [q for q in tier12_qtls if q["Trait"] == t and q["Rep_SNP"] in snp_col_map]
         t_qtls.sort(key=lambda q: parse_float(q["Min_P"]) or 1.0)
         sel_qtls = []
@@ -573,7 +594,7 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
             if len(sel_qtls) >= 10:
                 break
 
-        y_all = phe_idx[t].reindex(geno_df.index)
+        y_all = pd.to_numeric(phe_idx[t].reindex(geno_df.index), errors="coerce").replace([np.inf, -np.inf], np.nan)
         fav_sum = pd.Series(0.0, index=geno_df.index)
         called_cnt = pd.Series(0.0, index=geno_df.index)
         used_locus_cols = []
@@ -598,8 +619,10 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
             used_locus_cols.append(col_name)
 
         n_used_loci = len(used_locus_cols)
+        audit["N_Selected_Loci"] = n_used_loci
         if n_used_loci == 0:
-            ax.set_visible(False)
+            ax.set_axis_off()
+            ax.text(0.5, 0.5, "No usable loci", ha="center", transform=ax.transAxes)
             continue
 
         # Require >=70% non-missing genotypes across selected loci (NEVER fabricate missing as het 1.0)
@@ -607,11 +630,18 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
         fav_prop = pd.Series(np.where(called_cnt >= min_called, fav_sum / np.maximum(called_cnt, 1.0), np.nan), index=geno_df.index)
         fav_scaled = fav_prop * float(n_used_loci)
         fav_int = fav_scaled.round()
+        df_p = pd.DataFrame({"n_fav": fav_int, "fav_scaled": fav_scaled, "y": y_all}).dropna()
+        audit["N_Valid_Pheno_70pctCalled"] = len(df_p)
+        if len(df_p) < 3 or df_p["fav_scaled"].nunique() < 2 or df_p["y"].nunique() < 2:
+            audit["Status"] = "INSUFFICIENT_DATA" if len(df_p) < 3 else "CONSTANT_SCORE_OR_PHENOTYPE"
+            ax.set_axis_off()
+            ax.text(0.5, 0.5, "Insufficient data or variation", ha="center", transform=ax.transAxes)
+            continue
+        audit["Status"] = "OK"
         pyramiding_scores["{}_EliteN(/{})".format(t, n_used_loci)] = fav_int
         pyramiding_scores["{}_CalledLoci".format(t)] = called_cnt.astype(int)
         pyramiding_scores["{}_Pheno".format(t)] = y_all.round(3)
 
-        df_p = pd.DataFrame({"n_fav": fav_int, "fav_scaled": fav_scaled, "y": y_all}).dropna()
         slope, intercept, r_val, p_val, _ = stats.linregress(df_p["fav_scaled"], df_p["y"])
 
         # 5-fold out-of-fold cross-validation of favorable allele direction & linear slope
@@ -660,9 +690,12 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
                 if ok_fit.sum() >= 20 and ok_eval.sum() >= 1:
                     x_tr = (tr_score[ok_fit] / tr_cnt[ok_fit]) * float(n_used_loci)
                     x_te = (te_score[ok_eval] / te_cnt[ok_eval]) * float(n_used_loci)
-                    sl_f, ic_f, _, _, _ = stats.linregress(x_tr, y_vec[tr][ok_fit])
+                    y_tr = y_vec[tr][ok_fit]
+                    if np.ptp(x_tr) == 0 or np.ptp(y_tr) == 0:
+                        continue
+                    sl_f, ic_f, _, _, _ = stats.linregress(x_tr, y_tr)
                     oof_pred[te[ok_eval]] = ic_f + sl_f * x_te
-            ok_oof = ~np.isnan(oof_pred)
+            ok_oof = np.isfinite(oof_pred)
             cv_n_valid = int(ok_oof.sum())
             if cv_n_valid >= 30:
                 resid = y_vec[ok_oof] - oof_pred[ok_oof]
@@ -670,30 +703,32 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
                 ss_tot = float(np.sum((y_vec[ok_oof] - np.mean(y_vec[ok_oof])) ** 2))
                 cv_r2 = (1.0 - ss_res / ss_tot) if ss_tot > 0 else float("nan")
                 cv_rmse = float(np.sqrt(np.mean(resid ** 2)))
-        cv_audit_rows.append({
-            "Trait": t,
-            "N_Selected_Loci": n_used_loci,
-            "N_Valid_Pheno_70pctCalled": len(df_p),
+        audit.update({
+            "CV5_Status": ("INSUFFICIENT_DATA" if len(valid_ids) < 50 else
+                           "INSUFFICIENT_PREDICTIONS" if cv_n_valid < 30 else
+                           "CONSTANT_EVALUATED_PHENOTYPE" if not math.isfinite(cv_r2) else "OK"),
             "InSample_R2": "{:.4f}".format(r_val ** 2),
             "InSample_P": "{:.3e}".format(p_val),
             "CV5_N_Evaluated": cv_n_valid,
             "CV5_Coverage": "{:.3f}".format(cv_n_valid / max(1, len(df_p))),
             "CV5_Signed_R2": "{:.4f}".format(cv_r2) if not math.isnan(cv_r2) else "NA",
             "CV5_RMSE": "{:.4f}".format(cv_rmse) if not math.isnan(cv_rmse) else "NA",
-            "Scope_Note": "Direction_and_Slope_CV_Only_FullPanel_QTL_Discovery",
         })
 
         grp = df_p.groupby("n_fav")["y"].agg(["count", "mean", "sem"]).reset_index()
         grp_plot = grp[grp["count"] >= 5]
-        ax.errorbar(grp_plot["n_fav"], grp_plot["mean"], yerr=grp_plot["sem"],
+        if grp_plot.empty:
+            ax.text(0.5, 0.5, "No groups with n >= 5", ha="center", transform=ax.transAxes)
+        else:
+            ax.errorbar(grp_plot["n_fav"], grp_plot["mean"], yerr=grp_plot["sem"],
                     fmt="o-", color="#1565C0" if direction == +1 else "#C62828",
                     ecolor="#546E7A", elinewidth=1.2, capsize=3.5, markersize=6, lw=1.8, zorder=3)
-        x_line = np.linspace(grp_plot["n_fav"].min(), grp_plot["n_fav"].max(), 50)
-        ax.plot(x_line, intercept + slope * x_line, color="#263238", ls="--", lw=1.1, alpha=0.8)
+            x_line = np.linspace(grp_plot["n_fav"].min(), grp_plot["n_fav"].max(), 50)
+            ax.plot(x_line, intercept + slope * x_line, color="#263238", ls="--", lw=1.1, alpha=0.8)
         for _, gr in grp_plot.iterrows():
             ax.text(gr["n_fav"], gr["mean"] + (gr["sem"] if not math.isnan(gr["sem"]) else 0) + (df_p["y"].std() * 0.06),
                     "n={}".format(int(gr["count"])), ha="center", va="bottom", fontsize=7.0, color="#455A64")
-        cv_txt = " | 5-fold CV R2={:.3f}".format(cv_r2) if not math.isnan(cv_r2) else ""
+        cv_txt = " | 5-fold direction/slope CV R2={:.3f}".format(cv_r2) if not math.isnan(cv_r2) else ""
         ax.set_title("{}\n({} Tier1/2 loci | In-sample R2={:.3f}{})".format(
             title_en, n_used_loci, r_val ** 2, cv_txt), fontsize=8.8, fontweight="bold")
         ax.set_xlabel("Favorable Alleles (Called >=70% Loci, Scaled)", fontsize=8.5)
@@ -731,7 +766,7 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
                 "Phenotype_Value": "{:.3f}".format(float(rr["Phenotype"])),
             })
 
-    fig.suptitle("In-Sample Descriptive Allele Pyramiding Across 6 Key Agronomic Traits (n = 926; Missing Genotypes Excluded, 5-Fold Direction CV)",
+    fig.suptitle("In-Sample Descriptive Allele Pyramiding Across 6 Key Agronomic Traits (Called Genotypes, 5-Fold Direction/Slope CV)",
                  fontsize=12.0, fontweight="bold", y=0.995)
     plt.tight_layout(rect=[0, 0, 1, 0.96])
     fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.png"), dpi=300)
@@ -749,6 +784,7 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
             ok = ~np.isnan(vals)
             comp_sum[ok] += vals[ok]
             comp_cnt[ok] += 1.0
+    pyramiding_scores["Composite_N_Traits"] = comp_cnt.astype(int)
     pyramiding_scores["Composite_6Trait_Elite_Index"] = np.where(
         comp_cnt > 0, np.round(comp_sum / np.maximum(comp_cnt, 1.0), 4), np.nan
     )
@@ -766,13 +802,11 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
         for r in top_parents_rows:
             w.writerow(r)
 
-    if cv_audit_rows:
-        cols_cv = list(cv_audit_rows[0].keys())
-        with (out_m4 / "Pyramiding_5Fold_CV_Audit.tsv").open("w", encoding="utf-8", newline="") as fh:
-            w = csv.DictWriter(fh, fieldnames=cols_cv, delimiter="\t")
-            w.writeheader()
-            for r in cv_audit_rows:
-                w.writerow(r)
+    # Always refresh all six audit rows, including skipped traits.
+    with (out_m4 / "Pyramiding_5Fold_CV_Audit.tsv").open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(cv_audit_rows[0]), delimiter="\t")
+        w.writeheader()
+        w.writerows(cv_audit_rows)
 
 
 def main():

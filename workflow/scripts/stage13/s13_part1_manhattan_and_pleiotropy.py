@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Stage 13 Part 1: Publication-Grade Annotated Manhattan Plots (40 traits + Top-12 showcase grid),
-Phenome-wide 40-Trait Pleiotropy Landscape, and Pleiotropy Synergy vs. Trade-off Effect-Direction Analysis.
+Phenome-wide shared QTL regions and descriptive anchor SNP effect directions.
 
 Outputs under: <pipeline_dir>/output/Stage13_Publication_Synthesis/<tag>/
   - 01_Annotated_Manhattan/
@@ -10,6 +10,7 @@ Outputs under: <pipeline_dir>/output/Stage13_Publication_Synthesis/<tag>/
 """
 
 import argparse
+from copy import copy
 import csv
 import json
 import math
@@ -120,7 +121,9 @@ def render_one_manhattan(task):
         dtype={"CHR": np.int16, "BP": np.int64, "P": np.float64},
     )
     df = df.dropna()
-    df = df[(df["CHR"] >= 1) & (df["CHR"] <= 12) & (df["P"] > 0)]
+    df = df[(df["CHR"] >= 1) & (df["CHR"] <= 12) & (df["P"] > 0) & (df["P"] <= 1)]
+    if df.empty:
+        return (trait, "EMPTY_GWAS")
     df["neglogp"] = -np.log10(np.maximum(df["P"].to_numpy(), 1e-300))
     df["cumpos"] = df["CHR"].map(CHR_OFFSET).to_numpy() + df["BP"].to_numpy()
 
@@ -159,8 +162,8 @@ def render_one_manhattan(task):
             px = float(sub.loc[idx_max, "cumpos"])
             py = min(cap_y, float(sub.loc[idx_max, "neglogp"]))
         else:
-            px = CHR_OFFSET[c] + ka["rep_bp"]
-            py = min(cap_y, ka["y_fallback"])
+            # Never place a marker using a different model's minimum P.
+            continue
         bin_key = (c, int(px // 1_800_000))
         if bin_key in used_bins:
             continue
@@ -183,8 +186,8 @@ def render_one_manhattan(task):
             px = float(sub.loc[idx_max, "cumpos"])
             py = min(cap_y, float(sub.loc[idx_max, "neglogp"]))
         else:
-            px = CHR_OFFSET[c] + g_mid
-            py = min(cap_y, na["y_fallback"])
+            # Never place a marker using a different model's minimum P.
+            continue
         bin_key = (c, int(px // 1_500_000))
         if bin_key in used_bins:
             continue
@@ -271,10 +274,10 @@ def render_one_manhattan(task):
     ax.grid(axis="y", linestyle=":", alpha=0.35)
 
     handles = [
-        plt.Line2D([0], [0], color="#C0392B", lw=1.0, ls="--", label="Bonferroni (1.23e-8)"),
-        plt.Line2D([0], [0], color="#7F8C8D", lw=0.9, ls=":", label="M_eff (1.19e-7)"),
+        plt.Line2D([0], [0], color="#C0392B", lw=1.0, ls="--", label=f"Bonferroni ({bonf_p:.2e})"),
+        plt.Line2D([0], [0], color="#7F8C8D", lw=0.9, ls=":", label=f"M_eff ({peff_p:.2e})"),
         plt.Line2D([0], [0], marker="*", color="w", markerfacecolor="#B71C1C", markersize=10, label="Known Rice Gene (Tier1/2)"),
-        plt.Line2D([0], [0], marker="D", color="w", markerfacecolor="#0D47A1", markersize=6.5, label="Novel Star TierA Candidate"),
+        plt.Line2D([0], [0], marker="D", color="w", markerfacecolor="#0D47A1", markersize=6.5, label="Tier A Candidate (unmatched)"),
     ]
     ax.legend(handles=handles, loc="upper right", frameon=True, facecolor="white", framealpha=0.88, fontsize=8.0, ncol=2)
 
@@ -296,7 +299,7 @@ def build_top12_grid(out_dir_m1, top12_traits):
             img = mpimg.imread(str(img_path))
             ax.imshow(img)
         ax.axis("off")
-    fig.suptitle("Rice946 GWAS Showcase — 12 Flagship Agronomic Traits (Known Positive Controls & Novel TierA Candidates)",
+    fig.suptitle("Rice946 GWAS Showcase — 12 Flagship Agronomic Traits (Known Genes & Unmatched Tier A Candidates)",
                  fontsize=15, fontweight="bold", y=0.995)
     plt.tight_layout(rect=[0, 0, 1, 0.985])
     fig.savefig(str(out_dir_m1 / "Summary_Top12_KeyTraits_Manhattan_Grid.png"), dpi=220)
@@ -318,7 +321,7 @@ def build_all40_grid(out_dir_m1, all_traits):
     for idx in range(len(all_traits), nrows * ncols):
         axes[idx // ncols, idx % ncols].axis("off")
     fig.suptitle(
-        "Rice946 GWAS — All 40 Curated Traits Annotated Manhattan Plots (Red: Known Rice Genes | Blue: Novel TierA Candidates)",
+        "Rice946 GWAS — All 40 Curated Traits Annotated Manhattan Plots (Red: Known Rice Genes | Blue: Unmatched Tier A Candidates)",
         fontsize=24, fontweight="bold", y=0.996
     )
     plt.subplots_adjust(left=0.005, right=0.995, bottom=0.005, top=0.985, wspace=0.02, hspace=0.04)
@@ -404,7 +407,7 @@ def build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out
             c_en, va="center", ha="left", fontsize=8.8, fontweight="bold", color="#37474F"
         )
 
-    # Highlight top 12 pleiotropic hotspots (N_Traits >= 4) with vertical shaded ribbons + top labels
+    # Highlight up to 14 shared regions (N_Traits >= 4) with vertical shaded ribbons + top labels
     top_hs = [h for h in hotspots if int(h["N_Traits"]) >= 4][:14]
     hs_labels = []
     for h in top_hs:
@@ -424,7 +427,7 @@ def build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out
             if kstr and kstr != "-":
                 lbl = kstr.split("(")[0].split(";")[0].strip()
             else:
-                lbl = "Novel_Chr{}_{:.1f}Mb".format(c, (int(h["Start"]) + int(h["End"])) / 2e6)
+                lbl = "Unmatched_Chr{}_{:.1f}Mb".format(c, (int(h["Start"]) + int(h["End"])) / 2e6)
         hs_labels.append({"x": xm, "y": len(ordered_traits) - 0.3, "label": "{} ({})".format(lbl, h["N_Traits"])})
 
     # Plot all Tier 1 & Tier 2 QTL bubbles
@@ -436,8 +439,8 @@ def build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out
         bp = int(q["Rep_BP"])
         x = CHR_OFFSET[c] + bp
         y = trait_y[t]
-        mp = parse_float(q["Min_P"]) or 1e-6
-        nlp = min(60.0, -math.log10(max(mp, 1e-300)))
+        mp = parse_float(q["Min_P"])
+        nlp = min(60.0, -math.log10(max(mp, 1e-300))) if mp is not None else 0.0
         sz = 22.0 + nlp * 3.8
         is_t1 = q["Evidence_Tier"] == "Tier 1"
         ax.scatter(
@@ -462,7 +465,7 @@ def build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out
             tx = min(TOTAL_GENOME_SPAN * 0.98, tx)
             row_pts[row_i].append(tx)
             ty = len(ordered_traits) + 0.55 + row_i * 1.85
-            is_nov = hl["label"].startswith("Novel")
+            is_nov = hl["label"].startswith("Unmatched")
             col = "#7B1FA2" if is_nov else "#B71C1C"
             ax.annotate(
                 hl["label"],
@@ -485,15 +488,16 @@ def build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out
     ax.set_xticks([CHR_CENTER[c] for c in range(1, 13)])
     ax.set_xticklabels(["Chr{}".format(c) for c in range(1, 13)], fontsize=10, fontweight="bold")
     ax.set_xlabel("Rice MSU7 Genome Coordinates", fontsize=11, fontweight="bold")
-    ax.set_title("Phenome-Wide QTL Landscape & Cross-Trait Pleiotropy Hotspots (926 Rice Accessions x 40 Traits)",
+    ax.set_title(f"Phenome-Wide QTL Landscape & Shared Regions ({len(ordered_traits)} trait definitions)",
                  fontsize=13, fontweight="bold", pad=12)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
 
+    n1 = sum(q["Evidence_Tier"] == "Tier 1" for q in tier12_qtls)
     leg_handles = [
-        plt.Line2D([0], [0], marker="o", color="w", markerfacecolor="#C0392B", markersize=9, label="Tier 1 High-Confidence QTL (n=99)"),
-        plt.Line2D([0], [0], marker="o", color="w", markerfacecolor="#E67E22", markersize=8, label="Tier 2 Moderate-Confidence QTL (n=147)"),
-        mpatches.Patch(color="#FFE082", alpha=0.5, label="Multi-Trait Pleiotropic Hotspot (>=4 traits)"),
+        plt.Line2D([0], [0], marker="o", color="w", markerfacecolor="#C0392B", markersize=9, label=f"Tier 1 QTL (n={n1})"),
+        plt.Line2D([0], [0], marker="o", color="w", markerfacecolor="#E67E22", markersize=8, label=f"Tier 2 QTL (n={len(tier12_qtls) - n1})"),
+        mpatches.Patch(color="#FFE082", alpha=0.5, label="Shared Region (>=4 trait definitions)"),
     ]
     ax.legend(handles=leg_handles, loc="lower right", frameon=True, facecolor="white", fontsize=8.8)
 
@@ -503,13 +507,123 @@ def build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out
     plt.close(fig)
 
 
+def read_anchor_references(pipe, snps):
+    """Use the final panel's allele coding. Ambiguous IDs have no reference."""
+    refs = {}
+    paths = list((pipe / "output" / "Stage01_GenotypeQC").glob("*.final_clean.bim"))
+    if not snps or len(paths) != 1:
+        return refs
+    with paths[0].open(encoding="utf-8") as fh:
+        for line in fh:
+            fields = line.split()
+            if len(fields) < 6 or fields[1] not in snps:
+                continue
+            chrom, sid, _, bp, a1, a2 = fields[:6]
+            pair = (a1.upper(), a2.upper())
+            if sid in refs or pair[0] == pair[1] or not set(pair) <= set("ACGT"):
+                refs[sid] = None
+            else:
+                refs[sid] = (chrom.lower().replace("chr", "", 1), bp, pair)
+    return refs
+
+
+def harmonize_effect(row, ref):
+    """Return (status, (beta, SE, P, Z)) oriented to BIM A1 on the same panel strand."""
+    if ref is None:
+        return "INVALID_BIM_REFERENCE", None
+    chrom, bp, pair = ref
+    if row["CHR"] != chrom or row["BP"] != bp:
+        return "COORDINATE_MISMATCH", None
+    alleles = (row["A1"].upper(), row["A2"].upper())
+    if alleles not in (pair, pair[::-1]):
+        return "ALLELE_MISMATCH", None
+    beta, se, p = (parse_float(row[k]) for k in ("BETA", "SE", "P"))
+    if beta is None or se is None or se <= 0 or p is None or not 0 <= p <= 1:
+        return "INVALID_STATISTIC", None
+    if alleles != pair:
+        beta = -beta
+    if not math.isfinite(beta / se):
+        return "INVALID_STATISTIC", None
+    return ("ALIGNED" if alleles == pair else "FLIPPED"), (beta, se, p, beta / se)
+
+
+def read_anchor_effects(pipe, needed, refs):
+    results = {}
+    for t, snps in needed.items():
+        path = pipe / "output" / "Stage04_SingleLocus_LMM" / "std" / f"rmvp_mlm.{t}.gwas.tsv"
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8") as fh:
+            header = fh.readline().rstrip("\n").split("\t")
+            if not {"SNP", "CHR", "BP", "A1", "A2", "BETA", "SE", "P"}.issubset(header):
+                for sid in snps:
+                    results[t, sid] = ("INVALID_HEADER", None)
+                continue
+            idx_snp = header.index("SNP")
+            for line in fh:
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) <= idx_snp or fields[idx_snp] not in snps:
+                    continue
+                sid = fields[idx_snp]
+                if (t, sid) in results:
+                    results[t, sid] = ("DUPLICATE_SNP", None)
+                elif len(fields) != len(header):
+                    results[t, sid] = ("INVALID_ROW", None)
+                else:
+                    results[t, sid] = harmonize_effect(dict(zip(header, fields)), refs.get(sid))
+    return results
+
+
+def summarize_anchor(h, traits, sid, ref, effects, n_tests):
+    # The denominator includes missing tests. Discovery and this screen share the panel.
+    cutoff = 0.05 / max(1, n_tests)
+    positive, negative, details = [], [], []
+    n_valid = 0
+    for t in traits:
+        status, stats = effects.get((t, sid), ("MISSING", None))
+        if ref is None:
+            status, stats = ("NO_ANCHOR" if not sid else "INVALID_BIM_REFERENCE"), None
+        if stats is None:
+            details.append(f"{t}:{status}")
+            continue
+        b, se, p, z = stats
+        n_valid += 1
+        supported = p <= cutoff and b != 0
+        if supported:
+            (positive if b > 0 else negative).append(f"{t}({b:+.5g})")
+        details.append(f"{t}:{status},BETA={b:+.6g},SE={se:.6g},Z={z:+.3g},P={p:.6g},"
+                       f"P_Bonf={min(1.0, p * n_tests):.6g},Supported={int(supported)}")
+
+    n_supported = len(positive) + len(negative)
+    n_families = parse_float(h.get("N_Trait_Families"))
+    pattern = "Unresolved"
+    if (n_supported >= 2 and n_supported == len(traits) == int(h["N_Traits"])
+            and (n_families is None or n_families >= 2)):
+        pattern = "Opposite_Signs" if positive and negative else "Same_Sign"
+    return {
+        "Hotspot_ID": h["Hotspot_ID"], "CHR": h["CHR"], "Anchor_SNP": sid or "NA",
+        "Effect_Allele_A1": ref[2][0] if ref else "NA",
+        "N_Traits": h["N_Traits"], "N_Valid_Traits": n_valid, "N_Supported_Traits": n_supported,
+        "N_Trait_Families": h.get("N_Trait_Families", "NA"), "Trait_Families": h.get("Trait_Families", "NA"),
+        "N_Planned_Tests": n_tests, "Bonferroni_Cutoff": f"{cutoff:.8g}",
+        "Pleiotropy_Pattern": pattern, "Scope": "Descriptive_anchor_signs_after_selection",
+        "Positive_BETA_Traits": "; ".join(positive) or "-",
+        "Negative_BETA_Traits": "; ".join(negative) or "-",
+        "Known_Genes_In_Hotspot": h["Known_Genes_In_Hotspot"],
+        "Novel_Star_TierA_In_Hotspot": h["Novel_Star_TierA_In_Hotspot"],
+        "Full_Effect_Details": " | ".join(details),
+    }
+
+
 def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows, out_dir_m2):
-    """Module 5: 40-trait phenotypic correlation heatmap + 48-hotspot SNP BETA Synergy vs Trade-off analysis."""
-    # A. 40x40 Phenotypic Correlation Heatmap
+    """Plot pairwise correlations and descriptive anchor directions for shared regions."""
     phe_df = pd.read_csv(pipe / "output" / "Stage02_Phenotype" / "traits.clean.tsv", sep="\t")
     trait_cols = [r["Trait"] for r in overview_rows if r["Trait"] in phe_df.columns]
-    corr = phe_df[trait_cols].corr(method="pearson")
-    corr.to_csv(out_dir_m2 / "Phenotype_40Traits_Pearson_Corr.tsv", sep="\t", float_format="%.4f")
+    data = phe_df[trait_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    present = data.notna().astype(int)
+    (present.T @ present).to_csv(out_dir_m2 / "Phenotype_40Traits_Pearson_N.tsv", sep="\t")
+    corr = data.corr(method="pearson")
+    corr.to_csv(out_dir_m2 / "Phenotype_40Traits_Pearson_Corr.tsv", sep="\t", float_format="%.4f", na_rep="NA")
 
     fig, ax = plt.subplots(figsize=(14, 12.5), dpi=300)
     im = ax.imshow(corr.values, cmap="RdBu_r", vmin=-1, vmax=1, aspect="auto")
@@ -519,114 +633,52 @@ def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows
     ax.set_yticklabels(trait_cols, fontsize=7.5)
     cbar = plt.colorbar(im, ax=ax, fraction=0.03, pad=0.02)
     cbar.set_label("Pearson r", fontsize=10)
-    ax.set_title("Phenotypic Correlation Matrix Across 40 Curated Traits (n = 926 Accessions)", fontsize=12.5, fontweight="bold", pad=12)
+    ax.set_title("Phenotypic Correlation Matrix (pairwise complete observations)", fontsize=12.5, fontweight="bold", pad=12)
     plt.tight_layout()
     fig.savefig(str(out_dir_m2 / "Fig_40Traits_Pheno_Correlation_Heatmap.png"), dpi=300)
     fig.savefig(str(out_dir_m2 / "Fig_40Traits_Pheno_Correlation_Heatmap.pdf"))
     plt.close(fig)
 
-    # B. For each of 48 hotspots, pick the anchor lead SNP (lowest Min_P across QTLs in the hotspot)
-    #    and extract its exact (A1, BETA, SE, Z, P) across all traits sharing that hotspot.
-    hs_anchors = {}  # hid -> (snp, chr, bp, traits_list, best_known_label)
-    needed_snps_by_trait = defaultdict(set)
-
+    flag_traits = [
+        "CSQ_field_all_BLUP", "ZG_BLUP", "JYCD_BLUP", "JYKD_BLUP", "JYJD_BLUP",
+        "LC_BLUP", "LK_BLUP", "QLZ_BLUP", "CKB_BLUP",
+        "SSLS_BLUP", "DSLS_BLUP", "ECZG_BLUP", "YCZG_BLUP", "YXFN_BLUP", "T1_2018_Beijing"
+    ]
+    # One anchor per shared region. The additional heatmap traits are descriptive only.
+    anchors = []
+    needed = defaultdict(set)
     for h in hotspots:
-        hid = h["Hotspot_ID"]
-        c = int(h["CHR"])
-        st, en = int(h["Start"]), int(h["End"])
-        t_list = [x.strip() for x in h["Traits_Raw"].split(";") if x.strip()]
-        best_q = None
-        best_p = 1.0
+        c, st, en = int(h["CHR"]), int(h["Start"]), int(h["End"])
+        traits = list(dict.fromkeys(x.strip() for x in h["Traits_Raw"].split(";") if x.strip()))
+        candidates = []
         for q in tier12_qtls:
-            if int(q["CHR"]) == c and int(q["Start"]) <= en and int(q["End"]) >= st and q["Trait"] in t_list:
-                mp = parse_float(q["Min_P"]) or 1.0
-                if best_q is None or mp < best_p:
-                    best_q = q
-                    best_p = mp
-        if best_q is None:
-            continue
-        anchor_snp = best_q["Rep_SNP"]
-        hs_anchors[hid] = (anchor_snp, c, int(best_q["Rep_BP"]), t_list, h)
-        for t in t_list:
-            needed_snps_by_trait[t].add(anchor_snp)
-        # Also include top 15 traits for heatmap comparability
-        for t in ["CSQ_field_all_BLUP", "ZG_BLUP", "LC_BLUP", "LK_BLUP", "QLZ_BLUP", "CKB_BLUP",
-                  "SSLS_BLUP", "DSLS_BLUP", "ECZG_BLUP", "YCZG_BLUP", "YXFN_BLUP", "JYCD_BLUP",
-                  "JYKD_BLUP", "JYJD_BLUP", "T1_2018_Beijing"]:
-            needed_snps_by_trait[t].add(anchor_snp)
+            if int(q["CHR"]) == c and int(q["Start"]) <= en and int(q["End"]) >= st and q["Trait"] in traits:
+                p = parse_float(q["Min_P"])
+                if p is not None and 0 <= p <= 1:
+                    candidates.append((p, q["Rep_SNP"], int(q["Rep_BP"])))
+        _, sid, bp = min(candidates, default=(None, None, None))
+        anchors.append((h, traits, sid, bp))
+        if sid:
+            for t in traits + flag_traits:
+                needed[t].add(sid)
 
-    # Extract SNP stats per trait in a single fast scan
-    snp_stats = defaultdict(dict)  # (trait, snp) -> (A1, BETA, SE, P, Z)
-    for t, snp_set in needed_snps_by_trait.items():
-        gpath = pipe / "output" / "Stage04_SingleLocus_LMM" / "std" / "rmvp_mlm.{}.gwas.tsv".format(t)
-        if not gpath.is_file():
-            continue
-        with gpath.open("r", encoding="utf-8") as fh:
-            header = fh.readline().rstrip("\n").split("\t")
-            idx_snp = header.index("SNP")
-            idx_a1 = header.index("A1")
-            idx_b = header.index("BETA")
-            idx_se = header.index("SE")
-            idx_p = header.index("P")
-            for line in fh:
-                parts = line.rstrip("\n").split("\t")
-                sid = parts[idx_snp]
-                if sid in snp_set:
-                    b = parse_float(parts[idx_b])
-                    se = parse_float(parts[idx_se])
-                    pv = parse_float(parts[idx_p])
-                    z = (b / se) if (b is not None and se is not None and se > 0) else 0.0
-                    snp_stats[(t, sid)] = (parts[idx_a1], b, se, pv, z)
-
-    # Write Pleiotropy_Synergy_vs_Tradeoff_Matrix.tsv
+    refs = read_anchor_references(pipe, {sid for _, _, sid, _ in anchors if sid})
+    effects = read_anchor_effects(pipe, needed, refs)
+    n_tests = sum(len(traits) for _, traits, _, _ in anchors)
     syn_rows = []
-    for h in hotspots:
-        hid = h["Hotspot_ID"]
-        if hid not in hs_anchors:
-            continue
-        anchor_snp, c, bp, t_list, _ = hs_anchors[hid]
-        pos_traits, neg_traits = [], []
-        detail_parts = []
-        ref_a1 = ""
-        for t in t_list:
-            st_info = snp_stats.get((t, anchor_snp))
-            if not st_info or st_info[1] is None:
-                continue
-            a1, b, se, pv, z = st_info
-            if not ref_a1:
-                ref_a1 = a1
-            sign = "+" if b >= 0 else "-"
-            if b >= 0:
-                pos_traits.append("{}({:+.2f})".format(t, b))
-            else:
-                neg_traits.append("{}({:+.2f})".format(t, b))
-            detail_parts.append("{}:BETA={:+.3f},Z={:+.1f},P={:.2e}".format(t, b, z, pv if pv else 1.0))
+    for h, traits, sid, bp in anchors:
+        ref = refs.get(sid)
+        if ref and ref[:2] != (str(h["CHR"]), str(bp)):
+            ref = None
+        syn_rows.append(summarize_anchor(h, traits, sid, ref, effects, n_tests))
 
-        if pos_traits and neg_traits:
-            pattern = "Mixed_or_Tradeoff (Opposite BETA Signs)"
-        elif pos_traits or neg_traits:
-            pattern = "Concordant_Direction (Same BETA Sign)"
-        else:
-            pattern = "NA"
-
-        syn_rows.append({
-            "Hotspot_ID": hid,
-            "CHR": c,
-            "Anchor_SNP": anchor_snp,
-            "Effect_Allele_A1": ref_a1,
-            "N_Traits": h["N_Traits"],
-            "Pleiotropy_Pattern": pattern,
-            "Positive_BETA_Traits": "; ".join(pos_traits) or "-",
-            "Negative_BETA_Traits": "; ".join(neg_traits) or "-",
-            "Known_Genes_In_Hotspot": h["Known_Genes_In_Hotspot"],
-            "Novel_Star_TierA_In_Hotspot": h["Novel_Star_TierA_In_Hotspot"],
-            "Full_Effect_Details": " | ".join(detail_parts),
-        })
-
+    # Retain the historical path and column names for the Stage 13 workbook.
     cols_syn = [
         "Hotspot_ID", "CHR", "Anchor_SNP", "Effect_Allele_A1", "N_Traits",
         "Pleiotropy_Pattern", "Positive_BETA_Traits", "Negative_BETA_Traits",
-        "Known_Genes_In_Hotspot", "Novel_Star_TierA_In_Hotspot", "Full_Effect_Details"
+        "Known_Genes_In_Hotspot", "Novel_Star_TierA_In_Hotspot", "Full_Effect_Details",
+        "N_Valid_Traits", "N_Supported_Traits", "N_Trait_Families", "Trait_Families",
+        "N_Planned_Tests", "Bonferroni_Cutoff", "Scope",
     ]
     with (out_dir_m2 / "Pleiotropy_Synergy_vs_Tradeoff_Matrix.tsv").open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols_syn, delimiter="\t")
@@ -635,13 +687,8 @@ def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows
             w.writerow(r)
 
     # Heatmap of Top 18 hotspots x 15 flagship traits (signed Z-score, capped at [-12, 12])
-    flag_traits = [
-        "CSQ_field_all_BLUP", "ZG_BLUP", "JYCD_BLUP", "JYKD_BLUP", "JYJD_BLUP",
-        "LC_BLUP", "LK_BLUP", "QLZ_BLUP", "CKB_BLUP",
-        "SSLS_BLUP", "DSLS_BLUP", "ECZG_BLUP", "YCZG_BLUP", "YXFN_BLUP", "T1_2018_Beijing"
-    ]
     top_hs_rows = syn_rows[:18]
-    mat = np.zeros((len(top_hs_rows), len(flag_traits)))
+    mat = np.full((max(1, len(top_hs_rows)), len(flag_traits)), np.nan)
     ylabels = []
     for i, sr in enumerate(top_hs_rows):
         snp = sr["Anchor_SNP"]
@@ -652,15 +699,19 @@ def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows
                 tag_g = star
                 break
         if not tag_g:
-            tag_g = kstr.split("(")[0].split(";")[0].strip() if (kstr and kstr != "-") else "Novel"
+            tag_g = kstr.split("(")[0].split(";")[0].strip() if (kstr and kstr != "-") else "Unmatched"
         ylabels.append("{} [{}]".format(sr["Hotspot_ID"], tag_g))
         for j, t in enumerate(flag_traits):
-            st_info = snp_stats.get((t, snp))
-            if st_info:
-                mat[i, j] = max(-12.0, min(12.0, st_info[4]))
+            _, stats = effects.get((t, snp), (None, None))
+            if stats is not None and sr["Effect_Allele_A1"] != "NA":
+                mat[i, j] = np.clip(stats[3], -12.0, 12.0)
 
     fig, ax = plt.subplots(figsize=(13.5, 8.2), dpi=300)
-    im = ax.imshow(mat, cmap="RdBu_r", vmin=-12, vmax=12, aspect="auto")
+    cmap = copy(plt.get_cmap("RdBu_r"))
+    cmap.set_bad("#BDBDBD")
+    im = ax.imshow(mat, cmap=cmap, vmin=-12, vmax=12, aspect="auto")
+    if not top_hs_rows:
+        ax.text(0.5, 0.5, "No shared regions", transform=ax.transAxes, ha="center")
     ax.set_xticks(range(len(flag_traits)))
     ax.set_xticklabels(flag_traits, rotation=42, ha="right", fontsize=8.8)
     ax.set_yticks(range(len(ylabels)))
@@ -673,7 +724,7 @@ def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows
                         fontsize=6.8, color="white" if abs(v) > 6.5 else "black", fontweight="bold")
     cbar = plt.colorbar(im, ax=ax, fraction=0.025, pad=0.02)
     cbar.set_label("Signed Effect Z-score (BETA / SE, capped at +/-12)", fontsize=9.5)
-    ax.set_title("Pleiotropic Hotspot Allele Effect Direction (Red = Increasing Effect, Blue = Decreasing Effect)",
+    ax.set_title("Shared Region Anchors: Descriptive Z Scores for BIM A1 (gray = unavailable)",
                  fontsize=12, fontweight="bold", pad=10)
     plt.tight_layout()
     fig.savefig(str(out_dir_m2 / "Fig_Pleiotropy_Effect_Direction_Heatmap.png"), dpi=300)
@@ -715,7 +766,6 @@ def main():
         sym = short_symbol(kh["Known_Symbol"])
         if not sym:
             continue
-        mp = parse_float(kh["Min_P"]) or 1e-6
         known_by_trait[t].append({
             "chr": int(kh["CHR"]),
             "q_start": int(kh["QTL_Start"]),
@@ -725,7 +775,6 @@ def main():
             "matched": kh["Trait_Category_Match"] == "Yes",
             "dist": parse_float(kh["Dist_to_RepBP_kb"]) or 999.0,
             "tier_ord": 0 if kh["Evidence_Tier"] == "Tier 1" else 1,
-            "y_fallback": -math.log10(max(mp, 1e-300)),
         })
     for t in known_by_trait:
         known_by_trait[t].sort(key=lambda d: (0 if d["matched"] else 1, d["tier_ord"], d["dist"]))
@@ -735,15 +784,13 @@ def main():
         if nr["Priority_Class"] != "Novel_Star_TierA":
             continue
         t = nr["Trait"]
-        mp = parse_float(nr["QTL_Min_P"]) or 1e-6
         novel_by_trait[t].append({
             "chr": int(nr["CHR"]),
             "g_start": int(nr["Gene_Start"]),
             "g_end": int(nr["Gene_End"]),
             "label": nr["Gene_ID"],
             "pure": nr["QTL_Has_Known_Gene"] == "No",
-            "qk_p": parse_float(nr["QK_Net_Contrast_P"]) or 1.0,
-            "y_fallback": -math.log10(max(mp, 1e-300)),
+            "qk_p": float(nr["QK_FDR_Global"]),
         })
     for t in novel_by_trait:
         novel_by_trait[t].sort(key=lambda d: (0 if d["pure"] else 1, d["qk_p"]))
@@ -764,6 +811,9 @@ def main():
     ok_cnt = sum(1 for _, s in results if s.startswith("OK"))
     print("[Stage13 Part1] Annotated Manhattan plots: {}/{} OK".format(ok_cnt, len(tasks)))
 
+    if ok_cnt != len(tasks):
+        raise RuntimeError(f"Incomplete Manhattan outputs: {[(t, s) for t, s in results if not s.startswith('OK')]}")
+
     # Top-12 showcase grid
     top12 = [
         "CSQ_field_lowmidlat_BLUP", "ZG_BLUP", "JYJD_BLUP",
@@ -775,13 +825,13 @@ def main():
     build_all40_grid(out_m1, [ov["Trait"] for ov in overview_rows])
     print("[Stage13 Part1] Top-12 and All-40 Manhattan showcase grids saved.")
 
-    # Module 2: Phenome-wide Pleiotropy Landscape
+    # Module 2: Phenome-wide shared QTL landscape
     build_phenome_pleiotropy_landscape(tier12_qtls, hotspots, overview_rows, out_m2)
-    print("[Stage13 Part1] Phenome-wide Pleiotropy Landscape saved.")
+    print("[Stage13 Part1] Phenome-wide shared QTL landscape saved.")
 
-    # Module 5: Synergy vs Trade-off + 40x40 Correlation
+    # Module 5: Descriptive directions and pairwise correlations
     build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows, out_m2)
-    print("[Stage13 Part1] Pleiotropy Synergy/Trade-off & 40-trait correlation saved.")
+    print("[Stage13 Part1] Shared-region anchor signs and pairwise correlations saved.")
 
 
 if __name__ == "__main__":

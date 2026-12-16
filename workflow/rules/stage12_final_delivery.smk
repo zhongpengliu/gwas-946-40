@@ -7,6 +7,7 @@ ENV_VER_OPT = f"{OUT}/Stage00_Env/env_versions.json"
 
 rule s12_backfill_and_manifest:
     input:
+        impl = f"{SCRIPTS}/stage12/finalize_master_and_manifest.py",
         config_file = "config/config.yaml",
         master_qtl = f"{T_S08}/Master_QTL_Consensus.tsv",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
@@ -48,6 +49,7 @@ rule s12_backfill_and_manifest:
 
 rule s12_plot_figures:
     input:
+        impl = f"{SCRIPTS}/stage12/plot_publication_figures.R",
         master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
         pips = f"{T_S09}/susie_inf/susie_all_pips.tsv",
@@ -84,9 +86,11 @@ rule s12_plot_figures:
 
 rule s12_write_report:
     input:
+        impl = f"{SCRIPTS}/stage12/write_final_report.py",
         manifest = f"{T_S12}/run_manifest.json",
         master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
+        complete_case = f"{T_S09}/audit/complete_case_sensitivity.tsv",
         depth_audit = f"{T_S09}/audit/lead_raw_depth_audit.tsv",
         cond_lmm = f"{T_S09}/conditional/conditional_lmm_summary.tsv",
         hap_contrasts = f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv",
@@ -110,7 +114,7 @@ rule s12_write_report:
         mkdir -p $(dirname {output.report}) $(dirname {log})
         {HOST_PY} {SCRIPTS}/stage12/write_final_report.py \
             --manifest {input.manifest} --master-qtl {input.master} \
-            --top-genes {input.top_genes} --depth-audit {input.depth_audit} \
+            --top-genes {input.top_genes} --depth-audit {input.depth_audit} --complete-case {input.complete_case} \
             --cond-lmm {input.cond_lmm} --hap-contrasts {input.hap_contrasts} \
             --trait {wildcards.trait} \
             --out-md {output.report} > {log} 2>&1
@@ -119,6 +123,7 @@ rule s12_write_report:
 
 rule s12_all_traits_summary:
     input:
+        impl = f"{SCRIPTS}/stage12/aggregate_all_traits.py",
         masters = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Master_QTL_Consensus_with_Genes.tsv", trait=GWAS_TRAITS),
         top_genes = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Top_Candidate_Genes_Per_QTL.tsv", trait=GWAS_TRAITS),
         reports = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Final_Integrated_GWAS_Report.md", trait=GWAS_TRAITS),
@@ -126,6 +131,7 @@ rule s12_all_traits_summary:
         lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
     output:
         qtl_summary = f"{OUT}/ALL40_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
+        ld_crosstab = f"{OUT}/ALL40_Tier_x_LD_CrossTab.{DOWNSTREAM_TAG}.tsv",
         pipe_summary = f"{OUT}/ALL40_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
     params:
         traits_csv = ",".join(GWAS_TRAITS),

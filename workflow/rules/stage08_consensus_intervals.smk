@@ -6,6 +6,7 @@
 
 rule s08_build_qtl_consensus:
     input:
+        impl = f"{SCRIPTS}/stage08/build_qtl_consensus.py",
         config_file = "config/config.yaml",
         qc_json = f"{S01_OUT}/qc_metrics.json",
         var_stats = f"{S01_OUT}/03.variant_qc/variant_qc_stats.tsv",
@@ -38,7 +39,7 @@ rule s08_build_qtl_consensus:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.master}) $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage08/build_qtl_consensus.py \
+        {HOST_PY} {input.impl:q} \
             --config {input.config_file} \
             --qc-json {input.qc_json} \
             --var-stats {input.var_stats} \

@@ -1,117 +1,179 @@
 #!/usr/bin/env python3
-"""Stage 09: Raw unimputed VCF depth audit for Tier 1/2 leads + Complete-Case check for F_MISS > 0.10."""
+"""Stage 09. Audit raw depth and refit high-missingness leads using GEMMA Q+K."""
 from __future__ import annotations
 
 import argparse
 import csv
 import math
+import re
 import statistics
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
+import numpy as np
 
-def ols_p(y: list[float], x: list[float]) -> tuple[float, float]:
-    n = len(y)
-    if n < 10 or len(set(x)) < 2:
-        return 0.0, 1.0
-    mx, my = sum(x) / n, sum(y) / n
-    sxx = sum((xi - mx) ** 2 for xi in x)
-    syy = sum((yi - my) ** 2 for yi in y)
-    sxy = sum((xi - mx) * (yi - my) for xi, yi in zip(x, y))
-    if sxx <= 0 or syy <= 0:
-        return 0.0, 1.0
-    r2 = min(0.999999, max(0.0, (sxy * sxy) / (sxx * syy)))
-    t2 = (n - 2) * r2 / (1.0 - r2)
-    # Normal tail approx sufficient when t2 is large; exact Student-t sf via incomplete beta/scipy if present
+
+def query_lead(prefix, vcf, snp, chrom, bp, iids):
+    # Stage 01 assigns unique IDs even when several records share a position.
+    fmt = "[%ID\t%REF\t%ALT\t%SAMPLE\t%GT\t%DP\n]"
+    cmd = [*prefix, "bcftools", "query", "-s", ",".join(iids), "-r", f"{chrom}:{bp}-{bp}",
+           "-f", fmt, vcf]
+    rows = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True).stdout
+    calls, alleles = {}, set()
+    depths = []
+    for line in rows.splitlines():
+        variant, ref, alt, iid, gt, dp = line.split("\t")
+        if variant != snp:
+            continue
+        if iid in calls:
+            raise ValueError(f"{snp}: duplicate VCF call for {iid}")
+        alleles.add((ref, alt))
+        gt = gt.replace("|", "/")
+        calls[iid] = {"0/0": 0, "0/1": 1, "1/0": 1, "1/1": 2}.get(gt, np.nan)
+        if dp != "." and math.isfinite(float(dp)):
+            depths.append(float(dp))
+    if calls.keys() != set(iids) or len(alleles) != 1:
+        raise ValueError(f"{snp}: missing or inconsistent VCF variant/sample set")
+    ref, alt = alleles.pop()
+    if ref == alt or "," in alt or "." in (ref, alt):
+        raise ValueError(f"{snp}: expected a biallelic variant")
+    return ref, alt, np.array([calls[i] for i in iids], dtype=float), depths
+
+
+def oriented_result(a1, a2, beta, se, p, ref, alt):
+    """Orient both analyses to raw ALT. Reject arbitrary or missing alleles."""
+    if (a1, a2) not in ((alt, ref), (ref, alt)):
+        return "ALLELE_MISMATCH", "NA", "NA", "NA"
     try:
-        from scipy import stats
-        return sxy / sxx, float(stats.t.sf(math.sqrt(t2), df=n - 2) * 2.0)
-    except Exception:
-        z = math.sqrt(t2)
-        p = math.erfc(z / math.sqrt(2.0))
-        return sxy / sxx, max(p, 1e-300)
+        beta, se, p = float(beta), float(se), float(p)
+        if math.isfinite(beta) and math.isfinite(se) and se > 0 and 0 <= p <= 1:
+            return "OK", beta if a1 == alt else -beta, se, p
+    except (ValueError, TypeError):
+        pass
+    return "INVALID_ESTIMATE", "NA", "NA", "NA"
+
+
+def complete_case(prefix, directory, kin, q_path, q, snp, ref, alt, x, y):
+    """Keep the Stage 03 FAM order. Mask the response for every missing genotype.
+
+    GEMMA subsets K and Q by nonmissing phenotype, avoiding mean imputation.
+    """
+    keep = np.isfinite(x) & np.isfinite(y)
+    n = int(keep.sum())
+    na = ("NA", "NA", "NA")
+    if n < max(10, q.shape[1] + 2):
+        return n, "INSUFFICIENT_N", *na
+    design = np.column_stack((q[keep], x[keep]))
+    if np.linalg.matrix_rank(design) != design.shape[1]:
+        return n, "NOT_ESTIMABLE", *na
+    if np.linalg.matrix_rank(np.column_stack((design, y[keep]))) == design.shape[1]:
+        return n, "ZERO_RESIDUAL_VARIANCE", *na
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        work = Path(tmp).resolve()
+        geno, phe = work / "geno.txt", work / "pheno.txt"
+        dosage = [str(int(v)) if math.isfinite(v) else "NA" for v in x]
+        geno.write_text(",".join([snp, alt, ref, *dosage]) + "\n")
+        phe.write_text("".join(f"{v}\n" if valid else "NA\n" for v, valid in zip(y, keep)))
+        cmd = [*prefix, "gemma", "-g", str(geno), "-p", str(phe), "-k", kin, "-c", q_path,
+               "-lmm", "1", "-miss", "0", "-maf", "0.01", "-hwe", "0",
+               "-outdir", str(work), "-o", "cc"]
+        run = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, check=False)
+        assoc = work / "cc.assoc.txt"
+        if run.returncode or not assoc.is_file():
+            print(f"{snp}: GEMMA failed ({run.returncode})\n{run.stdout}", file=sys.stderr)
+            return n, "FAILED_GEMMA", *na
+        count = re.search(r"number of analyzed individuals\s*=\s*(\d+)", run.stdout)
+        if not count or int(count.group(1)) != n:
+            return n, "SAMPLE_COUNT_MISMATCH", *na
+        with assoc.open() as fh:
+            hits = list(csv.DictReader(fh, delimiter="\t"))
+        if len(hits) != 1 or hits[0].get("rs") != snp or hits[0].get("n_miss") != "0":
+            return n, "NO_VALID_ASSOCIATION", *na
+        hit = hits[0]
+        return n, *oriented_result(hit.get("allele1"), hit.get("allele0"), hit.get("beta"),
+                                   hit.get("se"), hit.get("p_wald"), ref, alt)
+
+
+def primary_results(path, targets):
+    """Scan the primary GEMMA file once, only if comparisons are needed."""
+    results = {}
+    if targets:
+        with open(path, encoding="utf-8") as fh:
+            header = fh.readline().rstrip().split("\t")
+            for line in fh:
+                snp = line.partition("\t")[0]
+                if snp in targets:
+                    if snp in results:
+                        raise ValueError(f"Duplicate primary GEMMA estimate for {snp}")
+                    results[snp] = dict(zip(header, line.rstrip().split("\t")))
+    return results
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--master-qtl", required=True)
-    p.add_argument("--raw-vcf", required=True)
-    p.add_argument("--clean-fam", required=True)
-    p.add_argument("--pheno-tsv", required=True)
+    for name in ("master-qtl", "raw-vcf", "clean-fam", "pheno-tsv", "sif", "kin", "q-gemma",
+                 "gwas-gemma", "out-depth", "out-cc"):
+        p.add_argument("--" + name, required=True)
     p.add_argument("--primary-trait", default="HD_BLUP")
-    p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
-    p.add_argument("--out-depth", required=True)
-    p.add_argument("--out-cc", required=True)
     args = p.parse_args()
-
-    fam_iids = [l.split()[1] for l in open(args.clean_fam, encoding="utf-8") if l.strip()]
-    phe_map = {}
+    prefix = ["singularity", "exec", "-B", args.bind, args.sif]
+    with open(args.clean_fam, encoding="utf-8") as fh:
+        iids = [line.split()[1] for line in fh if line.strip()]
     with open(args.pheno_tsv, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            try:
-                phe_map[r["Taxa"]] = float(r[args.primary_trait])
-            except Exception:
-                pass
-
-    t12 = []
+        phenos = list(csv.DictReader(fh, delimiter="\t"))
+    if len(set(iids)) != len(iids) or [r["Taxa"] for r in phenos] != iids:
+        raise ValueError("Stage 02 phenotype rows must match unique clean FAM IIDs in order")
+    values = [r[args.primary_trait] for r in phenos]
+    y = np.array([np.nan if v in ("", "NA", ".") else float(v) for v in values])
     with open(args.master_qtl, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            if r["Evidence_Tier"] in ("Tier 1", "Tier 2"):
-                t12.append(r)
+        t12 = [r for r in csv.DictReader(fh, delimiter="\t") if r["Evidence_Tier"] in ("Tier 1", "Tier 2")]
+    targets = {r["Rep_SNP"] for r in t12 if r["Miss_Audit_Note"] == "NOTE_MISS_10_25"
+               or float(r["Lead_F_MISS"]) > 0.10}
+    primary = primary_results(args.gwas_gemma, targets)
+    if targets:
+        cov = np.loadtxt(args.q_gemma, ndmin=2)
+        kin = np.loadtxt(args.kin, ndmin=2)
+        if (cov.shape[0] != len(iids) or kin.shape != (len(iids), len(iids))
+                or not np.isfinite(cov).all() or not np.isfinite(kin).all()
+                or not np.allclose(cov[:, 0], 1) or not np.allclose(kin, kin.T)):
+            raise ValueError("Invalid Stage 03 Q/K matrices for clean FAM")
 
-    depth_lines = ["QTL_ID\tRep_SNP\tCHR\tRep_BP\tN_Samples\tRaw_Call_Rate\tN_00\tN_01\tN_11\tN_Miss\tMedian_DP\tFrac_DP_ge4\n"]
-    cc_lines = ["QTL_ID\tRep_SNP\tLead_F_MISS\tMiss_Audit_Note\tN_Complete\tCompleteCase_Beta\tCompleteCase_P\n"]
+    depth_rows = [("QTL_ID", "Rep_SNP", "CHR", "Rep_BP", "N_Samples", "Raw_Call_Rate", "N_00", "N_01",
+                   "N_11", "N_Miss", "Median_DP", "Frac_DP_ge4")]
+    cc_rows = [("QTL_ID", "Rep_SNP", "Lead_F_MISS", "Miss_Audit_Note", "N_Complete", "CompleteCase_Beta",
+                "CompleteCase_P", "CompleteCase_SE", "CompleteCase_Status", "CompleteCase_A1", "A2",
+                "Primary_GEMMA_Status", "Primary_GEMMA_Beta", "Primary_GEMMA_SE", "Primary_GEMMA_P")]
+    directory = Path(args.out_cc).parent
+    directory.mkdir(parents=True, exist_ok=True)
+    for row in t12:
+        snp, bp = row["Rep_SNP"], row["Rep_BP"]
+        ch = snp.split("__")[0] if "__" in snp else f"Chr{row['CHR']}"
+        ref, alt, x, dps = query_lead(prefix, args.raw_vcf, snp, ch, bp, iids)
+        nmiss = int(np.isnan(x).sum())
+        depth_rows.append((row["QTL_ID"], snp, row["CHR"], bp, len(x), f"{1 - nmiss / len(x):.4f}",
+                           *(int((x == g).sum()) for g in (0, 1, 2)), nmiss,
+                           f"{statistics.median(dps):.1f}" if dps else "NA",
+                           f"{sum(v >= 4 for v in dps) / len(dps):.4f}" if dps else "NA"))
+        if snp in targets:
+            n, status, beta, se, pv = complete_case(prefix, directory, args.kin, args.q_gemma,
+                                                    cov, snp, ref, alt, x, y)
+            hit = primary.get(snp)
+            base = ("SNP_NOT_FOUND", "NA", "NA", "NA")
+            if hit:
+                base = oriented_result(hit["A1"], hit["A2"], hit["BETA"], hit["SE"], hit["P"], ref, alt)
+            cc_rows.append((row["QTL_ID"], snp, row["Lead_F_MISS"], row["Miss_Audit_Note"],
+                            n, beta, pv, se, status, alt, ref, *base))
 
-    s_csv = ",".join(fam_iids)
-    for q in t12:
-        ch, bp, snp = f"Chr{q['CHR']}", q["Rep_BP"], q["Rep_SNP"]
-        cmd = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query", "-s", s_csv,
-               "-r", f"{ch}:{bp}-{bp}", "-f", "[%SAMPLE\t%GT\t%DP\n]", args.raw_vcf]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
-        n00 = n01 = n11 = nmiss = 0
-        dps = []
-        y_cc, x_cc = [], []
-        for line in res.stdout.splitlines():
-            ps = line.split("\t")
-            if len(ps) < 3:
-                continue
-            sid, gt, dp_s = ps[0], ps[1], ps[2]
-            try:
-                dp = float(dp_s)
-                if math.isfinite(dp):
-                    dps.append(dp)
-            except Exception:
-                pass
-            dos = None
-            if gt in ("0/0", "0|0"):
-                n00 += 1; dos = 0.0
-            elif gt in ("0/1", "1/0", "0|1", "1|0"):
-                n01 += 1; dos = 1.0
-            elif gt in ("1/1", "1|1"):
-                n11 += 1; dos = 2.0
-            else:
-                nmiss += 1
-            if dos is not None and sid in phe_map:
-                y_cc.append(phe_map[sid])
-                x_cc.append(dos)
-
-        tot = n00 + n01 + n11 + nmiss
-        cr = (n00 + n01 + n11) / tot if tot > 0 else 0.0
-        med_dp = statistics.median(dps) if dps else 0.0
-        dp4 = sum(d >= 4 for d in dps) / len(dps) if dps else 0.0
-        depth_lines.append(f"{q['QTL_ID']}\t{snp}\t{q['CHR']}\t{bp}\t{tot}\t{cr:.4f}\t{n00}\t{n01}\t{n11}\t{nmiss}\t{med_dp:.1f}\t{dp4:.4f}\n")
-
-        if q.get("Miss_Audit_Note") == "NOTE_MISS_10_25" or float(q.get("Lead_F_MISS", 0.0)) > 0.10:
-            beta_cc, p_cc = ols_p(y_cc, x_cc)
-            cc_lines.append(f"{q['QTL_ID']}\t{snp}\t{q['Lead_F_MISS']}\t{q['Miss_Audit_Note']}\t{len(y_cc)}\t{beta_cc:.4f}\t{p_cc:.4e}\n")
-
-    for path, content in ((args.out_depth, depth_lines), (args.out_cc, cc_lines)):
+    for path, rows in ((args.out_depth, depth_rows), (args.out_cc, cc_rows)):
         tmp = Path(path + ".tmp")
         tmp.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text("".join(content), encoding="utf-8")
+        with tmp.open("w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh, delimiter="\t", lineterminator="\n").writerows(rows)
         tmp.replace(path)
-    print(f"[Stage09 depth_audit] audited {len(t12)} Tier 1/2 leads.")
+    print(f"[Stage09 depth_audit] audited {len(t12)} Tier 1/2 leads, {len(targets)} Q+K checks.")
 
 
 if __name__ == "__main__":

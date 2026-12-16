@@ -40,7 +40,9 @@ def main():
         rd = csv.DictReader(fh, delimiter="\t")
         hdr = list(rd.fieldnames or []) + ["Top_Prioritized_Genes"]
         for r in rd:
-            r["Top_Prioritized_Genes"] = "; ".join(by_qtl.get(r["QTL_ID"], [])) or "Tier3_NotFinemapped"
+            r["Top_Prioritized_Genes"] = "; ".join(by_qtl.get(r["QTL_ID"], [])) or (
+                "Tier3_NotFinemapped" if r["Evidence_Tier"] == "Tier 3" else "No_Prioritized_Gene"
+            )
             rows.append(r)
 
     tmp_m = Path(args.out_master + ".tmp")
@@ -59,6 +61,7 @@ def main():
 
     cfg_sha = hashlib.sha256(Path(args.config).read_bytes()).hexdigest()
     manifest = {
+        "pipeline_version": "3.4.0",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "config_path": str(Path(args.config).resolve()),
         "config_sha256": cfg_sha,

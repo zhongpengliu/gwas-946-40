@@ -6,13 +6,16 @@
 
 rule s11_gene_prioritization:
     input:
+        impl = f"{SCRIPTS}/stage11/gene_triangulation.py",
         config_file = "config/config.yaml",
         windows = f"{T_S08}/tier12_windows.tsv",
         gff3 = config["input"]["ref_gff3"],
+        susie_summary = f"{T_S09}/susie_inf/susie_summary.json",
         susie_pips = f"{T_S09}/susie_inf/susie_all_pips.tsv",
         magma_fdr = f"{T_S07}/magma.{{trait}}.genes.fdr.tsv",
         ann_vcf = f"{T_S10}/snpeff/tier12_all.ann.vcf",
         gwas_mlm = f"{S04_STD}/rmvp_mlm.{{trait}}.gwas.tsv" if "rmvp_mlm" in CAMP_A_ENABLED else f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
+        rp_top = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",
         rp_done = f"{T_S10}/ricepilaf/ricepilaf.done",
     output:
         all_genes = f"{T_S11}/Master_Gene_Prioritization_All.tsv",
@@ -43,8 +46,10 @@ rule s11_gene_prioritization:
 
 rule s11_haplotype_validation:
     input:
+        impl = f"{SCRIPTS}/stage11/validate_gene_haplotypes.py",
         config_file = "config/config.yaml",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
+        raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
         phe = f"{S02_OUT}/traits.clean.tsv",

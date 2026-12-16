@@ -52,10 +52,12 @@ def safe_float(x, default=None):
         return default
 
 
-def load_std_sig(path: str, model_hint: str = ""):
+CAMP_A_MODELS = {"gemma_lmm", "rmvp_mlm", "emmax", "emmax_cov"}
+CAMP_B_MODELS = {"rmvp_farmcpu", "blink", "fast3_qtn", "blupmrllm"}
+
+
+def load_std_sig(path: str, allowed_models: set[str]):
     rows = []
-    if not path or not Path(path).is_file():
-        return rows
     with open(path, newline="", encoding="utf-8") as fh:
         r = csv.DictReader(fh, delimiter="\t")
         for row in r:
@@ -63,11 +65,19 @@ def load_std_sig(path: str, model_hint: str = ""):
             bp = safe_float(row.get("BP", ""))
             if ch is None or bp is None:
                 continue
-            pv = safe_float(row.get("P", ""), 1.0)
-            stat = safe_float(row.get("STAT", ""), None)
-            tier = row.get("TIER", "Bonferroni")
-            mod = row.get("MODEL", model_hint)
-            rows.append({"SNP": row["SNP"].strip(), "CHR": ch, "BP": int(bp), "P": pv, "STAT": stat, "TIER": tier, "MODEL": mod})
+            mod = (row.get("MODEL") or "").strip()
+            if mod not in allowed_models:
+                raise ValueError(f"{path}:{r.line_num}: invalid model {mod!r}")
+            snp = (row.get("SNP") or "").strip()
+            pv = safe_float(row.get("P"))
+            stat = safe_float(row.get("STAT"))
+            if pv is not None and not 0 <= pv <= 1:
+                pv = None
+            # Final QTN files may only report a LOD score. Never invent a P or a Bonferroni tag.
+            if pv is None and not (mod in {"blupmrllm", "fast3_qtn"} and stat is not None):
+                continue
+            if snp and bp > 0 and bp.is_integer():
+                rows.append({"SNP": snp, "CHR": ch, "BP": int(bp), "P": pv, "STAT": stat, "MODEL": mod})
     return rows
 
 
@@ -185,7 +195,7 @@ def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[t
                 if len(ps) >= 7:
                     n_data_lines += 1
                     r2 = safe_float(ps[6], None)
-                    if r2 is not None:
+                    if r2 is not None and 0 <= r2 <= 1:
                         s1, s2 = ps[2], ps[5]
                         r2_map[(s1, s2)] = r2
                         r2_map[(s2, s1)] = r2
@@ -197,16 +207,49 @@ def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[t
         shutil.rmtree(tmpd, ignore_errors=True)
 
 
+def tier1_supported(n_bonf: int, n_peff: int, n_b: int) -> bool:
+    return (n_bonf >= 1 or n_peff >= 2) and (n_b >= 1 or n_bonf >= 3)
+
+
+def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff):
+    """One lead per model, directly compared to the representative. Never chain LD."""
+    rep = q["Rep_SNP"]
+    rep_ok = bim_coords.get(rep) == (q["CHR"], q["Rep_BP"])
+    linked = []
+    details = []
+    for model, lead in sorted(q["Leads"].items()):
+        snp = lead["SNP"]
+        r2 = None
+        if rep_ok and bim_coords.get(snp) == (lead["CHR"], lead["BP"]):
+            r2 = 1.0 if snp == rep else r2_map.get((rep, snp))
+        if r2 is not None and min_r2 <= r2 <= 1:
+            linked.append(lead)
+        details.append(f"{model}:{r2}" if r2 is not None else f"{model}:NA")
+    a_p = [h["P"] for h in linked if h["MODEL"] in CAMP_A_MODELS]
+    q["N_Linked_CampA_Bonf"] = sum(p < bonf_p for p in a_p)
+    q["N_Linked_CampA_Peff"] = sum(p < p_eff for p in a_p)
+    q["N_Linked_CampB"] = len(linked) - len(a_p)
+    q["Model_Lead_r2"] = "; ".join(details)
+    q["Tier1_Min_Lead_r2"] = min_r2
+
+
 def main():
     args = parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     ccfg = cfg["consensus"]
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])
-    m_snps = int(qc["n_snps_M"])
     p_eff = float(qc.get("p_eff", bonf_p))
     study_n_traits = int(ccfg.get("study_wide_n_traits", 40))
-    study_bonf_p = bonf_p / max(1, study_n_traits)
+    primary_model = ccfg.get("study_wide_primary_model", "gemma_lmm")
+    min_lead_r2 = float(ccfg.get("tier1_min_lead_r2", 0.6))
+    if study_n_traits < len(set(cfg.get("traits", {}).get("gwas_traits", []))):
+        raise ValueError("study_wide_n_traits cannot be smaller than the number of configured traits")
+    if primary_model not in CAMP_A_MODELS:
+        raise ValueError(f"Invalid study_wide_primary_model {primary_model!r}")
+    if not 0 < min_lead_r2 <= 1 or study_n_traits < 1:
+        raise ValueError("Require 0 < tier1_min_lead_r2 <= 1 and study_wide_n_traits >= 1")
+    study_bonf_p = bonf_p / study_n_traits
     plink_bin = cfg["runtime"]["host_plink"]
 
     seed_pad = int(ccfg["seed_pad_bp"])
@@ -221,10 +264,16 @@ def main():
     qei_pad = int(ccfg["qei_match_pad_bp"])
     overrides = ccfg.get("region_overrides", []) or []
 
-    # Load variant QC stats (N_HOM_MINOR, F_MISS)
+    camp_a_raw = [h for p in args.camp_a_sigs for h in load_std_sig(p, CAMP_A_MODELS)]
+    camp_b_raw = [h for p in args.camp_b_sigs for h in load_std_sig(p, CAMP_B_MODELS)]
+    wanted = {h["SNP"] for h in camp_a_raw + camp_b_raw} | {ov.get("rep_snp") for ov in overrides}
+
+    # Keep only QC stats for candidate markers, avoiding a genome-sized dict per trait.
     vstats = {}
     with open(args.var_stats, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
+            if row["SNP"] not in wanted:
+                continue
             vstats[row["SNP"]] = {
                 "N_HOM_MINOR": int(float(row["N_HOM_MINOR"])),
                 "F_MISS": float(row["F_MISS"]),
@@ -232,6 +281,7 @@ def main():
             }
 
     # Load bim SNP coordinates for SNP count caps inside fine-mapping windows
+    bim_coords = {}
     bim_pos_by_chr = defaultdict(list)
     with open(args.bfile + ".bim", encoding="utf-8") as fh:
         for line in fh:
@@ -239,20 +289,16 @@ def main():
             ch = norm_chr(ps[0])
             if ch:
                 bim_pos_by_chr[ch].append(int(ps[3]))
+                if ps[1] in wanted:
+                    if ps[1] in bim_coords:
+                        raise ValueError(f"Ambiguous SNP id in .bim: {ps[1]}")
+                    bim_coords[ps[1]] = (ch, int(ps[3]))
     for ch in bim_pos_by_chr:
         bim_pos_by_chr[ch].sort()
 
-    # Load Camp A & B signals
-    camp_a_raw = []
-    for p in args.camp_a_sigs:
-        camp_a_raw.extend(load_std_sig(p))
-    camp_b_raw = []
-    for p in args.camp_b_sigs:
-        camp_b_raw.extend(load_std_sig(p))
-
     # Filter Camp A seeds: all Bonferroni OR Suggestive co-detected by >=2 Camp A models within +-100kb
-    camp_a_bonf = [r for r in camp_a_raw if r["P"] < bonf_p or r["TIER"] == "Bonferroni"]
-    camp_a_sugg = [r for r in camp_a_raw if not (r["P"] < bonf_p or r["TIER"] == "Bonferroni")]
+    camp_a_bonf = [r for r in camp_a_raw if r["P"] < bonf_p]
+    camp_a_sugg = [r for r in camp_a_raw if r["P"] >= bonf_p]
     camp_a_sugg_keep = []
     for r in camp_a_sugg:
         models_near = {x["MODEL"] for x in camp_a_raw if x["CHR"] == r["CHR"] and abs(x["BP"] - r["BP"]) <= seed_pad}
@@ -307,10 +353,11 @@ def main():
         if not in_a_seed and not in_b:
             continue
         m_a = sorted({h["MODEL"] for h in in_a})
-        m_a_bonf = sorted({h["MODEL"] for h in in_a if h["P"] is not None and (h["P"] < bonf_p or h["TIER"] == "Bonferroni")})
-        m_a_peff = sorted({h["MODEL"] for h in in_a if h["P"] is not None and h["P"] < p_eff})
+        m_a_bonf = sorted({h["MODEL"] for h in in_a if h["P"] < bonf_p})
+        m_a_peff = sorted({h["MODEL"] for h in in_a if h["P"] < p_eff})
         m_b = sorted({h["MODEL"] for h in in_b})
-        camp_a_min_p = min((h["P"] for h in in_a if h["P"] is not None), default=None)
+        camp_a_min_p = min((h["P"] for h in in_a), default=None)
+        primary_min_p = min((h["P"] for h in in_a if h["MODEL"] == primary_model), default=None)
 
         cand_rep = sorted(in_a + in_b, key=lambda x: (x["P"] if x["P"] is not None else 1.0, -(x["STAT"] or 0.0)))
         rep = cand_rep[0]
@@ -327,10 +374,9 @@ def main():
 
         # Per-model lead SNPs inside QTL
         by_mod = {}
-        for h in sorted(in_a + in_b, key=lambda x: (x["P"] if x["P"] is not None else 1.0, -(x["STAT"] or 0.0))):
-            if h["MODEL"] not in by_mod:
-                by_mod[h["MODEL"]] = h["SNP"]
-        model_leads = "; ".join(f"{k}:{v}" for k, v in sorted(by_mod.items()))
+        for h in cand_rep:
+            by_mod.setdefault(h["MODEL"], h)
+        model_leads = "; ".join(f"{k}:{v['SNP']}" for k, v in sorted(by_mod.items()))
 
         qei_match = any(q["CHR"] == ch and (st - qei_pad) <= q["BP"] <= (en + qei_pad) for q in qei_hits)
         rem_strict = [rp for rp in remmax_pairs if (rp["SIG_BONF"] == "Yes" or rp["SIG_BH_FDR"] == "Yes") and (
@@ -342,31 +388,44 @@ def main():
             (rp["CHR2"] == ch and (st - rem_pad) <= rp["BP2"] <= (en + rem_pad))
         )]
 
-        vs = vstats.get(rep_snp, {"N_HOM_MINOR": -1, "F_MISS": 0.0, "MAF": 0.0})
+        vs = vstats.get(rep_snp, {"N_HOM_MINOR": -1, "F_MISS": None})
         qtls.append({
             "QTL_ID": qtl_id, "CHR": ch, "Start": st, "End": en, "Length_kb": round((en - st) / 1000.0, 1),
             "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": rep["P"], "CampA_Min_P": camp_a_min_p,
-            "Pass_StudyWide_Bonf": "Yes" if (camp_a_min_p is not None and camp_a_min_p < study_bonf_p) else "No",
+            "StudyWide_Model": primary_model,
+            "Primary_Model_Min_P": f"{primary_min_p:.8g}" if primary_min_p is not None else "NA",
+            "Pass_StudyWide_Bonf": ("NA" if primary_min_p is None else
+                                    "Yes" if primary_min_p < study_bonf_p else "No"),
             "N_Hom_Minor": vs["N_HOM_MINOR"], "Lead_F_MISS": vs["F_MISS"],
-            "Miss_Audit_Note": "NOTE_MISS_10_25" if vs["F_MISS"] > miss_note_cut else "OK",
+            "Miss_Audit_Note": ("NA" if vs["F_MISS"] is None else
+                                "NOTE_MISS_10_25" if vs["F_MISS"] > miss_note_cut else "OK"),
             "N_CampA": len(m_a), "N_CampA_Bonf": len(m_a_bonf), "N_CampA_Peff": len(m_a_peff),
             "CampA_Models": ",".join(m_a) or "None",
+            "CampA_Bonf_Models": ",".join(m_a_bonf) or "None",
+            "CampA_Peff_Models": ",".join(m_a_peff) or "None",
             "N_CampB": len(m_b), "CampB_Models": ",".join(m_b) or "None",
             "QEI_Hit": "Yes" if qei_match else "No",
             "REMMAX_Epi_Hit": "Yes" if rem_strict else "No",
             "REMMAX_Exploratory_1e8": "Yes" if rem_exp else "No",
-            "Model_Lead_SNPs": model_leads,
+            "Model_Lead_SNPs": model_leads, "Leads": by_mod,
             "Hits": in_a + in_b, "Anchor_List": rem_strict,
         })
 
     # Step 2: Generalizable inter-chromosomal confounding audit & same-chromosome long-range LD radar
     anchors = sorted({(q["Rep_SNP"], q["CHR"]) for q in qtls if q["N_CampA_Bonf"] >= 1})
-    all_rep_snps = sorted({q["Rep_SNP"] for q in qtls} | {asnp for asnp, _ in anchors})
-    r2_map, present_snps, ld_status, _ld_err = compute_pairwise_r2(plink_bin, args.bfile, all_rep_snps)
+    # Batch the direct lead comparisons with the existing representative-SNP LD audit.
+    ld_snps = {q["Rep_SNP"] for q in qtls} | {h["SNP"] for q in qtls for h in q["Leads"].values()}
+    r2_map, present_snps, ld_status, _ld_err = compute_pairwise_r2(plink_bin, args.bfile, sorted(ld_snps))
 
     for q in qtls:
         flags = []
-        if 0 <= q["N_Hom_Minor"] < min_hom:
+        if q["Rep_SNP"] not in present_snps:
+            flags.append("WARN_SNPNotFound")
+        elif bim_coords.get(q["Rep_SNP"]) != (q["CHR"], q["Rep_BP"]):
+            flags.append("WARN_PositionMismatch")
+        if q["N_Hom_Minor"] < 0:
+            flags.append("WARN_MissingVariantQC")
+        elif q["N_Hom_Minor"] < min_hom:
             flags.append("WARN_LowHomMinor")
 
         other_anchors = [(asnp, ach) for asnp, ach in anchors if ach != q["CHR"]]
@@ -383,18 +442,18 @@ def main():
             q["InterChr_LD_Status"] = "SNP_NOT_FOUND"
             q["Max_InterChr_r2"] = "NA"
             q["Max_InterChr_Anchor"] = "None"
-            flags.append("WARN_SNPNotFound")
         else:
             valid_anchors = [(asnp, ach) for asnp, ach in other_anchors if asnp in present_snps]
             if not valid_anchors:
-                q["InterChr_LD_Status"] = "LD_NOT_TESTED"
+                flags.append("WARN_LDPairMissing")
+                q["InterChr_LD_Status"] = "LD_CALC_FAILED"
                 q["Max_InterChr_r2"] = "NA"
                 q["Max_InterChr_Anchor"] = "None"
             else:
                 best_r2 = None
                 best_anc = "None"
                 tested_pairs = 0
-                missing_pairs = 0
+                missing_pairs = len(other_anchors) - len(valid_anchors)
                 for asnp, _ach in valid_anchors:
                     val = r2_map.get((q["Rep_SNP"], asnp), None)
                     if val is None:
@@ -424,45 +483,43 @@ def main():
 
         same_chr_others = [o for o in qtls if o["CHR"] == q["CHR"] and o["QTL_ID"] != q["QTL_ID"]]
         if not same_chr_others:
-            q["Max_SameChr_QTL_r2"] = 0.0
+            q["Max_SameChr_QTL_r2"] = "NA"
             q["SameChr_HighLD_Partners"] = "None"
         elif ld_status == "LD_CALC_FAILED" or q["Rep_SNP"] not in present_snps:
             q["Max_SameChr_QTL_r2"] = "NA"
             q["SameChr_HighLD_Partners"] = ld_status if ld_status == "LD_CALC_FAILED" else "SNP_NOT_FOUND"
         else:
             max_same_r2 = 0.0
+            missing_same = 0
             same_partners = []
             for o in same_chr_others:
                 if o["Rep_SNP"] == q["Rep_SNP"]:
                     val = 1.0
-                elif o["Rep_SNP"] not in present_snps:
-                    continue
                 else:
-                    val = r2_map.get((q["Rep_SNP"], o["Rep_SNP"]), 0.0)
+                    val = r2_map.get((q["Rep_SNP"], o["Rep_SNP"]))
+                    if val is None:
+                        missing_same += 1
+                        continue
                 if val > max_same_r2:
                     max_same_r2 = val
                 if val >= samechr_r2_cut:
                     same_partners.append((val, o["QTL_ID"], o["Rep_SNP"]))
             same_partners.sort(key=lambda x: (-x[0], x[1]))
-            q["Max_SameChr_QTL_r2"] = round(max_same_r2, 4)
+            q["Max_SameChr_QTL_r2"] = "NA" if missing_same else round(max_same_r2, 4)
             q["SameChr_HighLD_Partners"] = (
                 "; ".join(f"{qid}({rsnp}:r2={val:.3f})" for val, qid, rsnp in same_partners)
                 if same_partners else "None"
             )
+            if missing_same:
+                q["SameChr_HighLD_Partners"] += f"; missing_pairs={missing_same}"
 
         q["QC_Flag"] = "PASS" if not flags else ",".join(flags)
 
-        # Step 3: Calibrated three-camp tier classification
-        # - QC-flagged / QC-failed loci are held out of Tier 1/2 (remain Tier 3 with explicit QC_Flag).
-        # - Tier 1 requires genuine single-locus significance (Bonf in >=1 LMM or P_eff in >=2 LMMs)
-        #   PLUS independent multi-locus support (>=1 Camp B) or strong single-locus consensus (Bonf in >=3 LMMs).
-        #   Pure multi-locus (CampA==0) loci can reach at most Tier 2.
-        # - Tier 2 captures any PASS strict Bonferroni single-locus peak (never demoted to Tier 3!),
-        #   multi-LMM P_eff peaks, cross-camp suggestive peaks, >=2 multi-locus peaks, or QEI-supported peaks.
+        # Retain the regional classification for auditable before/after comparisons.
         if q["QC_Flag"] != "PASS":
-            q["Evidence_Tier"] = "Tier 3"
-        elif (q["N_CampA_Bonf"] >= 1 or q["N_CampA_Peff"] >= 2) and (q["N_CampB"] >= 1 or q["N_CampA_Bonf"] >= 3):
-            q["Evidence_Tier"] = "Tier 1"
+            q["Regional_Tier"] = "Tier 3"
+        elif tier1_supported(q["N_CampA_Bonf"], q["N_CampA_Peff"], q["N_CampB"]):
+            q["Regional_Tier"] = "Tier 1"
         elif (
             q["N_CampA_Bonf"] >= 1
             or q["N_CampA_Peff"] >= 2
@@ -470,9 +527,16 @@ def main():
             or q["N_CampB"] >= 2
             or ((q["N_CampA"] + q["N_CampB"] >= 1) and q["QEI_Hit"] == "Yes")
         ):
-            q["Evidence_Tier"] = "Tier 2"
+            q["Regional_Tier"] = "Tier 2"
         else:
-            q["Evidence_Tier"] = "Tier 3"
+            q["Regional_Tier"] = "Tier 3"
+
+        audit_model_leads(q, r2_map, bim_coords, min_lead_r2, bonf_p, p_eff)
+        q["Evidence_Tier"] = q["Regional_Tier"]
+        if q["Regional_Tier"] == "Tier 1" and not tier1_supported(
+            q["N_Linked_CampA_Bonf"], q["N_Linked_CampA_Peff"], q["N_Linked_CampB"]
+        ):
+            q["Evidence_Tier"] = "Tier 2"
 
     # Single-elevation Stage 04 back-mounting & Env_Specific_SingleLocus_Peaks
     env_traits = {}
@@ -515,6 +579,11 @@ def main():
     qtls.sort(key=lambda q: (tier_ord[q["Evidence_Tier"]], -(q["N_CampA"] + q["N_CampB"]), q["Min_P"] if q["Min_P"] is not None else 1.0))
 
     env_cols = [f"MinP_{tr}" for tr in sorted(env_traits.keys())]
+    audit_cols = [
+        "CampA_Bonf_Models", "CampA_Peff_Models",
+        "Regional_Tier", "N_Linked_CampA_Bonf", "N_Linked_CampA_Peff", "N_Linked_CampB",
+        "Model_Lead_r2", "Tier1_Min_Lead_r2", "StudyWide_Model", "Primary_Model_Min_P",
+    ]
     m_tmp = Path(args.out_master + ".tmp")
     with m_tmp.open("w", encoding="utf-8") as fh:
         hdr = [
@@ -522,7 +591,7 @@ def main():
             "N_Hom_Minor", "Lead_F_MISS", "Miss_Audit_Note", "InterChr_LD_Status", "Max_InterChr_r2", "Max_InterChr_Anchor", "Max_SameChr_QTL_r2", "SameChr_HighLD_Partners", "QC_Flag",
             "N_CampA", "N_CampA_Bonf", "N_CampA_Peff", "CampA_Models", "N_CampB", "CampB_Models",
             "QEI_Hit", "REMMAX_Epi_Hit", "REMMAX_Exploratory_1e8", "Evidence_Tier", "Model_Lead_SNPs"
-        ] + env_cols
+        ] + audit_cols + env_cols
         fh.write("\t".join(hdr) + "\n")
         for q in qtls:
             base = [
@@ -530,11 +599,11 @@ def main():
                 f"{q['Min_P']:.3e}" if q["Min_P"] is not None else "NA",
                 f"{q['CampA_Min_P']:.3e}" if q["CampA_Min_P"] is not None else "NA",
                 q["Pass_StudyWide_Bonf"],
-                q["N_Hom_Minor"], f"{q['Lead_F_MISS']:.4f}", q["Miss_Audit_Note"],
+                q["N_Hom_Minor"], f"{q['Lead_F_MISS']:.4f}" if q["Lead_F_MISS"] is not None else "NA", q["Miss_Audit_Note"],
                 q["InterChr_LD_Status"], q["Max_InterChr_r2"], q["Max_InterChr_Anchor"], q["Max_SameChr_QTL_r2"], q["SameChr_HighLD_Partners"], q["QC_Flag"],
                 q["N_CampA"], q["N_CampA_Bonf"], q["N_CampA_Peff"], q["CampA_Models"], q["N_CampB"], q["CampB_Models"],
                 q["QEI_Hit"], q["REMMAX_Epi_Hit"], q["REMMAX_Exploratory_1e8"], q["Evidence_Tier"], q["Model_Lead_SNPs"]
-            ] + [f"{qtl_env_min[q['QTL_ID']][tr]:.3e}" for tr in sorted(env_traits.keys())]
+            ] + [q[c] for c in audit_cols] + [f"{qtl_env_min[q['QTL_ID']][tr]:.3e}" for tr in sorted(env_traits.keys())]
             fh.write("\t".join(map(str, base)) + "\n")
     m_tmp.replace(args.out_master)
 

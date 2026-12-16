@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import csv
 import gc
+import hashlib
+import json
 import os
 import sys
 from pathlib import Path
@@ -47,6 +49,7 @@ def main():
 
     install = Path(args.install_dir).resolve()
     sys.path.insert(0, str(install))
+    script_digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     os.chdir(install)
     import pandas as pd
     from callbacks.lift_over.util import get_genes_in_Nb, get_genomic_intervals_from_input, is_error
@@ -57,12 +60,17 @@ def main():
         name, qid = r["name"], r["QTL_ID"]
         interval = f"{chrom_to_nb(r['chrom'])}:{r['start']}-{r['end']}"
         out_tsv = by_dir / f"{name}.tsv"
-        if out_tsv.is_file() and out_tsv.stat().st_size > 0:
+        meta = out_tsv.with_suffix(".json")
+        cache_key = [interval, args.network, args.algorithm, args.module_size, str(install),
+                     script_digest]
+        fingerprint = json.dumps(cache_key)
+        if (out_tsv.is_file() and out_tsv.stat().st_size > 0 and meta.is_file()
+                and meta.read_text(encoding="utf-8") == fingerprint):
             df = pd.read_csv(out_tsv, sep="\t")
         else:
             parsed = get_genomic_intervals_from_input(interval)
             if is_error(parsed):
-                continue
+                raise ValueError(f"Invalid RicePilaf interval {interval}")
             _nb, gids = get_genes_in_Nb(interval)
             df = make_summary_table(interval, gids, [], args.network, args.algorithm, args.module_size).copy()
             scols = [c for c in df.columns if c != "Gene"]
@@ -70,7 +78,9 @@ def main():
             df = df.sort_values("combined_score", ascending=False)
             tmp_i = Path(str(out_tsv) + ".tmp")
             df.to_csv(tmp_i, sep="\t", index=False)
+            meta.write_text("", encoding="utf-8")
             tmp_i.replace(out_tsv)
+            meta.write_text(fingerprint, encoding="utf-8")
             gc.collect()
 
         for rk, (_, grow) in enumerate(df.head(args.top_n).iterrows(), 1):

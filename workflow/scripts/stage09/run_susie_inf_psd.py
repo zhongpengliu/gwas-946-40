@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left, bisect_right
+from collections import Counter
 import csv
 import hashlib
 import json
@@ -14,13 +16,157 @@ from pathlib import Path
 import numpy as np
 
 
+PIP_HEADER = "SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\tEffect_Allele\tOther_Allele\n"
+CS_HEADER = "cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\tEffect_Allele\tOther_Allele\n"
+
+
+def phenotype_panel(fam_path, trait_path, expected_n):
+    """Stage 02 emits one IID/value pair per FAM sample, including missing phenotypes."""
+    with open(fam_path, encoding="utf-8") as fh:
+        samples = [tuple(line.split()[:2]) for line in fh if line.strip()]
+    if len(samples) != expected_n or len({iid for _, iid in samples}) != len(samples):
+        raise ValueError("QC sample count mismatch or duplicate IID in FAM")
+    observed = {}
+    with open(trait_path, encoding="utf-8") as fh:
+        for line in fh:
+            iid, val = line.split()
+            if iid in observed:
+                raise ValueError(f"Duplicate phenotype IID {iid}")
+            observed[iid] = val.upper() not in {"NA", "NAN", ".", "NULL"}
+            if observed[iid] and not np.isfinite(float(val)):
+                raise ValueError(f"Non-finite phenotype for {iid}")
+    if observed.keys() != {iid for _, iid in samples}:
+        raise ValueError("Phenotype and FAM IID sets differ")
+    panel = [(fid, iid) for fid, iid in samples if observed[iid]]
+    if len(panel) < 15:
+        raise ValueError("Below panel threshold for SuSiE (15 nonmissing phenotypes)")
+    return panel
+
+
+def window_variants(bim_path, windows):
+    """Keep only candidate loci to avoid a second genome-wide dictionary."""
+    bounds = {}
+    for w in windows:
+        starts, ends = bounds.setdefault(int(w["chrom"]), ([], []))
+        starts.append(int(w["start"]))
+        ends.append(int(w["end"]))
+    for starts, ends in bounds.values():
+        starts.sort()
+        ends.sort()
+    variants = {}
+    with open(bim_path, encoding="utf-8") as fh:
+        for line in fh:
+            chrom, sid, _, pos, a1, a2 = line.split()
+            chrom = int(chrom.lower().removeprefix("chr"))
+            if chrom not in bounds:
+                continue
+            starts, ends = bounds[chrom]
+            bp = int(pos)
+            # Number of closed intervals covering this coordinate.
+            if bisect_right(starts, bp) > bisect_left(ends, bp):
+                if sid in variants:
+                    raise ValueError(f"Duplicate BIM SNP in target intervals: {sid}")
+                variants[sid] = (str(chrom), pos, a1.upper(), a2.upper())
+    return variants
+
+
+def index_gwas(path, variants):
+    """Match exact same-build coordinates and allele pairs, with no strand inference."""
+    stats = {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            sid = row["SNP"]
+            if sid not in variants:
+                continue
+            if sid in stats:
+                raise ValueError(f"Duplicate GWAS SNP in target intervals: {sid}")
+            chrom, pos, ref1, ref2 = variants[sid]
+            a1, a2 = row["A1"].upper(), row["A2"].upper()
+            if (row["CHR"], row["BP"]) != (chrom, pos):
+                stats[sid] = "coordinate_mismatch"
+            elif (a1 == a2 or not {a1, a2} <= {"A", "T", "C", "G"}
+                  or {a1, a2} != {ref1, ref2}):
+                stats[sid] = "allele_mismatch"
+            else:
+                try:
+                    beta, se = float(row["BETA"]), float(row["SE"])
+                    if se > 0 and np.isfinite(se) and np.isfinite(beta / se):
+                        stats[sid] = (chrom, pos, a1, a2, beta, se)
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                stats[sid] = "invalid_stat"
+    return stats
+
+
+def aligned_genotypes(raw_path, panel, gwas):
+    """Orient both BETA and z to the dosage allele of each PLINK column."""
+    with raw_path.open(encoding="utf-8") as fh:
+        headers = fh.readline().split()[6:]
+        ids, rows = [], []
+        for line in fh:
+            fields = line.split()
+            ids.append(tuple(fields[:2]))
+            rows.append([np.nan if val == "NA" else float(val) for val in fields[6:]])
+    if len(ids) != len(panel) or set(ids) != set(panel):
+        raise ValueError("PLINK and phenotype sample sets differ")
+    G = np.asarray(rows, dtype=float)
+    if G.shape != (len(panel), len(headers)) or not np.isin(G[~np.isnan(G)], [0, 1, 2]).all():
+        raise ValueError("Invalid PLINK dosage matrix")
+    matched, snps, excluded = [], [], Counter()
+    seen = set()
+    for j, col in enumerate(headers):
+        sid, counted = col.rsplit("_", 1)
+        counted = counted.upper()
+        if sid in seen:
+            raise ValueError(f"Duplicate PLINK dosage column: {sid}")
+        seen.add(sid)
+        gm = gwas.get(sid, "missing_stat")
+        if isinstance(gm, str):
+            excluded[gm] += 1
+            continue
+        chrom, pos, a1, a2, beta, se = gm
+        if counted not in (a1, a2):
+            excluded["counted_allele_mismatch"] += 1
+            continue
+        flipped = counted == a2
+        if flipped:
+            a1, a2, beta = a2, a1, -beta
+        matched.append(j)
+        snps.append((sid, {"CHR": chrom, "BP": pos, "A1": a1, "A2": a2,
+                           "BETA": beta, "SE": se, "flipped": flipped}))
+    X = G[:, matched]
+    # Use mean imputation, dropping wholly missing and invariant columns.
+    n = np.sum(~np.isnan(X), axis=0)
+    X -= np.nansum(X, axis=0) / np.maximum(n, 1)
+    X[np.isnan(X)] = 0
+    std = np.sqrt(np.mean(X ** 2, axis=0))
+    valid = std > 1e-8
+    excluded["invariant_or_missing"] = int((~valid).sum())
+    snps = [s for s, ok in zip(snps, valid) if ok]
+    audit = {"n_plink_snps": len(headers), "excluded_snps": dict(excluded),
+             "n_flipped_alleles": sum(g["flipped"] for _, g in snps)}
+    z = np.asarray([g["BETA"] / g["SE"] for _, g in snps])
+    return X[:, valid] / std[valid], z, snps, audit
+
+
+def explicit_convergence(fit):
+    flag = fit.get("converged")
+    # Accept 1 from libraries using an integer flag, never truthy strings or NaN.
+    return isinstance(flag, (bool, np.bool_, int, np.integer)) and int(flag) == 1
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--windows-tsv", required=True)
     p.add_argument("--gwas-tsv", required=True)
     p.add_argument("--bfile", required=True)
     p.add_argument("--qc-json", required=True)
-    p.add_argument("--trait-file", default="", help="Optional per-trait 2-col phenotype file to subset LD & N to non-missing samples")
+    p.add_argument("--trait-file", required=True, help="Per-trait 2-col phenotype file to subset LD & N to non-missing samples")
     p.add_argument("--susie-dir", required=True)
     p.add_argument("--plink", required=True)
     p.add_argument("--L", type=int, default=5)
@@ -45,9 +191,9 @@ def main():
 
     # Graceful empty fallback (0 Tier 1/2 windows)
     if not windows:
-        Path(str(all_pips) + ".tmp").write_text("window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\n", encoding="utf-8")
+        Path(str(all_pips) + ".tmp").write_text("window\tQTL_ID\t" + PIP_HEADER, encoding="utf-8")
         Path(str(all_pips) + ".tmp").replace(all_pips)
-        Path(str(all_cs) + ".tmp").write_text("window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n", encoding="utf-8")
+        Path(str(all_cs) + ".tmp").write_text("window\tQTL_ID\t" + CS_HEADER, encoding="utf-8")
         Path(str(all_cs) + ".tmp").replace(all_cs)
         Path(str(sum_json) + ".tmp").write_text("[]\n", encoding="utf-8")
         Path(str(sum_json) + ".tmp").replace(sum_json)
@@ -59,35 +205,11 @@ def main():
     import susieinf as si  # type: ignore
 
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
-    n_samples = int(qc["n_samples"])
-    non_miss_iids = []
-    if args.trait_file and Path(args.trait_file).is_file():
-        fam_map = {}
-        fam_p = Path(args.bfile + ".fam")
-        if fam_p.is_file():
-            for ln in fam_p.read_text(encoding="utf-8").splitlines():
-                ps = ln.split()
-                if len(ps) >= 2:
-                    fam_map[ps[1]] = ps[0]
-        for ln in Path(args.trait_file).read_text(encoding="utf-8").splitlines():
-            ps = ln.split()
-            if len(ps) >= 2 and ps[1] not in ("NA", "NaN", "nan", "") and ps[0] in fam_map:
-                non_miss_iids.append((fam_map[ps[0]], ps[0]))
-        if len(non_miss_iids) >= 15:
-            n_samples = len(non_miss_iids)
-
-    # Index GWAS summary stats (BETA, SE, A1 effect allele)
-    gwas_idx = {}
-    with open(args.gwas_tsv, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            try:
-                beta = float(row["BETA"])
-                se = float(row["SE"])
-            except Exception:
-                continue
-            if se <= 0 or not np.isfinite(beta) or not np.isfinite(se):
-                continue
-            gwas_idx[row["SNP"]] = {"CHR": row["CHR"], "BP": row["BP"], "A1": row["A1"], "BETA": beta, "SE": se, "z": beta / se}
+    non_miss_iids = phenotype_panel(args.bfile + ".fam", args.trait_file, int(qc["n_samples"]))
+    n_samples = len(non_miss_iids)
+    variants = window_variants(args.bfile + ".bim", windows)
+    gwas_idx = index_gwas(args.gwas_tsv, variants)
+    del variants
 
     # Compute deterministic input-file & parameter fingerprint components for cache validation
     def file_stamp(fp: str, content_hash: bool = False) -> str:
@@ -102,11 +224,15 @@ def main():
 
     sample_hash = hashlib.sha256(
         "\n".join(f"{fid}:{iid}" for fid, iid in non_miss_iids).encode("utf-8")
-    ).hexdigest()[:16] if non_miss_iids else "ALL_FAM"
+    ).hexdigest()[:16]
     global_fp_parts = {
-        "schema_ver": "v2_strict_conv_gate",
-        "gwas": file_stamp(args.gwas_tsv),
-        "bim": file_stamp(args.bfile + ".bim"),
+        "schema_ver": "v3_harmonized_panel",
+        "runner_sha256": digest(Path(__file__)),
+        "fam": file_stamp(args.bfile + ".fam", content_hash=True),
+        "susie": file_stamp(str(mod_dir / "susieinf.py"), content_hash=True),
+        "plink": file_stamp(shutil.which(args.plink) or args.plink),
+        "gwas": file_stamp(args.gwas_tsv, content_hash=True),
+        "bim": file_stamp(args.bfile + ".bim", content_hash=True),
         "bed": file_stamp(args.bfile + ".bed"),
         "trait_file": file_stamp(args.trait_file, content_hash=True),
         "n_samples": int(n_samples),
@@ -120,8 +246,8 @@ def main():
     }
 
     summaries = []
-    pip_lines = ["window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\n"]
-    cs_lines = ["window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n"]
+    pip_lines = ["window\tQTL_ID\t" + PIP_HEADER]
+    cs_lines = ["window\tQTL_ID\t" + CS_HEADER]
 
     for w in windows:
         wname, qid, ch, st, en = w["name"], w["QTL_ID"], int(w["chrom"]), int(w["start"]), int(w["end"])
@@ -141,9 +267,12 @@ def main():
             except Exception:
                 cached_meta = {}
             if (
-                cached_meta.get("cache_fingerprint") == expected_fp
+                isinstance(cached_meta, dict)
+                and cached_meta.get("cache_fingerprint") == expected_fp
                 and cached_meta.get("status") == "OK"
                 and cached_meta.get("converged") is True
+                and cached_meta.get("pip_sha256") == digest(w_pip_p)
+                and cached_meta.get("cs_sha256") == digest(w_cs_p)
             ):
                 summaries.append(cached_meta)
                 with w_pip_p.open() as f:
@@ -163,142 +292,99 @@ def main():
                 args.plink, "--bfile", args.bfile, "--chr", str(ch), "--from-bp", str(st), "--to-bp", str(en),
                 "--maf", str(args.min_maf), "--recode", "A", "--keep-allele-order", "--allow-no-sex", "--out", str(bpref),
             ]
-            if len(non_miss_iids) >= 15:
-                keep_f = tmpd / "keep_nonmiss.txt"
-                keep_f.write_text("\n".join(f"{fid}\t{iid}" for fid, iid in non_miss_iids) + "\n", encoding="utf-8")
-                plink_cmd.extend(["--keep", str(keep_f)])
-            subprocess.run(plink_cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            raw_path = Path(str(bpref) + ".raw")
-            if not raw_path.is_file():
-                meta = {"window": wname, "QTL_ID": qid, "n_snps": 0, "n_credible_sets": 0, "max_pip": 0.0, "status": "EMPTY_REGION"}
+            keep_f = tmpd / "keep_nonmiss.txt"
+            keep_f.write_text("".join(f"{fid}\t{iid}\n" for fid, iid in non_miss_iids), encoding="utf-8")
+            plink_cmd.extend(["--keep", str(keep_f)])
+            result = subprocess.run(plink_cmd, capture_output=True, text=True)
+            raw_path = bpref.with_suffix(".raw")
+            base = {"window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
+                    "n_samples": n_samples, "sample_hash": sample_hash, "cache_fingerprint": expected_fp}
+            if result.returncode or not raw_path.is_file():
+                details = result.stdout + result.stderr
+                if "No variants" not in details and "No remaining variants" not in details:
+                    raise RuntimeError(f"PLINK failed for {wname}: {details[-1000:]}")
+                meta_list, audit = [], {}
+                status = "EMPTY_REGION"
+            else:
+                X, z, meta_list, audit = aligned_genotypes(raw_path, non_miss_iids, gwas_idx)
+                status = "TOO_FEW_SNPS"
+            audit_cs_p = wout / "credible_sets_unconverged_audit.tsv"
+            if audit_cs_p.exists():
+                audit_cs_p.unlink()
+            if len(meta_list) < 2:
+                meta = dict(base, **audit, n_snps=len(meta_list), n_credible_sets=0,
+                            converged=False, max_pip=None, status=status)
+                w_pip_p.write_text(PIP_HEADER, encoding="utf-8")
+                w_cs_p.write_text(CS_HEADER, encoding="utf-8")
                 meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
                 summaries.append(meta)
                 continue
-
-            with raw_path.open(encoding="utf-8") as fh:
-                hdr = fh.readline().split()[6:]
-                mat = [[np.nan if v == "NA" else float(v) for v in line.split()[6:]] for line in fh if line.strip()]
-            G = np.asarray(mat, dtype=np.float64)
-
-            kept_cols, z_list, meta_list = [], [], []
-            n_flipped = 0
-            for j, col in enumerate(hdr):
-                snp_id, counted = col.rsplit("_", 1)
-                if snp_id not in gwas_idx:
-                    continue
-                gm = gwas_idx[snp_id]
-                z_val = gm["z"]
-                if gm["A1"] not in ("NA", "") and counted != gm["A1"]:
-                    z_val = -z_val
-                    n_flipped += 1
-                kept_cols.append(j)
-                z_list.append(z_val)
-                meta_list.append((snp_id, gm))
-
-            if len(kept_cols) < 2:
-                meta = {"window": wname, "QTL_ID": qid, "n_snps": len(kept_cols), "n_credible_sets": 0, "max_pip": 0.0, "status": "TOO_FEW_SNPS"}
-                meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-                summaries.append(meta)
-                continue
-
-            X = G[:, kept_cols]
-            col_means = np.nanmean(X, axis=0)
-            inds = np.where(np.isnan(X))
-            X[inds] = np.take(col_means, inds[1])
-            X -= X.mean(axis=0, keepdims=True)
-            std = np.sqrt(np.mean(X ** 2, axis=0))
-            valid_mask = std > 1e-8
-            X = X[:, valid_mask] / std[valid_mask]
-            z = np.asarray(z_list, dtype=np.float64)[valid_mask]
-            meta_list = [m for m, ok in zip(meta_list, valid_mask) if ok]
 
             LD = (X.T @ X) / float(X.shape[0])
             LD = 0.5 * (LD + LD.T)
             np.fill_diagonal(LD, 1.0)
 
-            used_maxiter = 100
-            fit = si.susie(
-                z,
-                float(args.meansq),
-                int(n_samples),
-                int(args.L),
-                LD=LD,
-                pi0=None,
-                est_ssq=True,
-                est_sigmasq=True,
-                est_tausq=True,
-                method=args.method,
-                maxiter=used_maxiter,
-                PIP_tol=1e-3,
-                verbose=False,
-            )
-            converged = bool(fit.get("converged", False))
-            # Automatic independent retry with maxiter=300 if initial fit did not converge
-            if not converged:
-                used_maxiter = 300
-                print(f"[Stage09 SuSiE-inf RETRY] Window {wname} ({qid}) did not converge in 100 iters -> retrying maxiter=300.")
+            for used_maxiter in (100, 300):
                 fit = si.susie(
-                    z,
-                    float(args.meansq),
-                    int(n_samples),
-                    int(args.L),
-                    LD=LD,
-                    pi0=None,
-                    est_ssq=True,
-                    est_sigmasq=True,
-                    est_tausq=True,
-                    method=args.method,
-                    maxiter=used_maxiter,
-                    PIP_tol=1e-3,
-                    verbose=False,
+                    z, float(args.meansq), n_samples, int(args.L), LD=LD, pi0=None,
+                    est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
+                    maxiter=used_maxiter, PIP_tol=1e-3, verbose=False,
                 )
-                converged = bool(fit.get("converged", False))
+                converged = explicit_convergence(fit)
+                if converged:
+                    break
 
             pip_mat = np.asarray(fit["PIP"], dtype=np.float64)
+            if (pip_mat.ndim != 2 or pip_mat.shape[0] != len(z) or not pip_mat.shape[1]
+                    or not np.isfinite(pip_mat).all() or np.any((pip_mat < 0) | (pip_mat > 1))):
+                raise ValueError(f"Invalid PIP matrix for {wname}")
             pip = 1.0 - np.prod(1.0 - pip_mat, axis=1)
             cs_list = si.cred(pip_mat, coverage=args.coverage, purity=args.purity, LD=LD, dedup=True)
 
             conv_str = "Yes" if converged else "No"
             cs_of = [""] * len(pip)
+            win_cs = []
             for c_idx, cs_snps in enumerate(cs_list, 1):
-                for s_idx in cs_snps:
-                    cs_of[s_idx] = f"CS{c_idx}"
-                    if converged:
-                        sid, gm = meta_list[s_idx]
-                        cs_lines.append(f"{wname}\t{qid}\tCS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[s_idx]:.6g}\t{z[s_idx]:.6g}\t{conv_str}\n")
+                for j in cs_snps:
+                    if not 0 <= j < len(pip):
+                        raise ValueError(f"Invalid credible-set index for {wname}: {j}")
+                    cs_of[j] = f"CS{c_idx}"
+                    sid, gm = meta_list[j]
+                    win_cs.append(
+                        f"CS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}"
+                        f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
+                    )
 
-            with w_pip_p.open("w", encoding="utf-8") as fp, w_cs_p.open("w", encoding="utf-8") as fc:
-                fp.write("SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\n")
-                fc.write("cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n")
+            # Keep unconverged estimates local for audit. Aggregate files are formal only.
+            with w_pip_p.open("w", encoding="utf-8") as fp:
+                fp.write(PIP_HEADER)
                 for j, (sid, gm) in enumerate(meta_list):
-                    # Formal aggregate PIPs/CS exclude non-converged CS assignments; raw values preserved for audit
                     formal_cs = cs_of[j] if converged else ""
-                    row_str = f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\n"
+                    row_str = (
+                        f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}"
+                        f"\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
+                    )
                     fp.write(row_str)
-                    pip_lines.append(f"{wname}\t{qid}\t{row_str}")
-                    if converged and cs_of[j]:
-                        fc.write(f"{cs_of[j]}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}\t{conv_str}\n")
-
-            if not converged:
-                # Preserve unconverged raw credible sets strictly in a separate audit file
-                audit_cs_p = wout / "credible_sets_unconverged_audit.tsv"
-                with audit_cs_p.open("w", encoding="utf-8") as fa:
-                    fa.write("cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n")
-                    for j, (sid, gm) in enumerate(meta_list):
-                        if cs_of[j]:
-                            fa.write(f"{cs_of[j]}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}\tNo\n")
+                    if converged:
+                        pip_lines.append(f"{wname}\t{qid}\t{row_str}")
+            if converged:
+                cs_lines.extend(f"{wname}\t{qid}\t{line}" for line in win_cs)
+            else:
+                audit_cs_p.write_text(CS_HEADER + "".join(win_cs), encoding="utf-8")
+            w_cs_p.write_text(CS_HEADER + ("".join(win_cs) if converged else ""), encoding="utf-8")
 
             win_status = "OK" if converged else "NOT_CONVERGED"
             if not converged:
                 print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) failed to converge even after maxiter={used_maxiter}; excluded from formal Dim1 CS scoring.")
             meta = {
-                "window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
-                "n_samples": int(n_samples), "n_snps": len(pip), "n_flipped_alleles": n_flipped,
+                **base, **audit, "n_snps": len(pip),
+                "pip_sha256": digest(w_pip_p), "cs_sha256": digest(w_cs_p),
                 "n_credible_sets": len(cs_list) if converged else 0,
                 "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
                 "max_pip": float(np.max(pip)),
                 "converged": converged, "maxiter_used": used_maxiter,
-                "sigmasq": float(fit.get("sigmasq", float("nan"))), "tausq": float(fit.get("tausq", float("nan"))),
+                **{key: float(fit[key]) if fit.get(key) is not None and np.isfinite(fit[key]) else None
+                   for key in ("sigmasq", "tausq")},
                 "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
             }
             meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

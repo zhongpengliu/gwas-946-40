@@ -14,6 +14,8 @@ Reusable for both `--downstream-tag no_bpea` and `--downstream-tag with_bpea`.
 
 import argparse
 import csv
+import hashlib
+import json
 import math
 import os
 import re
@@ -401,6 +403,49 @@ def build_excel(xlsx_path, sheets_spec):
     wb.save(xlsx_path)
 
 
+def valid_haplotype_p(row):
+    p = parse_float(row.get("QK_Net_Contrast_P"))
+    if row.get("Hap_Test_Status") == "OK" and p is not None and 0 <= p <= 1:
+        return p
+    return None
+
+
+def global_haplotype_fdr(contrasts):
+    """BH over all estimable Stage 11 tests, including anchors outside Top3."""
+    ordered = sorted((p, key) for key, row in contrasts.items()
+                     if (p := valid_haplotype_p(row)) is not None)
+    adjusted = {}
+    ceiling = 1.0
+    for rank in range(len(ordered), 0, -1):
+        p, key = ordered[rank - 1]
+        ceiling = min(ceiling, p * len(ordered) / rank)
+        adjusted[key] = ceiling
+    return adjusted
+
+
+def priority_class(known, p, global_q, dimensions, n_high_mod):
+    # Historical class IDs are part of the TSV interface consumed by plotting.
+    if known:
+        return "Known_Positive_Control"
+    annotated = dimensions >= 2 and n_high_mod >= 1
+    if annotated and p is not None and global_q is not None and global_q < 0.05:
+        return "Novel_Star_TierA"
+    if annotated or (p is not None and p < 0.05):
+        return "Novel_Strong_TierB"
+    return "Novel_Standard_TierC"
+
+
+def load_families(path):
+    mapping = {}
+    with Path(path).open(encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            trait, family = row["Trait"].strip(), row["Family"].strip()
+            if not trait or not family or trait in mapping:
+                raise ValueError(f"Invalid or duplicate trait in {path}: {trait}")
+            mapping[trait] = family
+    return mapping
+
+
 def main():
     p = argparse.ArgumentParser(description="Integrate known rice gene list with 40-trait GWAS results.")
     p.add_argument("--pipeline-dir", default="/public/home/liuzhongpeng/population_snp/rice_gwas_946")
@@ -417,6 +462,7 @@ def main():
     clean_known_tsv = pipe / "resources" / "known_genes" / "known_genes_clean.tsv"
     known_dict, known_by_chr, known_stats = load_and_clean_known_genes(args.known_xlsx, str(clean_known_tsv))
     trait_meta = load_trait_meta(args.trait_meta)
+    families = load_families(pipe / "config/trait_families.tsv")
 
     # 1. Load Lambda QC
     lambda_map = defaultdict(dict)
@@ -437,6 +483,8 @@ def main():
     with pipe_sum_path.open("r", encoding="utf-8", newline="") as fh:
         for row in csv.DictReader(fh, delimiter="\t"):
             t = row["Trait"].strip()
+            if not t or t in pipe_summary:
+                raise ValueError(f"Missing or duplicate trait {t!r}")
             pipe_summary[t] = row
             trait_order.append(t)
 
@@ -447,6 +495,8 @@ def main():
             tier = (row.get("Evidence_Tier") or "").strip()
             t = (row.get("Trait") or "").strip()
             qid = (row.get("QTL_ID") or "").strip()
+            if t not in pipe_summary or (t, qid) in qtl_lookup:
+                raise ValueError(f"Unknown trait or duplicate QTL: {t}, {qid}")
             qtl_lookup[(t, qid)] = row
             if tier in ("Tier 1", "Tier 2"):
                 tier12_qtls.append(row)
@@ -458,23 +508,38 @@ def main():
     hap_summary_map = {}  # (trait, qid, gid) -> str
     snpeff_by_trait = {}
 
+    config_hash = hashlib.sha256((pipe / "config/config.yaml").read_bytes()).hexdigest()
     for t in trait_order:
         tdir = pipe / "output" / "traits" / t / tag
+        manifest = json.loads((tdir / "Stage12_Final_Delivery/run_manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("config_sha256") != config_hash or manifest.get("pipeline_version") != "3.4.0":
+            raise ValueError(f"Outdated Stage 12 run for {t}. Check config and recompute using this version.")
         all_g_path = tdir / "Stage11_Gene_Haplotype_Valid" / "Master_Gene_Prioritization_All.tsv"
         top_g_path = tdir / "Stage12_Final_Delivery" / "Top_Candidate_Genes_Per_QTL.tsv"
         con_path = tdir / "Stage11_Gene_Haplotype_Valid" / "Top_Gene_Haplotype_Contrasts.tsv"
         strat_path = tdir / "Stage12_Final_Delivery" / "Top_Gene_Haplotypes_Stratified.tsv"
         vcf_path = tdir / "Stage10_Functional_MultiOmics" / "snpeff" / "tier12_all.ann.vcf"
 
+        if not top_g_path.is_file():
+            raise FileNotFoundError(top_g_path)
         if all_g_path.is_file():
             with all_g_path.open("r", encoding="utf-8", newline="") as fh:
                 for row in csv.DictReader(fh, delimiter="\t"):
                     all_genes_by_trait_qtl[(t, row.get("QTL_ID", ""))][row.get("Gene_ID", "")] = row
 
-        if con_path.is_file():
-            with con_path.open("r", encoding="utf-8", newline="") as fh:
-                for row in csv.DictReader(fh, delimiter="\t"):
-                    contrasts_map[(t, row.get("QTL_ID", ""), row.get("Gene_ID", ""))] = row
+        # A missing/stale file must not shrink the global multiplicity denominator.
+        with con_path.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh, delimiter="\t")
+            required = {"Hap_Test_Status", "QK_Net_Contrast_P", "QTL_ID", "Gene_ID"}
+            if not required.issubset(reader.fieldnames or []):
+                raise ValueError(f"Rerun Stage 11 for {t}: outdated {con_path}")
+            for row in reader:
+                key = (t, row["QTL_ID"], row["Gene_ID"])
+                if key in contrasts_map:
+                    raise ValueError(f"Duplicate Stage 11 contrast: {key}")
+                if row["Hap_Test_Status"] == "OK" and valid_haplotype_p(row) is None:
+                    raise ValueError(f"Invalid P for estimable contrast: {key}")
+                contrasts_map[key] = row
 
         for (qid, gid), s in parse_haplotype_summary(str(strat_path)).items():
             hap_summary_map[(t, qid, gid)] = s
@@ -487,6 +552,7 @@ def main():
                     row["_Trait"] = t
                     top_genes_rows.append(row)
 
+    global_fdr = global_haplotype_fdr(contrasts_map)
     top_gid_set = set((r["_Trait"], r.get("QTL_ID", ""), r.get("Gene_ID", "")) for r in top_genes_rows)
 
     # 4. Dimension A: Tier 1/2 QTL Interval Overlap with Known Rice Genes
@@ -590,7 +656,7 @@ def main():
         t = r["_Trait"]
         qid = r.get("QTL_ID", "")
         gid = r.get("Gene_ID", "")
-        qrow = qtl_lookup.get((t, qid), {})
+        qrow = qtl_lookup[(t, qid)]
         tier = (qrow.get("Evidence_Tier") or "").strip()
         min_p = parse_float(qrow.get("Min_P"))
         tm = trait_meta.get(t, {})
@@ -601,7 +667,8 @@ def main():
         is_known = kg is not None
         cinfo = contrasts_map.get((t, qid, gid), {})
         raw_p = parse_float(cinfo.get("Overall_Raw_P"))
-        qk_p = parse_float(cinfo.get("QK_Net_Contrast_P"))
+        qk_p = valid_haplotype_p(cinfo)
+        qk_global = global_fdr.get((t, qid, gid))
         qk_fdr_tr = parse_float(cinfo.get("QK_FDR_Trait"))
         n_haps = cinfo.get("N_Typed_Haps", "NA")
         n_typed_ph = cinfo.get("N_Typed_Pheno", "NA")
@@ -620,18 +687,13 @@ def main():
         qtl_has_known = "Yes" if len(qtl_known_list) > 0 else "No"
         qtl_known_str = "; ".join(qtl_known_list[:4]) + (" (+{} more)".format(len(qtl_known_list) - 4) if len(qtl_known_list) > 4 else "")
 
-        if is_known:
-            pclass = "Known_Positive_Control"
-        elif qk_p is not None and qk_p < 0.05 and ev_dims >= 2 and n_hm >= 1:
-            pclass = "Novel_Star_TierA"
+        pclass = priority_class(is_known, qk_p, qk_global, ev_dims, n_hm)
+        if pclass == "Novel_Star_TierA":
             trait_novel_tierA_cnt[t] += 1
             if qtl_has_known == "No":
                 trait_novel_pure_tierA_cnt[t] += 1
-        elif (qk_p is not None and qk_p < 0.05) or (ev_dims >= 2 and n_hm >= 1):
-            pclass = "Novel_Strong_TierB"
+        elif pclass == "Novel_Strong_TierB":
             trait_novel_tierB_cnt[t] += 1
-        else:
-            pclass = "Novel_Standard_TierC"
 
         rec = {
             "Priority_Class": pclass,
@@ -665,14 +727,17 @@ def main():
             "Overall_Raw_P": fmt_p(raw_p),
             "QK_Net_Contrast_P": fmt_p(qk_p),
             "QK_FDR_Trait": fmt_p(qk_fdr_tr),
-            "QK_FDR_Global": "NA",
+            "QK_FDR_Global": f"{qk_global:.12g}" if qk_global is not None else "NA",
+            "Hap_Test_Status": cinfo.get("Hap_Test_Status", "NOT_TARGETED"),
+            "Effective_Hap_DF": cinfo.get("Effective_Hap_DF", "NA"),
+            "Design_Condition_Number": cinfo.get("Design_Condition_Number", "NA"),
+            "Untyped_Test_Status": cinfo.get("Untyped_Test_Status", "NOT_TARGETED"),
             "N_Untyped_Pheno": ut_n,
             "Untyped_Sensitivity_QK_P": fmt_p(ut_p),
             "Major_Hap_Effect_Summary": hap_summary_map.get((t, qid, gid), "NA"),
             "Key_Coding_Mutations": snpeff_by_trait.get(t, {}).get(gid, "-"),
             "MSU7_Note": r.get("MSU7_Note", ""),
             "RiceData_URL": kg["RiceData_URL"] if is_known else "-",
-            "_raw_qk_p": qk_p,
             "_sort_class": {"Novel_Star_TierA": 0, "Novel_Strong_TierB": 1, "Known_Positive_Control": 2, "Novel_Standard_TierC": 3}[pclass],
             "_sort_pure": 0 if qtl_has_known == "No" else 1,
             "_sort_tier": 0 if tier == "Tier 1" else 1,
@@ -683,18 +748,6 @@ def main():
         annotated_top_rows.append(rec)
         if not is_known and pclass in ("Novel_Star_TierA", "Novel_Strong_TierB"):
             novel_ranked_rows.append(rec)
-
-    # Compute global BH-FDR across all tested candidate-gene Q+K contrasts across all 40 traits
-    valid_global_qk = [(i, rec["_raw_qk_p"]) for i, rec in enumerate(annotated_top_rows) if rec.get("_raw_qk_p") is not None]
-    if valid_global_qk:
-        m_g = len(valid_global_qk)
-        ordered_g = sorted(valid_global_qk, key=lambda x: x[1])
-        prev_g = 1.0
-        for rank_rev in range(m_g - 1, -1, -1):
-            orig_i, pv = ordered_g[rank_rev]
-            val = min(prev_g, (pv * m_g) / (rank_rev + 1))
-            prev_g = val
-            annotated_top_rows[orig_i]["QK_FDR_Global"] = fmt_p(val)
 
     annotated_top_rows.sort(key=lambda x: (x["_sort_tier"], x["Trait"], x["QTL_ID"], x["_sort_class"], x["_sort_qk"]))
     novel_ranked_rows.sort(key=lambda x: (x["_sort_class"], x["_sort_pure"], x["_sort_tier"], x["_sort_qk"], x["_sort_dims"], x["_sort_p"]))
@@ -755,6 +808,7 @@ def main():
             mid_mb = (cl["start"] + cl["end"]) / 2.0 / 1e6
             hid = "Hotspot_Chr{}_{:.2f}Mb".format(c, mid_mb)
             traits_cn = [trait_meta.get(t, {}).get("cn_name", t) for t in traits_set]
+            groups = sorted({families.get(t, t) for t in traits_set})
             hotspots.append({
                 "Hotspot_ID": hid,
                 "CHR": c,
@@ -762,6 +816,8 @@ def main():
                 "End": cl["end"],
                 "Span_kb": "{:.1f}".format((cl["end"] - cl["start"]) / 1000.0),
                 "N_Traits": len(traits_set),
+                "N_Trait_Families": len(groups),
+                "Trait_Families": "; ".join(groups),
                 "N_Categories": len(cats_set),
                 "N_Tier1_QTLs": tier1_cnt,
                 "Best_Min_P": fmt_p(best_p),
@@ -770,12 +826,13 @@ def main():
                 "Traits_Raw": "; ".join(traits_set),
                 "Known_Genes_In_Hotspot": uniq_join(known_in_cl[:8]) or "-",
                 "Novel_Star_TierA_In_Hotspot": uniq_join(novel_in_cl[:6]) or "-",
+                "_sort_nf": -len(groups),
                 "_sort_nt": -len(traits_set),
                 "_sort_nc": -len(cats_set),
                 "_sort_p": best_p if best_p is not None else 1.0,
             })
 
-    hotspots.sort(key=lambda x: (x["_sort_nt"], x["_sort_nc"], x["_sort_p"]))
+    hotspots.sort(key=lambda x: (x["_sort_nf"], x["_sort_nt"], x["_sort_nc"], x["_sort_p"]))
 
     # 7. Build Sheet 1: 40-Trait Overview
     overview_rows = []
@@ -832,12 +889,13 @@ def main():
         "MAGMA_P", "MAGMA_FDR", "MAGMA_FDR_Sig", "N_High_Mod", "Func_Var_MLM_P",
         "N_Typed_Haps", "N_Typed_Pheno", "Overall_Raw_P", "QK_Net_Contrast_P",
         "QK_FDR_Trait", "QK_FDR_Global", "N_Untyped_Pheno", "Untyped_Sensitivity_QK_P",
+        "Hap_Test_Status", "Effective_Hap_DF", "Design_Condition_Number", "Untyped_Test_Status",
         "Major_Hap_Effect_Summary",
         "Key_Coding_Mutations", "MSU7_Note", "RiceData_URL"
     ]
     cols_hotspot = [
         "Hotspot_ID", "CHR", "Start", "End", "Span_kb", "N_Traits", "N_Categories",
-        "N_Tier1_QTLs", "Best_Min_P", "Categories", "Traits_CN", "Traits_Raw",
+        "N_Trait_Families", "Trait_Families", "N_Tier1_QTLs", "Best_Min_P", "Categories", "Traits_CN", "Traits_Raw",
         "Known_Genes_In_Hotspot", "Novel_Star_TierA_In_Hotspot"
     ]
 
@@ -851,10 +909,10 @@ def main():
     xlsx_out = out_dir / "Rice946_GWAS_40Traits_Integration_{}.xlsx".format(tag)
     build_excel(str(xlsx_out), [
         ("01_40性状总览", cols_overview, overview_rows),
-        ("02_阳性对照_已知基因命中", cols_known, qtl_known_hits),
-        ("03_全新明星候选基因榜", cols_top, novel_ranked_rows),
+        ("02_参考库_已知基因匹配", cols_known, qtl_known_hits),
+        ("03_参考库未匹配候选排序", cols_top, novel_ranked_rows),
         ("04_全部Tier12候选基因全表", cols_top, annotated_top_rows),
-        ("05_跨性状一因多效热点", cols_hotspot, hotspots),
+        ("05_跨性状共享热点", cols_hotspot, hotspots),
     ])
 
     # 10. Write concise Chinese Markdown summary report
@@ -865,7 +923,7 @@ def main():
     top_known_exact = [r for r in annotated_top_rows if r["Is_Known_Gene"] == "Yes"]
 
     md_lines = [
-        "# 946 份水稻 40 性状 GWAS（`{}`）已知基因回标与全新候选基因整合报告".format(tag),
+        "# 946 份水稻 40 性状 GWAS（`{}`）已知基因回标与候选基因整合报告".format(tag),
         "",
         "## 一、核心统计总览",
         "",
@@ -873,25 +931,16 @@ def main():
         "  - 原始记录：`{}` 条 → 清洗合并后唯一 `MSUID (LOC_Os...)`：**`{}` 个**（其中 `{}` 个含物理坐标，{} 条原记录缺少有效 MSUID 已跳过）。".format(
             known_stats["raw_rows"], known_stats["unique_msuid"], known_stats["with_coords"], known_stats["no_msu_rows"]
         ),
-        "- **Tier 1/2 高置信 QTL 已知基因命中（阳性对照）**：",
-        "  - 40 个性状共 **`{}`** 个 Tier 1/2 QTL，其中有 **`{}`** 条“QTL 区间 × 已知基因”重叠命中记录；",
-        "  - 其中 **性状类别高度吻合的精准阳性对照** 共 **`{}`** 条；",
-        "  - 718 条 Top 优先级候选基因中，直接精确命中已知基因库的有 **`{}`** 条。",
-        "- **全新未报道候选基因筛选结果（核心创新点）**：",
-        "  - **`Novel_Star_TierA`（最硬核明星新基因：未在已知库 + `QK_Net_Contrast_P < 0.05` + `Evidence_Dimensions_Met >= 2` + 带编码区功能突变）**：共 **`{}`** 条（其中位于**完全无已知基因的纯新 QTL 区间**的占 **`{}`** 条！）；",
-        "  - **`Novel_Strong_TierB`（强备选新基因：满足单倍型净效应显著或双维证据+功能突变）**：共 **`{}`** 条。",
-        "- **跨性状一因多效热点区**：共识别出 **`{}`** 个被 ≥2 个性状共享的 Tier 1/2 QTL 热点区。",
+        f"- {len(trait_order)} 个性状包含 {len(tier12_qtls)} 个 Tier 1/2 区间，与参考库基因匹配 {len(qtl_known_hits)} 条，其中 {len(matched_hits)} 条性状类别相符。",
+        f"- {len(annotated_top_rows)} 条候选记录中有 {len(top_known_exact)} 条精确匹配参考库基因 ID。",
+        f"- 在 {len(global_fdr)} 个可估计的单倍型检验中统一进行 BH 校正。检验对象已按同一批数据筛选，校正值只用于候选排序。",
+        f"- 参考库未匹配的 A 级候选共 {len(tier_a_all)} 条，其中 {len(tier_a_pure)} 条所在区间也未匹配到参考库基因。A 级要求全局 QK 校正值 < 0.05、至少两个证据维度及 HIGH/MODERATE 变异。",
+        f"- B 级探索性候选共 {len(tier_b_all)} 条，满足名义 QK P < 0.05 或同时具有至少两个证据维度和 HIGH/MODERATE 变异。未收录无法证明首次报道。",
+        f"- {len(hotspots)} 个区域由多个性状标签共享。性状家族按 config/trait_families.tsv 合并，未列出的标签各自计数。共享区域可能包含多个连锁信号。",
         "",
-        "## 二、代表性性状吻合阳性对照（前 15 条，按距离主峰由近到远）",
+        "## 二、按主峰距离列出的性状类别匹配记录（前 15 条）",
         "",
     ]
-    md_lines[7] = md_lines[7].format(len(tier12_qtls), len(qtl_known_hits))
-    md_lines[8] = md_lines[8].format(len(matched_hits))
-    md_lines[9] = md_lines[9].format(len(top_known_exact))
-    md_lines[11] = md_lines[11].format(len(tier_a_all), len(tier_a_pure))
-    md_lines[12] = md_lines[12].format(len(tier_b_all))
-    md_lines[13] = md_lines[13].format(len(hotspots))
-
     for h in matched_hits[:15]:
         md_lines.append(
             "- **{}（{}）** | `{}` ({}, Min_P={}) → **`{}`** (`{}`, 距主峰 `{} kb`, {}) — {}".format(
@@ -902,22 +951,22 @@ def main():
 
     md_lines.extend([
         "",
-        "## 三、最硬核全新明星候选基因（`Novel_Star_TierA`，纯新 QTL 优先，前 15 条）",
+        "## 三、参考库未匹配的候选基因（`Novel_Star_TierA`，参考库未匹配的区间 优先，前 15 条）",
         "",
     ])
     for r in tier_a_all[:15]:
-        pure_lbl = "纯新QTL" if r["QTL_Has_Known_Gene"] == "No" else "同区间含已知基因: " + r["Known_Genes_In_Same_QTL"]
+        pure_lbl = "参考库未匹配区间" if r["QTL_Has_Known_Gene"] == "No" else "同区间含已知基因: " + r["Known_Genes_In_Same_QTL"]
         md_lines.append(
-            "- **{}（{}）** | `{}` ({}, {}) → **`{}`** | `QK_Net_P={}` | `Dims={}` | `N_High_Mod={}` | 单倍型: `{}` | 注释: {}".format(
+            "- **{}（{}）** | `{}` ({}, {}) → **`{}`** | `QK_FDR_Global={}` | `Dims={}` | `N_High_Mod={}` | 单倍型: `{}` | 注释: {}".format(
                 r["Trait"], r["中文性状名"], r["QTL_ID"], r["Evidence_Tier"], pure_lbl,
-                r["Gene_ID"], r["QK_Net_Contrast_P"], r["Evidence_Dimensions_Met"],
+                r["Gene_ID"], r["QK_FDR_Global"], r["Evidence_Dimensions_Met"],
                 r["N_High_Mod"], r["Major_Hap_Effect_Summary"], r["MSU7_Note"]
             )
         )
 
     md_lines.extend([
         "",
-        "## 四、跨性状一因多效 QTL 热点区（前 10 个）",
+        "## 四、跨性状共享 QTL 热点区（前 10 个）",
         "",
     ])
     for hs in hotspots[:10]:
@@ -934,10 +983,10 @@ def main():
         "",
         "- 标准化已知基因参考库：`{}`".format(clean_known_tsv),
         "- 40 性状总览：`{}`".format(out_dir / "00_All40_Traits_Overview.tsv"),
-        "- Tier 1/2 阳性对照命中：`{}`".format(out_dir / "01_Tier12_QTL_KnownGene_Hits.tsv"),
+        "- Tier 1/2 参考库匹配：`{}`".format(out_dir / "01_Tier12_QTL_KnownGene_Hits.tsv"),
         "- 全部 Tier 1/2 候选基因注释表：`{}`".format(out_dir / "02_TopCandidates_Annotated_Full.tsv"),
-        "- 全新明星候选基因榜：`{}`".format(out_dir / "03_Novel_Star_Candidates_Ranked.tsv"),
-        "- 跨性状一因多效热点表：`{}`".format(out_dir / "04_Pleiotropic_QTL_Hotspots.tsv"),
+        "- 参考库未匹配候选排序：`{}`".format(out_dir / "03_Novel_Star_Candidates_Ranked.tsv"),
+        "- 跨性状共享热点表：`{}`".format(out_dir / "04_Pleiotropic_QTL_Hotspots.tsv"),
         "- 精排多 Sheet Excel：`{}`".format(xlsx_out),
     ])
 

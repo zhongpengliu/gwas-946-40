@@ -39,7 +39,7 @@ if (nrow(qtl) > 0) {
     geom_segment(aes(xend = Mid_Mb, y = 0, yend = Total_Votes), alpha = 0.5) +
     geom_point(size = 3) + facet_grid(. ~ CHR, scales = "free_x", space = "free_x") +
     scale_color_manual(values = c("Tier 1" = "#C0392B", "Tier 2" = "#2980B9", "Tier 3" = "#95A5A6")) +
-    labs(title = paste0("Fig 1. Multi-Software Consensus QTL Landscape", t_suf), x = "Position (Mb)", y = "Camp A + Camp B Votes") +
+    labs(title = paste0("Fig 1. Multi-Software Consensus QTL Landscape", t_suf), x = "Position (Mb)", y = "Regional model count (Camp A + B)") +
     theme_bw(base_size = 10) + theme(legend.position = "bottom")
 } else {
   p1 <- placeholder_plot("Fig 1. Multi-Software Consensus", "No QTL intervals exceeded threshold.")
@@ -51,11 +51,15 @@ topg <- fread(top_f)
 if (nrow(topg) > 0) {
   topg[, Label := paste0(QTL_ID, " | ", ifelse(Known_Symbol != "-", Known_Symbol, Gene_ID))]
   topg[, Label := factor(Label, levels = rev(unique(Label)))]
-  p2 <- ggplot(topg, aes(x = Evidence_Dimensions_Met, y = Label, size = pmax(Max_PIP, 0.05), color = -log10(pmax(MAGMA_P, 1e-30)))) +
-    geom_point(alpha = 0.9) + scale_x_continuous(breaks = 0:4, limits = c(0, 4.2)) +
+  topg[, Max_PIP := as.numeric(Max_PIP)]
+  p2 <- ggplot(topg, aes(x = Evidence_Dimensions_Met, y = Label, color = -log10(pmax(as.numeric(MAGMA_P), 1e-30)))) +
+    geom_point(data = topg[!is.na(Max_PIP)], aes(size = Max_PIP), alpha = 0.9) +
+    geom_point(data = topg[is.na(Max_PIP)], shape = 4, size = 2) +
+    scale_size_continuous(range = c(2, 6), limits = c(0, 1)) +
+    scale_x_continuous(breaks = 0:4, limits = c(0, 4.2)) +
     scale_color_gradient(low = "#3498DB", high = "#C0392B") +
     labs(title = paste0("Fig 2. Four-Dimensional Unweighted Candidate Gene Triangulation", t_suf),
-         x = "Dimensions Supported (0-4 Stars)", y = "QTL | Candidate Gene", size = "SuSiE Max PIP", color = "-log10(MAGMA P)") +
+         subtitle = "Cross indicates unavailable PIP. Gray indicates unavailable MAGMA P.", x = "Dimensions Supported (0-4 Stars)", y = "QTL | Candidate Gene", size = "SuSiE Max PIP (x = NA)", color = "-log10(MAGMA P)") +
     theme_bw(base_size = 10)
 } else {
   p2 <- placeholder_plot("Fig 2. Fine-Mapping & Gene Matrix", "0 Tier 1/2 QTLs passed filtering; no candidate genes prioritized.")
@@ -70,7 +74,7 @@ if (nrow(hap) > 0) {
   p3 <- ggplot(hap[Subpop_Stratum == "All"], aes(x = Hap_Group, y = .data[[y_col]], fill = Hap_Group)) +
     geom_col(alpha = 0.85, color = "black") +
     facet_wrap(~ Gene_ID, scales = "free_x") +
-    labs(title = paste0("Fig 3. Candidate Gene CDS + Untyped Haplotype Effects", t_suf),
+    labs(title = paste0("Fig 3. Observed Means by Haplotype and Typing Status", t_suf),
          x = "Haplotype / Raw Coverage State", y = y_lab) +
     theme_bw(base_size = 10) + theme(axis.text.x = element_text(angle = 30, hjust = 1), legend.position = "none")
 } else {

@@ -68,6 +68,7 @@ rule s10_snpeff_annotate_tier12:
 
 rule s10_ricepilaf_score:
     input:
+        impl = f"{SCRIPTS}/stage10/run_ricepilaf_summary.py",
         windows = f"{T_S08}/tier12_windows.tsv",
     output:
         top_genes = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",

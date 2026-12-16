@@ -1,10 +1,14 @@
 # gwas-946-40: Multi-Model Rice GWAS & Downstream Fine-Mapping Pipeline
 
-A reproducible Snakemake + Slurm pipeline for **946 rice accessions (926 QC-clean) × 40 agronomic, grain-quality, abiotic-stress, and disease-resistance traits**, combining single-locus LMMs, multi-locus GWAS, haplotype/epistasis scans, gene-level MAGMA, SuSiE statistical fine-mapping, SnpEff functional annotation, and multi-tier QTL auditing (Stages 01–13).
+**v3.4.0** · [中文升级、测试和验收指南](docs/release-3.4.0.md)
+
+The standard workflow now includes the Stage 14 Tier sensitivity audit in `snakemake all`. Stage 13 uses its output. Use a fresh downstream tag for the first run. See the guide before reusing existing results.
+
+A reproducible Snakemake + Slurm pipeline for **946 rice accessions (926 QC-clean) × 40 agronomic, grain-quality, abiotic-stress, and disease-resistance traits**, combining single-locus LMMs, multi-locus GWAS, haplotype/epistasis scans, gene-level MAGMA, SuSiE statistical fine-mapping, SnpEff functional annotation, and multi-tier QTL auditing (Stages 01–14).
 
 ---
 
-## Pipeline Architecture (Stages 01–13)
+## Pipeline Architecture (Stages 01–14)
 
 | Stage | Module / Rule | Core Tools & Purpose |
 |---:|---|---|
@@ -15,12 +19,13 @@ A reproducible Snakemake + Slurm pipeline for **946 rice accessions (926 QC-clea
 | **05** | `workflow/rules/stage05_multilocus_gwas.smk` | **Camp B** Multi-locus models: rMVP FarmCPU, BLINK, 3VmrMLM/FAST3-QTN, BLUPmrMLM |
 | **06** | `workflow/rules/stage06_haplotype_interaction.smk` | Optional haplotype-based BPEA (`no_bpea` / `with_bpea` isolated downstream) & REMMAX epistasis |
 | **07** | `workflow/rules/stage07_genomewide_magma.smk` | MSU7 GFF3 gene mapping & genome-wide MAGMA gene-level association + FDR |
-| **08** | `workflow/rules/stage08_consensus_intervals.smk` | Cross-camp **Tier 1 / Tier 2 / Tier 3** consensus QTL calling & inter-chromosomal LD (`WARN_InterChrLD`) filtering |
+| **08** | `workflow/rules/stage08_consensus_intervals.smk` | Regional consensus with direct lead LD support for Tier 1 and inter-chromosomal LD (`WARN_InterChrLD`) filtering |
 | **09** | `workflow/rules/stage09_statistical_finemap.smk` | Conditional LMM, local LD blocks, SuSiE-inf PSD 95% credible sets |
 | **10** | `workflow/rules/stage10_functional_multiomics.smk` | SnpEff functional effect annotation (MSU7) & multi-omics/RicePilaf summarization |
 | **11** | `workflow/rules/stage11_gene_haplotype_valid.smk` | 4-dimensional gene triangulation & QK-adjusted gene haplotype validation |
 | **12** | `workflow/rules/stage12_final_delivery.smk` | Master 40-trait QTL aggregation, publication figures, and delivery manifest |
-| **13** | `workflow/scripts/stage13/` | Publication synthesis: annotated 40-trait Manhattans, Tier 1/2/3 strict audits, LocusZoom + within-subpopulation validation packs |
+| **13** | `workflow/scripts/stage13/` | Publication synthesis, shared regions, descriptive allele scores and bilingual methods |
+| **14** | `workflow/rules/stage14_robustness.smk` | Fixed-region Tier 1 sensitivity to LD, QC and individual model omission |
 
 ---
 
@@ -34,7 +39,7 @@ gwas-946-40/
 ├── profiles/cluster_generic/  # Snakemake Slurm cluster submission profile
 ├── slurm/                     # Slurm sbatch entry scripts (no_bpea / with_bpea / Stage 13)
 ├── workflow/
-│   ├── rules/                 # Snakemake rules (stage01–stage12 + common.smk)
+│   ├── rules/                 # Snakemake rules (stage01–stage12, stage14 + common.smk)
 │   └── scripts/               # Stage-specific Python, R, and Bash scripts + phenotype curation & Stage 13
 ├── plotting/                  # Self-service YAML + CLI modular GWAS plotting engine (v2)
 │   ├── run_plots.py           # 5-module engine (Tier 1/2/3 color+marker encoding, skyline collision avoidance, // broken Y)
@@ -62,7 +67,7 @@ gwas-946-40/
    ```bash
    sbatch slurm/submit_pipeline_bpea.sbatch all
    ```
-4. **Run Stage 13 publication synthesis & Tier 1/2/3 audits**:
+4. **Run Stage 13 publication synthesis after the matching all job succeeds**:
    ```bash
    sbatch slurm/submit_stage13.sbatch
    ```

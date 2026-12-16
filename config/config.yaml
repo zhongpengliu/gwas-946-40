@@ -160,6 +160,9 @@ consensus:
   qc_max_interchr_r2: 0.25
   samechr_high_ld_r2: 0.3
   high_missing_note_cut: 0.1
+  # Direct LD support to the regional representative, for prioritization only
+  tier1_min_lead_r2: 0.6
+  study_wide_primary_model: gemma_lmm
   study_wide_n_traits: 40
   remmax_match_pad_bp: 100000
   qei_match_pad_bp: 100000

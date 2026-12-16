@@ -86,43 +86,27 @@ def main():
                     target_genes[(qid, g["Gene_ID"])] = (g, wname)
                     win_gene_map[g["Gene_ID"]].add(qid)
 
-    # Load SuSiE window convergence map from susie_summary.json if present alongside susie_all_pips.tsv
-    win_conv_map: dict[str, bool] = {}
-    sum_json_p = Path(args.susie_pips).parent / "susie_summary.json"
-    if sum_json_p.is_file():
-        try:
-            for item in json.loads(sum_json_p.read_text(encoding="utf-8")):
-                wn = item.get("window", "")
-                if wn:
-                    win_conv_map[wn] = (item.get("status") == "OK" and bool(item.get("converged", False)))
-        except Exception:
-            pass
-
-    # Index SuSiE PIPs by (CHR, POS), preserving explicit per-SNP convergence flag
-    pips_by_chr = defaultdict(list)
+    # A SNP may occur in overlapping windows. Evidence belongs to its own QTL.
+    summary = json.loads(Path(args.susie_pips).with_name("susie_summary.json").read_text(encoding="utf-8"))
+    win_conv_map = {item["window"]: item.get("status") == "OK" and item.get("converged") is True
+                    for item in summary}
+    if len(win_conv_map) != len(summary) or set(win_conv_map) != set(win_to_qtl):
+        raise ValueError("SuSiE summary windows disagree with Stage 08")
+    pips_by_qtl = defaultdict(list)
     with open(args.susie_pips, newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
-            try:
-                ch = int(float(r["CHR"]))
-                pos = int(float(r["POS"]))
-                pip = float(r["PIP"])
-                in_cs = bool(r.get("cs_id", "").strip())
-                wn = r.get("window", "")
-                conv_col = r.get("converged", "").strip().lower()
-                if conv_col in ("no", "false", "0"):
-                    is_conv = False
-                elif conv_col in ("yes", "true", "1"):
-                    is_conv = True
-                elif wn in win_conv_map:
-                    is_conv = win_conv_map[wn]
-                else:
-                    is_conv = True
-                pips_by_chr[ch].append((pos, pip, in_cs, is_conv))
-            except Exception:
-                continue
-    for ch in pips_by_chr:
-        pips_by_chr[ch].sort(key=lambda x: x[0])
-    pos_index = {ch: [x[0] for x in lst] for ch, lst in pips_by_chr.items()}
+            wn, qid = r["window"], r["QTL_ID"]
+            if win_to_qtl.get(wn) != qid:
+                raise ValueError(f"Unexpected SuSiE window/QTL {wn}/{qid}")
+            pip = float(r["PIP"])
+            if not 0 <= pip <= 1:
+                raise ValueError(f"Invalid PIP for {wn}")
+            in_cs = r["cs_id"].strip().startswith("CS")
+            is_conv = win_conv_map[wn] and r.get("converged", "").strip().lower() in ("yes", "true", "1")
+            pips_by_qtl[qid].append((int(r["POS"]), pip, in_cs, is_conv))
+    for values in pips_by_qtl.values():
+        values.sort(key=lambda x: x[0])
+    pos_index = {qid: [x[0] for x in values] for qid, values in pips_by_qtl.items()}
 
     # Index MAGMA (both raw P and BH_FDR for full transparency)
     magma_p = {}
@@ -173,22 +157,17 @@ def main():
                     except Exception:
                         pass
 
-    # Index RicePilaf by QTL_ID & Gene (best rank / max score across sub-windows of that QTL)
+    # Only the declared Stage 10 output is current. The cache can contain obsolete windows.
     rp_best = {}
-    for bf in sorted((Path(args.ricepilaf_dir) / "by_interval").glob("*.tsv")):
-        wname = bf.stem
-        qid = win_to_qtl.get(wname, wname)
-        with bf.open(newline="", encoding="utf-8") as fh:
-            for rk, r in enumerate(csv.DictReader(fh, delimiter="\t"), 1):
-                gid = r.get("Gene", "")
-                try:
-                    sc = float(r.get("combined_score", 0.0))
-                except Exception:
-                    sc = 0.0
-                key = (qid, gid)
-                prev = rp_best.get(key)
-                if prev is None or sc > prev[1] or (sc == prev[1] and rk < prev[0]):
-                    rp_best[key] = (rk, sc)
+    with (Path(args.ricepilaf_dir) / "ricepilaf_top_genes.tsv").open(newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if win_to_qtl.get(r["name"]) != r["QTL_ID"]:
+                raise ValueError("RicePilaf and Stage 08 windows disagree")
+            key = (r["QTL_ID"], r["Gene"])
+            rk, sc = int(r["rank"]), float(r["combined_score"])
+            prev = rp_best.get(key)
+            if math.isfinite(sc) and (prev is None or (sc, -rk) > (prev[1], -prev[0])):
+                rp_best[key] = (rk, sc)
 
     all_rows = []
     for (qid, gid), (g, wname) in target_genes.items():
@@ -199,14 +178,11 @@ def main():
         else:
             lo, hi = max(1, g["Start"] - up_bp), g["End"] + down_bp
 
-        idxs = pos_index.get(ch, [])
+        idxs = pos_index.get(qid, [])
         i0, i1 = bisect.bisect_left(idxs, lo), bisect.bisect_right(idxs, hi)
         max_pip_conv, in_cs_conv = 0.0, "No"
-        max_pip_raw = 0.0
         saw_conv, saw_unconv = False, False
-        for _, pv, cs_flag, is_conv in pips_by_chr.get(ch, [])[i0:i1]:
-            if pv > max_pip_raw:
-                max_pip_raw = pv
+        for _, pv, cs_flag, is_conv in pips_by_qtl.get(qid, [])[i0:i1]:
             if is_conv:
                 saw_conv = True
                 if pv > max_pip_conv:
@@ -223,8 +199,8 @@ def main():
             in_cs = in_cs_conv
         elif saw_unconv or (wname in win_conv_map and not win_conv_map[wname]):
             susie_conv_lbl = "No"
-            max_pip = max_pip_raw
-            in_cs = "No(Unconverged)"
+            max_pip = 0.0
+            in_cs = "NA"
         else:
             susie_conv_lbl = "NA"
             max_pip = 0.0
@@ -232,7 +208,7 @@ def main():
 
         mp = magma_p.get(gid, 1.0)
         mfdr = magma_fdr.get(gid, 1.0)
-        magma_fdr_sig = "Yes" if mfdr < 0.05 else "No"
+        magma_fdr_sig = ("Yes" if mfdr < 0.05 else "No") if gid in magma_fdr else "NA"
         fsnps = func_snps_by_gene.get(gid, set())
         n_hm = len(fsnps)
         f_mlm_p = min((mlm_p_map.get(s, 1.0) for s in fsnps), default=1.0)
@@ -268,8 +244,9 @@ def main():
                 fh.write("\t".join(map(str, [
                     r["QTL_ID"], r["Window"], r["CHR"], r["Gene_ID"], r["Known_Symbol"],
                     r["Start"], r["End"], r["Strand"], r["Is_TE"], r["SuSiE_Converged"],
-                    f"{r['Max_PIP']:.4f}", r["In_95CS"],
-                    f"{r['MAGMA_P']:.4e}", f"{r['MAGMA_FDR']:.4e}", r["MAGMA_FDR_Sig"],
+                    f"{r['Max_PIP']:.4f}" if r["SuSiE_Converged"] == "Yes" else "NA", r["In_95CS"],
+                    f"{r['MAGMA_P']:.4e}" if r["Gene_ID"] in magma_p else "NA",
+                    f"{r['MAGMA_FDR']:.4e}" if r["Gene_ID"] in magma_fdr else "NA", r["MAGMA_FDR_Sig"],
                     r["N_High_Mod"], f"{r['Func_Var_MLM_P']:.4e}",
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],

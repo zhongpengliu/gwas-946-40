@@ -1,0 +1,152 @@
+"""Exercise the file contracts of the statistical audit and publication scripts."""
+import csv
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import openpyxl
+import yaml
+
+from workflow.scripts.downstream import integrate_known_genes_and_candidates as integration
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "workflow/scripts"
+
+
+def table(path):
+    with path.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+class TestDelivery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.out = self.d / "output"
+        self.out.mkdir()
+        shutil.copytree(ROOT / "config", self.d / "config")
+        self.cfg = self.d / "config/config.yaml"
+        config = yaml.safe_load(self.cfg.read_text())
+        self.traits = config["traits"]["gwas_traits"][:2]
+        config["traits"]["gwas_traits"] = self.traits
+        self.cfg.write_text(yaml.safe_dump(config))
+
+    def call(self, script, *args):
+        subprocess.run([sys.executable, SCRIPTS / script, *args], cwd=self.d,
+                       stdout=subprocess.PIPE, check=True)
+
+    def test_gene_evidence_stays_with_its_qtl(self):
+        d = self.d
+        (d / "windows").write_text("name\tQTL_ID\tchrom\tstart\tend\n"
+                                   "w1\ta\t1\t100\t200\nw2\tb\t1\t180\t320\n")
+        (d / "genes").write_text("Chr1\t.\tgene\t182\t199\t.\t+\t.\tID=G\n")
+        (d / "susie_summary.json").write_text(json.dumps([
+            dict(window="w1", status="OK", converged=True),
+            dict(window="w2", status="NOT_CONVERGED", converged=False)]))
+        (d / "pip").write_text("window\tQTL_ID\tCHR\tPOS\tPIP\tcs_id\tconverged\n"
+                               "w1\ta\t1\t198\t0.8\tCS1\tYes\nw2\tb\t1\t198\t0.9\tCS1\tYes\n")
+        (d / "ricepilaf_top_genes.tsv").write_text("name\tQTL_ID\trank\tGene\tcombined_score\n")
+        self.call("stage11/gene_triangulation.py", "--config", self.cfg, "--windows-tsv", "windows",
+                  "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "empty",
+                  "--ann-vcf", "empty", "--gwas-mlm", "empty", "--ricepilaf-dir", ".",
+                  "--out-all", "all", "--out-top", "top")
+        a, b = table(d / "top")
+        self.assertEqual((a["Dim1"], b["Dim1"], b["Max_PIP"]), ("1", "0", "NA"))
+        self.assertEqual(a["MAGMA_FDR"], "NA")
+
+    def test_fdr_does_not_reward_invalid_tests(self):
+        rows = {i: dict(QK_Net_Contrast_P=p, Hap_Test_Status=status) for i, (p, status) in
+                enumerate([(0.04, "OK"), (0.8, "OK"), (1e-20, "PARTIAL_ALIAS")])}
+        self.assertEqual(integration.global_haplotype_fdr(rows), {0: .08, 1: .8})
+        self.assertEqual(integration.priority_class(False, .04, .08, 2, 1), "Novel_Strong_TierB")
+        self.assertEqual(integration.priority_class(False, .01, .02, 2, 1), "Novel_Star_TierA")
+        self.assertEqual(integration.priority_class(False, .01, None, 2, 1), "Novel_Strong_TierB")
+
+    def test_consensus_to_publication(self):
+        d, out = self.d, self.out
+        qc = out / "Stage01_GenotypeQC/qc_metrics.json"
+        qc.parent.mkdir()
+        qc.write_text(json.dumps(dict(n_samples=100, n_snps_M=1000000, m_eff=500000,
+            variant_max_missing_geno=.25, random_seed=2026, panel30k_snps=30000,
+            bonf_p=5e-8, p_eff=1e-7, sugg_p=1e-6)))
+        (d / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\nx\t10\t0.01\t0.1\n")
+        (d / "geno.bim").write_text("1 x 0 200000 A T\n")
+        hdr = "SNP\tCHR\tBP\tP\tMODEL\tSTAT\n"
+        for key, model in (("a", "gemma_lmm"), ("b", "blink")):
+            (d / key).write_text(hdr + f"x\t1\t200000\t1e-10\t{model}\t6\n")
+        self.call("stage08/build_qtl_consensus.py", "--config", self.cfg, "--qc-json", qc,
+                  "--var-stats", "stats", "--bfile", "geno", "--camp-a-sigs", "a",
+                  "--camp-b-sigs", "b", "--out-master", "master", "--out-windows", "win",
+                  "--out-bed", "intervals", "--out-epi-pairs", "epi", "--out-env-peaks", "env")
+        qid = table(d / "master")[0]["QTL_ID"]
+        (d / "ph").write_text("{}")
+        (d / "lambda").write_text("Trait\tModel\tCount_Match\tLambda_Gate(0.85-1.15)\n" +
+                                 "".join(f"{t}\tgemma_lmm\tPASS\tPASS\n" for t in self.traits))
+        (d / "strat").write_text("QTL_ID\tGene_ID\tSubpop_Stratum\n")
+        (d / "cc").write_text("CompleteCase_Status\n")
+        (d / "cond").write_text("Status\nFAILED_GEMMA\n")
+        (d / "genes").write_text("QTL_ID\tGene_ID\tKnown_Symbol\tEvidence_Dimensions_Met\tMax_PIP\tN_High_Mod\tCHR\tStart\tEnd\n"
+                                 f"{qid}\tG\t-\t2\t0.5\t1\t1\t190000\t210000\n")
+        for t in self.traits:
+            base = out / "traits" / t / "no_bpea"
+            s12 = base / "Stage12_Final_Delivery"
+            con = base / "Stage11_Gene_Haplotype_Valid/Top_Gene_Haplotype_Contrasts.tsv"
+            con.parent.mkdir(parents=True)
+            # Include an extra estimable anchor even though it is absent from the top genes.
+            con.write_text("QTL_ID\tGene_ID\tHap_Test_Status\tQK_Net_Contrast_P\n"
+                           f"{qid}\tG\tOK\t0.04\nAnchor\tother\tOK\t0.8\n")
+            master = s12 / "Master_QTL_Consensus_with_Genes.tsv"
+            self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg, "--master-qtl",
+                      "master", "--top-genes", "genes", "--strat-haps", "strat", "--qc-json", qc,
+                      "--pheno-json", "ph", "--lambda-qc", "lambda", "--out-master", master,
+                      "--out-top", s12 / "Top_Candidate_Genes_Per_QTL.tsv", "--out-strat",
+                      s12 / "Top_Gene_Haplotypes_Stratified.tsv", "--out-manifest", s12 / "run_manifest.json")
+            report = s12 / "Final_Integrated_GWAS_Report.md"
+            self.call("stage12/write_final_report.py", "--manifest", s12 / "run_manifest.json", "--master-qtl", master,
+                      "--top-genes", "genes", "--depth-audit", "depth", "--complete-case", "cc",
+                      "--cond-lmm", "cond", "--hap-contrasts", con, "--trait", t, "--out-md", report)
+            self.assertIn("FAILED_GEMMA=1", report.read_text())
+        master = out / "ALL40_Master_QTL_Summary.no_bpea.tsv"
+        self.call("stage12/aggregate_all_traits.py", "--traits-dir", out / "traits",
+                  "--traits-csv", ",".join(self.traits), "--downstream-tag", "no_bpea",
+                  "--out-qtl", master, "--out-summary", out / "ALL40_Pipeline_Summary.no_bpea.tsv")
+        robust = out / "ALL40_Tier_Robustness.no_bpea.tsv"
+        self.call("stage14/audit_robustness.py", "--master-qtl", master, "--lambda-qc", "lambda",
+                  "--out-tsv", robust)
+        self.assertEqual(len(table(robust)), 2)
+        wb = openpyxl.Workbook()
+        wb.active.title = "汇总"
+        wb.active.append(["Name"])
+        wb.save(d / "test.xlsx")
+        self.call("downstream/integrate_known_genes_and_candidates.py", "--pipeline-dir", d,
+                  "--known-xlsx", "test.xlsx", "--trait-meta", "meta.csv")
+        integ = out / "Downstream_Integration/no_bpea"
+        top = table(integ / "02_TopCandidates_Annotated_Full.tsv")
+        self.assertEqual([float(r["QK_FDR_Global"]) for r in top], [.08, .08])
+        self.assertTrue(all(r["Priority_Class"] == "Novel_Strong_TierB" for r in top))
+        self.assertEqual(table(integ / "04_Pleiotropic_QTL_Hotspots.tsv")[0]["N_Trait_Families"], "1")
+        pub = out / "Stage13_Publication_Synthesis/no_bpea"
+        m2, m4 = pub / "02_Phenome_Pleiotropy_Map", pub / "04_Subpop_Evolution_and_Pyramiding"
+        m3 = pub / "03_Star_Locus_DeepDive_Panels"
+        m3.mkdir(parents=True)
+        (m3 / "DeepDive_Panels_Manifest.tsv").write_text("Type\n")
+        m2.mkdir(parents=True)
+        m4.mkdir()
+        (m2 / "Pleiotropy_Synergy_vs_Tradeoff_Matrix.tsv").write_text("Hotspot_ID\nh\n")
+        (m4 / "Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv").write_text("Trait\n")
+        (m4 / "Top20_Elite_Breeding_Parents_Per_Trait.tsv").write_text("Trait\n")
+        self.call("stage13/s13_part3_tables_and_methods.py", "--pipeline-dir", d)
+        m6 = pub / "06_Paper_Ready_Delivery"
+        methods = (m6 / "Methods_Draft_CN_and_EN.md").read_text()
+        self.assertIn("Tier 1 (n = 2)", methods)
+        self.assertIn("0 catalog-unmatched Tier A", methods)
+        self.assertIn("r² ≥ 0.6", methods)
+        book = openpyxl.load_workbook(next(m6.glob("*.xlsx")), read_only=True)
+        self.assertEqual(len(book.sheetnames), 6)
+        self.assertEqual(book.worksheets[2].max_row, 3)
+        book.close()

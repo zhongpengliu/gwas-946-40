@@ -74,6 +74,7 @@ record("runtime", "r_libs_dir", rlibs_dir.is_dir(), str(rlibs_dir))
 for label, cmd in [
     ("snakemake", [rt["snakemake_bin"], "--version"]),
     ("host_python", [rt["host_python"], "--version"]),
+    ("host_statistics", [rt["host_python"], "-c", "import numpy, scipy.stats, yaml; print(numpy.__version__, scipy.__version__)"]),
     ("host_plink", [rt["host_plink"], "--version"]),
     ("bpea", [rt["bpea_bin"], "--version"]),
 ]:

@@ -43,7 +43,7 @@ if M_SW.get("magma", True):
             fam = f"{S01_OUT}/{PRE}.final_clean.fam",
             annot = f"{S07_SHARED}/magma_ann.genes.annot",
             gwas = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
-            qc_json = f"{S01_OUT}/qc_metrics.json",
+            trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         output:
             genes_out = f"{T_S07}/magma.{{trait}}.genes.out",
             fdr_tsv = f"{T_S07}/magma.{{trait}}.genes.fdr.tsv",
@@ -51,7 +51,6 @@ if M_SW.get("magma", True):
             trait = TRAIT_REGEX,
         params:
             outdir = T_S07,
-            trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         log:
             f"{LOG_DIR}/stage07/s07_magma_{{trait}}.log",
         benchmark:
@@ -65,14 +64,20 @@ if M_SW.get("magma", True):
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
-            if [ -s "{params.trait_file}" ]; then
-                N_SAMP=$(awk '$2 != "NA" && $2 != "NaN" && $2 != "nan" && $2 != "" {{n++}} END{{print n+0}}' "{params.trait_file}")
-            else
-                N_SAMP=0
-            fi
-            if [ "$N_SAMP" -lt 15 ]; then
-                N_SAMP=$({HOST_PY} -c "import json; print(json.load(open('{input.qc_json}'))['n_samples'])")
-            fi
+            # Never substitute the whole panel when a phenotype is missing or underpowered.
+            N_SAMP=$(awk '
+                NR==FNR {{ if (seen[$2]++) exit 1; n++; next }}
+                NF!=2 || !($1 in seen) || used[$1]++ {{exit 1}}
+                {{rows++}}
+                $2 !~ /^(NA|NaN|nan)$/ {{
+                    if ($2 !~ /^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$/) exit 1
+                    valid++
+                }}
+                END {{if (n != rows || valid < 15) exit 1; print valid}}
+            ' "{input.fam}" "{input.trait_file}") || {{
+                echo "Invalid or insufficient phenotype panel for {wildcards.trait}" >&2
+                exit 1
+            }}
             awk 'BEGIN{{OFS="\t"; print "SNP","P"}} NR>1 && $8!="NA" {{print $1, $8}}' {input.gwas} > {params.outdir}/magma_pval.tsv
             {SING} magma --bfile {S01_OUT}/{PRE}.final_clean \
                 --gene-annot {input.annot} \

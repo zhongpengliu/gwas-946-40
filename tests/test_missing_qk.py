@@ -1,0 +1,90 @@
+"""Regression tests for Stage 09 complete-case GEMMA and VCF alignment."""
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from workflow.scripts.stage09 import audit_lead_peaks as audit
+
+
+class CompleteCaseTest(unittest.TestCase):
+    def setUp(self):
+        self.group = np.repeat([0.0, 1.0], 100)
+        self.q = np.column_stack((np.ones(200), self.group))
+        self.x = np.array([0.] * 90 + [2.] * 10 + [0.] * 10 + [2.] * 90)
+        self.y = 10 * self.group + np.tile(np.arange(10) - 4.5, 20)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.kin = self.tmp / 'K'
+        self.cov = self.tmp / 'Q'
+
+    def fit(self, x, y):
+        return audit.complete_case([], self.tmp, self.kin, self.cov, self.q,
+                                   "Chr1__100", "A", "T", x, y)
+
+    def test_non_estimable_returns_na(self):
+        for x in (self.group, np.zeros(200)):
+            self.assertEqual(self.fit(x, self.y), (200, "NOT_ESTIMABLE", "NA", "NA", "NA"))
+        self.assertEqual(self.fit(self.x, self.group)[1], "ZERO_RESIDUAL_VARIANCE")
+        self.assertEqual(self.fit(self.x, np.full(200, np.nan))[1], "INSUFFICIENT_N")
+
+    @patch.object(audit.subprocess, "run")
+    def test_failed_gemma_and_dropped_samples(self, run):
+        run.return_value.returncode = 1
+        run.return_value.stdout = "fixture"
+        self.assertEqual(self.fit(self.x, self.y)[1:], ("FAILED_GEMMA", "NA", "NA", "NA"))
+
+        def fake(cmd, **kwargs):
+            out = Path(cmd[cmd.index("-outdir") + 1])
+            self.assertEqual((out / "pheno.txt").read_text().splitlines()[:2], ["NA", "NA"])
+            (out / "cc.assoc.txt").write_text("rs\nChr1__100\n")
+            return subprocess.CompletedProcess(cmd, 0, "number of analyzed individuals = 200")
+        run.side_effect = fake
+        self.x[0] = np.nan
+        self.y[1] = np.nan
+        self.assertEqual(self.fit(self.x, self.y)[:2], (198, "SAMPLE_COUNT_MISMATCH"))
+
+    def test_effect_alleles(self):
+        self.assertEqual(audit.oriented_result("A", "T", 1., 0.1, 0.5, "A", "T"), ("OK", -1., 0.1, 0.5))
+        self.assertEqual(audit.oriented_result("A", "C", 1., 0.1, 0.5, "A", "T")[0], "ALLELE_MISMATCH")
+        self.assertEqual(audit.oriented_result("T", "A", 1., 0.1, float('nan'), "A", "T")[0], "INVALID_ESTIMATE")
+
+    @patch.object(audit.subprocess, "run")
+    def test_vcf_exact_id_order_and_failures(self, run):
+        args = ([], "input.vcf.gz", "Chr1__1", "Chr1", "1", ["a", "b"])
+        run.return_value.stdout = ("Chr1__1_2\tA\tG\ta\t1/1\t9\n"
+                                   "Chr1__1\tA\tT\tb\t1|0\t6\n"
+                                   "Chr1__1\tA\tT\ta\t0/0\t.\n")
+        ref, alt, x, depths = audit.query_lead(*args)
+        self.assertEqual((ref, alt, x.tolist(), depths), ("A", "T", [0, 1], [6]))
+        run.return_value.stdout = ""
+        with self.assertRaises(ValueError):
+            audit.query_lead(*args)
+        run.side_effect = subprocess.CalledProcessError(1, "bcftools")
+        with self.assertRaises(subprocess.CalledProcessError):
+            audit.query_lead(*args)
+
+    @unittest.skipUnless(shutil.which("gemma"), "requires GEMMA on PATH")
+    def test_real_gemma_structure_and_true_effect(self):
+        x = self.x.copy()
+        x[:30] = np.nan
+        z = np.random.default_rng(42).normal(size=(200, 500))
+        kin = z @ z.T / 500 + np.outer(self.group - 0.5, self.group - 0.5)
+        np.savetxt(self.kin, kin)
+        np.savetxt(self.cov, self.q)
+        # Strong pooled correlation is entirely attributable to group.
+        self.assertGreater(np.corrcoef(self.x, self.y)[0, 1], 0.6)
+        n, status, beta, se, pv = self.fit(x, self.y)
+        self.assertEqual((n, status), (170, "OK"))
+        self.assertAlmostEqual(beta, 0., places=3)
+        self.assertGreater(se, 0.)
+        self.assertGreater(pv, 0.95)
+        n, status, beta, se, pv = self.fit(x, self.y + 3 * self.x)
+        self.assertEqual((n, status), (170, "OK"))
+        self.assertAlmostEqual(beta, 3., places=3)
+        self.assertLess(pv, 1e-6)

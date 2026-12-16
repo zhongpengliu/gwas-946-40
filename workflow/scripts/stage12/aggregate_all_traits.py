@@ -20,6 +20,8 @@ def parse_args():
 def main():
     args = parse_args()
     traits = [t.strip() for t in args.traits_csv.split(",") if t.strip()]
+    if not traits or len(set(traits)) != len(traits):
+        raise ValueError("Expected a nonempty list of unique traits")
     tdir = Path(args.traits_dir)
 
     all_qtl_rows = []
@@ -32,10 +34,17 @@ def main():
         g_file = s12 / "Top_Candidate_Genes_Per_QTL.tsv"
         r_file = s12 / "Final_Integrated_GWAS_Report.md"
 
+        for required in (m_file, g_file, r_file):
+            if not required.is_file():
+                raise FileNotFoundError(required)
         t1 = t2 = t3 = 0
         if m_file.is_file():
             with m_file.open(newline="", encoding="utf-8") as fh:
                 rd = csv.DictReader(fh, delimiter="\t")
+                if not {"Regional_Tier", "Model_Lead_r2", "Evidence_Tier"}.issubset(rd.fieldnames or []):
+                    raise ValueError(f"Outdated QTL summary: {m_file}")
+                if qtl_hdr is not None and qtl_hdr[1:] != rd.fieldnames:
+                    raise ValueError(f"Inconsistent QTL schema: {m_file}")
                 if qtl_hdr is None and rd.fieldnames:
                     qtl_hdr = ["Trait"] + list(rd.fieldnames)
                 for row in rd:
@@ -97,6 +106,8 @@ def main():
         rec["Other"] = len(sub) - sum(rec[st] for st in ld_statuses)
         ct_rows.append(rec)
     ct_path = out_q.parent / (out_q.stem.replace("Master_QTL_Summary", "Tier_x_LD_CrossTab") + ".tsv")
+    if ct_path == out_q:
+        ct_path = out_q.with_suffix(".tier_ld.tsv")
     tmp_ct = Path(str(ct_path) + ".tmp")
     with tmp_ct.open("w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=["Evidence_Tier", "Total"] + ld_statuses + ["Other"], delimiter="\t")

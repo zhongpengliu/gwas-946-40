@@ -5,6 +5,8 @@
 
 rule s09_susie_inf_finemap:
     input:
+        trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
+        impl = f"{SCRIPTS}/stage09/run_susie_inf_psd.py",
         windows = f"{T_S08}/tier12_windows.tsv",
         gwas = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
@@ -26,7 +28,6 @@ rule s09_susie_inf_finemap:
         meansq = config["finemapping"]["meansq"],
         min_maf = config["finemapping"]["min_maf"],
         outdir = f"{T_S09}/susie_inf",
-        trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
     log:
         f"{LOG_DIR}/stage09/s09_susie_inf_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
@@ -44,7 +45,7 @@ rule s09_susie_inf_finemap:
         {HOST_PY} {SCRIPTS}/stage09/run_susie_inf_psd.py \
             --windows-tsv {input.windows} --gwas-tsv {input.gwas} \
             --bfile {S01_OUT}/{PRE}.final_clean --qc-json {input.qc_json} \
-            --trait-file "{params.trait_file}" \
+            --trait-file "{input.trait_file}" \
             --susie-dir {params.susie_dir} --plink {HOST_PLINK} \
             --L {params.L} --coverage {params.cov} --purity {params.pur} \
             --method {params.method} --meansq {params.meansq} --min-maf {params.min_maf} \
@@ -86,7 +87,12 @@ rule s09_local_ldblock:
 rule s09_lead_depth_and_complete_case:
     input:
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
+        impl = f"{SCRIPTS}/stage09/audit_lead_peaks.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
+        raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
+        kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
+        q_gemma = f"{S03_OUT}/covariates/q_gemma.txt",
+        gwas_gemma = f"{S04_STD}/gemma_lmm.{{trait}}.gwas.tsv",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
         phe = f"{S02_OUT}/traits.clean.tsv",
     output:
@@ -107,9 +113,11 @@ rule s09_lead_depth_and_complete_case:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.depth}) $(dirname {log})
+        export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1
         {HOST_PY} {SCRIPTS}/stage09/audit_lead_peaks.py \
             --master-qtl {input.master} --raw-vcf {input.raw_vcf} \
             --clean-fam {input.fam} --pheno-tsv {input.phe} \
+            --kin {input.kin} --q-gemma {input.q_gemma} --gwas-gemma {input.gwas_gemma} \
             --primary-trait {wildcards.trait} --sif {SIF} --bind {BIND} \
             --out-depth {output.depth} --out-cc {output.cc} > {log} 2>&1
         """

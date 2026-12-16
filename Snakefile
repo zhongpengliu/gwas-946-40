@@ -1,5 +1,5 @@
 # ============================================================================
-# Rice 946 Multi-Trait End-to-End GWAS Pipeline (v3.3 Architecture, Stage 00 -> 12)
+# Rice 946 Multi-Trait End-to-End GWAS Pipeline (v3.4, Stages 00-12 and 14, publication Stage 13 via Slurm)
 # Shared Stage 01-04 & DBs | Per-Trait Isolated Stage 05-12
 # ============================================================================
 
@@ -18,6 +18,7 @@ include: "workflow/rules/stage09_statistical_finemap.smk"
 include: "workflow/rules/stage10_functional_multiomics.smk"
 include: "workflow/rules/stage11_gene_haplotype_valid.smk"
 include: "workflow/rules/stage12_final_delivery.smk"
+include: "workflow/rules/stage14_robustness.smk"
 
 localrules: all, target_qc, target_stage04, target_gwas, target_consensus
 
@@ -29,6 +30,7 @@ rule all:
         expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_manhattan.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
         f"{OUT}/ALL40_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
         f"{OUT}/ALL40_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
+        f"{OUT}/ALL40_Tier_Robustness.{DOWNSTREAM_TAG}.tsv",
 
 
 rule target_qc:
