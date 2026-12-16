@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import csv
+import json
 import math
 import re
 import urllib.parse
@@ -40,7 +41,7 @@ def main():
     known = gcfg.get("known_hd_genes", {}) or {}
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
-    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tMax_PIP\tIn_95CS\tMAGMA_P\tMAGMA_FDR\tN_High_Mod\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
+    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_95CS\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
     if not windows:
         for op in (args.out_all, args.out_top):
             t = Path(op + ".tmp"); t.parent.mkdir(parents=True, exist_ok=True); t.write_text(hdr_all, encoding="utf-8"); t.replace(op)
@@ -85,7 +86,19 @@ def main():
                     target_genes[(qid, g["Gene_ID"])] = (g, wname)
                     win_gene_map[g["Gene_ID"]].add(qid)
 
-    # Index SuSiE PIPs by (CHR, POS)
+    # Load SuSiE window convergence map from susie_summary.json if present alongside susie_all_pips.tsv
+    win_conv_map: dict[str, bool] = {}
+    sum_json_p = Path(args.susie_pips).parent / "susie_summary.json"
+    if sum_json_p.is_file():
+        try:
+            for item in json.loads(sum_json_p.read_text(encoding="utf-8")):
+                wn = item.get("window", "")
+                if wn:
+                    win_conv_map[wn] = (item.get("status") == "OK" and bool(item.get("converged", False)))
+        except Exception:
+            pass
+
+    # Index SuSiE PIPs by (CHR, POS), preserving explicit per-SNP convergence flag
     pips_by_chr = defaultdict(list)
     with open(args.susie_pips, newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
@@ -94,7 +107,17 @@ def main():
                 pos = int(float(r["POS"]))
                 pip = float(r["PIP"])
                 in_cs = bool(r.get("cs_id", "").strip())
-                pips_by_chr[ch].append((pos, pip, in_cs))
+                wn = r.get("window", "")
+                conv_col = r.get("converged", "").strip().lower()
+                if conv_col in ("no", "false", "0"):
+                    is_conv = False
+                elif conv_col in ("yes", "true", "1"):
+                    is_conv = True
+                elif wn in win_conv_map:
+                    is_conv = win_conv_map[wn]
+                else:
+                    is_conv = True
+                pips_by_chr[ch].append((pos, pip, in_cs, is_conv))
             except Exception:
                 continue
     for ch in pips_by_chr:
@@ -178,23 +201,47 @@ def main():
 
         idxs = pos_index.get(ch, [])
         i0, i1 = bisect.bisect_left(idxs, lo), bisect.bisect_right(idxs, hi)
-        max_pip, in_cs = 0.0, "No"
-        for _, pv, cs_flag in pips_by_chr.get(ch, [])[i0:i1]:
-            if pv > max_pip:
-                max_pip = pv
-            if cs_flag:
-                in_cs = "Yes"
+        max_pip_conv, in_cs_conv = 0.0, "No"
+        max_pip_raw = 0.0
+        saw_conv, saw_unconv = False, False
+        for _, pv, cs_flag, is_conv in pips_by_chr.get(ch, [])[i0:i1]:
+            if pv > max_pip_raw:
+                max_pip_raw = pv
+            if is_conv:
+                saw_conv = True
+                if pv > max_pip_conv:
+                    max_pip_conv = pv
+                if cs_flag:
+                    in_cs_conv = "Yes"
+            else:
+                saw_unconv = True
+
+        # Non-converged SuSiE windows NEVER earn Dim1 formal PIP/CS points!
+        if saw_conv:
+            susie_conv_lbl = "Yes"
+            max_pip = max_pip_conv
+            in_cs = in_cs_conv
+        elif saw_unconv or (wname in win_conv_map and not win_conv_map[wname]):
+            susie_conv_lbl = "No"
+            max_pip = max_pip_raw
+            in_cs = "No(Unconverged)"
+        else:
+            susie_conv_lbl = "NA"
+            max_pip = 0.0
+            in_cs = "No"
 
         mp = magma_p.get(gid, 1.0)
         mfdr = magma_fdr.get(gid, 1.0)
+        magma_fdr_sig = "Yes" if mfdr < 0.05 else "No"
         fsnps = func_snps_by_gene.get(gid, set())
         n_hm = len(fsnps)
         f_mlm_p = min((mlm_p_map.get(s, 1.0) for s in fsnps), default=1.0)
         rp_rk, rp_sc = rp_best.get((qid, gid), (999999, 0.0))
 
         is_te = g["Is_TE"]
-        d1 = 1 if (is_te == "No" and (in_cs == "Yes" or max_pip >= d1_pip)) else 0
+        d1 = 1 if (is_te == "No" and susie_conv_lbl == "Yes" and (in_cs == "Yes" or max_pip >= d1_pip)) else 0
         d2 = 1 if (is_te == "No" and mp < d2_mag) else 0
+        d2_strict = 1 if (is_te == "No" and mfdr < 0.05) else 0
         d3 = 1 if (is_te == "No" and n_hm >= 1 and f_mlm_p < d3_mlm) else 0
         d4 = 1 if (is_te == "No" and rp_rk <= d4_top and rp_sc >= d4_sc) else 0
         dims = d1 + d2 + d3 + d4
@@ -202,12 +249,15 @@ def main():
         all_rows.append({
             "QTL_ID": qid, "Window": wname, "CHR": ch, "Gene_ID": gid, "Known_Symbol": known.get(gid, "-"),
             "Start": g["Start"], "End": g["End"], "Strand": g["Strand"], "Is_TE": is_te,
-            "Max_PIP": max_pip, "In_95CS": in_cs, "MAGMA_P": mp, "MAGMA_FDR": mfdr, "N_High_Mod": n_hm, "Func_Var_MLM_P": f_mlm_p,
+            "SuSiE_Converged": susie_conv_lbl, "Max_PIP": max_pip, "In_95CS": in_cs,
+            "MAGMA_P": mp, "MAGMA_FDR": mfdr, "MAGMA_FDR_Sig": magma_fdr_sig,
+            "N_High_Mod": n_hm, "Func_Var_MLM_P": f_mlm_p,
             "RicePilaf_Rank": rp_rk if rp_rk < 999999 else "NA", "RicePilaf_Score": rp_sc,
-            "Dim1": d1, "Dim2": d2, "Dim3": d3, "Dim4": d4, "Evidence_Dimensions_Met": dims, "MSU7_Note": g["Note"],
+            "Dim1": d1, "Dim2": d2, "Dim2_Strict_FDR": d2_strict, "Dim3": d3, "Dim4": d4,
+            "Evidence_Dimensions_Met": dims, "MSU7_Note": g["Note"],
         })
 
-    all_rows.sort(key=lambda r: (r["QTL_ID"], 0 if r["Is_TE"] == "No" else 1, -r["Evidence_Dimensions_Met"], -r["Max_PIP"], r["MAGMA_P"], -r["RicePilaf_Score"]))
+    all_rows.sort(key=lambda r: (r["QTL_ID"], 0 if r["Is_TE"] == "No" else 1, -r["Evidence_Dimensions_Met"], -(r["Max_PIP"] if r["SuSiE_Converged"] == "Yes" else 0.0), r["MAGMA_P"], -r["RicePilaf_Score"]))
 
     def dump_rows(path: str, recs: list[dict]):
         tmp = Path(path + ".tmp")
@@ -217,10 +267,13 @@ def main():
             for r in recs:
                 fh.write("\t".join(map(str, [
                     r["QTL_ID"], r["Window"], r["CHR"], r["Gene_ID"], r["Known_Symbol"],
-                    r["Start"], r["End"], r["Strand"], r["Is_TE"], f"{r['Max_PIP']:.4f}", r["In_95CS"],
-                    f"{r['MAGMA_P']:.4e}", f"{r['MAGMA_FDR']:.4e}", r["N_High_Mod"], f"{r['Func_Var_MLM_P']:.4e}",
+                    r["Start"], r["End"], r["Strand"], r["Is_TE"], r["SuSiE_Converged"],
+                    f"{r['Max_PIP']:.4f}", r["In_95CS"],
+                    f"{r['MAGMA_P']:.4e}", f"{r['MAGMA_FDR']:.4e}", r["MAGMA_FDR_Sig"],
+                    r["N_High_Mod"], f"{r['Func_Var_MLM_P']:.4e}",
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
-                    r["Dim1"], r["Dim2"], r["Dim3"], r["Dim4"], r["Evidence_Dimensions_Met"], r["MSU7_Note"]
+                    r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],
+                    r["Evidence_Dimensions_Met"], r["MSU7_Note"]
                 ])) + "\n")
         tmp.replace(path)
 

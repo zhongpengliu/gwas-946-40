@@ -45,9 +45,9 @@ def main():
 
     # Graceful empty fallback (0 Tier 1/2 windows)
     if not windows:
-        Path(str(all_pips) + ".tmp").write_text("window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\n", encoding="utf-8")
+        Path(str(all_pips) + ".tmp").write_text("window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\n", encoding="utf-8")
         Path(str(all_pips) + ".tmp").replace(all_pips)
-        Path(str(all_cs) + ".tmp").write_text("window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\n", encoding="utf-8")
+        Path(str(all_cs) + ".tmp").write_text("window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n", encoding="utf-8")
         Path(str(all_cs) + ".tmp").replace(all_cs)
         Path(str(sum_json) + ".tmp").write_text("[]\n", encoding="utf-8")
         Path(str(sum_json) + ".tmp").replace(sum_json)
@@ -90,20 +90,25 @@ def main():
             gwas_idx[row["SNP"]] = {"CHR": row["CHR"], "BP": row["BP"], "A1": row["A1"], "BETA": beta, "SE": se, "z": beta / se}
 
     # Compute deterministic input-file & parameter fingerprint components for cache validation
-    def file_stamp(fp: str) -> str:
+    def file_stamp(fp: str, content_hash: bool = False) -> str:
         if not fp or not Path(fp).is_file():
             return "NONE"
-        st_f = Path(fp).stat()
-        return f"{Path(fp).resolve()}:{st_f.st_size}:{int(st_f.st_mtime)}"
+        p_obj = Path(fp)
+        st_f = p_obj.stat()
+        if content_hash and st_f.st_size <= 50 * 1024 * 1024:
+            chash = hashlib.sha256(p_obj.read_bytes()).hexdigest()[:16]
+            return f"{p_obj.resolve()}:{st_f.st_size}:{chash}"
+        return f"{p_obj.resolve()}:{st_f.st_size}:{st_f.st_mtime_ns}"
 
     sample_hash = hashlib.sha256(
         "\n".join(f"{fid}:{iid}" for fid, iid in non_miss_iids).encode("utf-8")
     ).hexdigest()[:16] if non_miss_iids else "ALL_FAM"
     global_fp_parts = {
+        "schema_ver": "v2_strict_conv_gate",
         "gwas": file_stamp(args.gwas_tsv),
         "bim": file_stamp(args.bfile + ".bim"),
         "bed": file_stamp(args.bfile + ".bed"),
-        "trait_file": file_stamp(args.trait_file),
+        "trait_file": file_stamp(args.trait_file, content_hash=True),
         "n_samples": int(n_samples),
         "sample_hash": sample_hash,
         "L": int(args.L),
@@ -115,8 +120,8 @@ def main():
     }
 
     summaries = []
-    pip_lines = ["window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\n"]
-    cs_lines = ["window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\n"]
+    pip_lines = ["window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\n"]
+    cs_lines = ["window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n"]
 
     for w in windows:
         wname, qid, ch, st, en = w["name"], w["QTL_ID"], int(w["chrom"]), int(w["start"]), int(w["end"])
@@ -129,13 +134,17 @@ def main():
         win_fp_payload = dict(global_fp_parts, window=wname, qtl_id=qid, chrom=ch, start=st, end=en)
         expected_fp = hashlib.sha256(json.dumps(win_fp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
 
-        # Resume cache ONLY when input/parameter fingerprint matches exactly
+        # Resume cache ONLY when input/parameter fingerprint matches AND previous run cleanly converged (status == "OK")
         if meta_p.is_file() and w_pip_p.is_file() and w_cs_p.is_file():
             try:
                 cached_meta = json.loads(meta_p.read_text(encoding="utf-8"))
             except Exception:
                 cached_meta = {}
-            if cached_meta.get("cache_fingerprint") == expected_fp and cached_meta.get("status") in ("OK", "NOT_CONVERGED"):
+            if (
+                cached_meta.get("cache_fingerprint") == expected_fp
+                and cached_meta.get("status") == "OK"
+                and cached_meta.get("converged") is True
+            ):
                 summaries.append(cached_meta)
                 with w_pip_p.open() as f:
                     f.readline()
@@ -207,6 +216,7 @@ def main():
             LD = 0.5 * (LD + LD.T)
             np.fill_diagonal(LD, 1.0)
 
+            used_maxiter = 100
             fit = si.susie(
                 z,
                 float(args.meansq),
@@ -218,40 +228,76 @@ def main():
                 est_sigmasq=True,
                 est_tausq=True,
                 method=args.method,
-                maxiter=100,
+                maxiter=used_maxiter,
                 PIP_tol=1e-3,
                 verbose=False,
             )
+            converged = bool(fit.get("converged", False))
+            # Automatic independent retry with maxiter=300 if initial fit did not converge
+            if not converged:
+                used_maxiter = 300
+                print(f"[Stage09 SuSiE-inf RETRY] Window {wname} ({qid}) did not converge in 100 iters -> retrying maxiter=300.")
+                fit = si.susie(
+                    z,
+                    float(args.meansq),
+                    int(n_samples),
+                    int(args.L),
+                    LD=LD,
+                    pi0=None,
+                    est_ssq=True,
+                    est_sigmasq=True,
+                    est_tausq=True,
+                    method=args.method,
+                    maxiter=used_maxiter,
+                    PIP_tol=1e-3,
+                    verbose=False,
+                )
+                converged = bool(fit.get("converged", False))
+
             pip_mat = np.asarray(fit["PIP"], dtype=np.float64)
             pip = 1.0 - np.prod(1.0 - pip_mat, axis=1)
             cs_list = si.cred(pip_mat, coverage=args.coverage, purity=args.purity, LD=LD, dedup=True)
 
+            conv_str = "Yes" if converged else "No"
             cs_of = [""] * len(pip)
             for c_idx, cs_snps in enumerate(cs_list, 1):
                 for s_idx in cs_snps:
                     cs_of[s_idx] = f"CS{c_idx}"
-                    sid, gm = meta_list[s_idx]
-                    cs_lines.append(f"{wname}\t{qid}\tCS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[s_idx]:.6g}\t{z[s_idx]:.6g}\n")
+                    if converged:
+                        sid, gm = meta_list[s_idx]
+                        cs_lines.append(f"{wname}\t{qid}\tCS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[s_idx]:.6g}\t{z[s_idx]:.6g}\t{conv_str}\n")
 
             with w_pip_p.open("w", encoding="utf-8") as fp, w_cs_p.open("w", encoding="utf-8") as fc:
-                fp.write("SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\n")
-                fc.write("cs_id\tSNP\tCHR\tPOS\tPIP\tz\n")
+                fp.write("SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\n")
+                fc.write("cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n")
                 for j, (sid, gm) in enumerate(meta_list):
-                    row_str = f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}\t{pip[j]:.6g}\t{cs_of[j]}\n"
+                    # Formal aggregate PIPs/CS exclude non-converged CS assignments; raw values preserved for audit
+                    formal_cs = cs_of[j] if converged else ""
+                    row_str = f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\n"
                     fp.write(row_str)
                     pip_lines.append(f"{wname}\t{qid}\t{row_str}")
-                    if cs_of[j]:
-                        fc.write(f"{cs_of[j]}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}\n")
+                    if converged and cs_of[j]:
+                        fc.write(f"{cs_of[j]}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}\t{conv_str}\n")
 
-            converged = bool(fit.get("converged", False))
+            if not converged:
+                # Preserve unconverged raw credible sets strictly in a separate audit file
+                audit_cs_p = wout / "credible_sets_unconverged_audit.tsv"
+                with audit_cs_p.open("w", encoding="utf-8") as fa:
+                    fa.write("cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\n")
+                    for j, (sid, gm) in enumerate(meta_list):
+                        if cs_of[j]:
+                            fa.write(f"{cs_of[j]}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}\tNo\n")
+
             win_status = "OK" if converged else "NOT_CONVERGED"
             if not converged:
-                print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) did not converge within maxiter=100.")
+                print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) failed to converge even after maxiter={used_maxiter}; excluded from formal Dim1 CS scoring.")
             meta = {
                 "window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
                 "n_samples": int(n_samples), "n_snps": len(pip), "n_flipped_alleles": n_flipped,
-                "n_credible_sets": len(cs_list), "max_pip": float(np.max(pip)),
-                "converged": converged,
+                "n_credible_sets": len(cs_list) if converged else 0,
+                "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
+                "max_pip": float(np.max(pip)),
+                "converged": converged, "maxiter_used": used_maxiter,
                 "sigmasq": float(fit.get("sigmasq", float("nan"))), "tausq": float(fit.get("tausq", float("nan"))),
                 "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
             }

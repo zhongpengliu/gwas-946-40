@@ -433,7 +433,7 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
             if k not in qtl_novel_gid:
                 qtl_novel_gid[k] = nr["Gene_ID"]
 
-    # 4A. Subspecies allele frequency & Fst for all 246 Tier 1/2 QTLs
+    # 4A. Subspecies allele frequency & Fst for all Tier 1/2 QTLs
     diff_rows = []
     for q in tier12_qtls:
         t = q["Trait"]
@@ -527,7 +527,7 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
     ax.set_ylim(-0.03, 1.03)
     ax.set_xlabel("Allele Frequency in Indica (n = {})".format(len(ind_ids)), fontsize=10.5, fontweight="bold")
     ax.set_ylabel("Allele Frequency in Japonica (n = {})".format(len(jap_ids)), fontsize=10.5, fontweight="bold")
-    ax.set_title("Subspecies Differentiation of 246 Tier 1/2 QTL Lead Alleles (Indica vs. Japonica)", fontsize=11.5, fontweight="bold", pad=10)
+    ax.set_title("Subspecies Differentiation of {} Tier 1/2 QTL Lead Alleles (Indica vs. Japonica)".format(len(diff_rows)), fontsize=11.5, fontweight="bold", pad=10)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="white")
@@ -556,6 +556,7 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
     pyramiding_scores["Z编号"] = [meta_idx.loc[i, "Z编号"] if i in meta_idx.index else "" for i in geno_df.index]
 
     top_parents_rows = []
+    cv_audit_rows = []
     fig, axes = plt.subplots(2, 3, figsize=(15.5, 9.2), dpi=300)
 
     for idx_t, (t, title_en, direction) in enumerate(breed_targets):
@@ -614,8 +615,11 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
         slope, intercept, r_val, p_val, _ = stats.linregress(df_p["fav_scaled"], df_p["y"])
 
         # 5-fold out-of-fold cross-validation of favorable allele direction & linear slope
-        # (Note: QTL discovery itself was performed on the full panel; CV evaluates direction/slope optimism)
+        # (Note: QTL discovery itself was performed on the full panel; CV evaluates direction/slope stability,
+        #  NOT independent out-of-sample breeding accuracy. Signed R2 is preserved without clamping negative values!)
         cv_r2 = float("nan")
+        cv_rmse = float("nan")
+        cv_n_valid = 0
         valid_ids = df_p.index.to_numpy()
         if len(valid_ids) >= 50:
             rng = np.random.default_rng(2026 + idx_t)
@@ -659,10 +663,25 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
                     sl_f, ic_f, _, _, _ = stats.linregress(x_tr, y_vec[tr][ok_fit])
                     oof_pred[te[ok_eval]] = ic_f + sl_f * x_te
             ok_oof = ~np.isnan(oof_pred)
-            if ok_oof.sum() >= 30:
-                ss_res = float(np.sum((y_vec[ok_oof] - oof_pred[ok_oof]) ** 2))
+            cv_n_valid = int(ok_oof.sum())
+            if cv_n_valid >= 30:
+                resid = y_vec[ok_oof] - oof_pred[ok_oof]
+                ss_res = float(np.sum(resid ** 2))
                 ss_tot = float(np.sum((y_vec[ok_oof] - np.mean(y_vec[ok_oof])) ** 2))
-                cv_r2 = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 0 else 0.0
+                cv_r2 = (1.0 - ss_res / ss_tot) if ss_tot > 0 else float("nan")
+                cv_rmse = float(np.sqrt(np.mean(resid ** 2)))
+        cv_audit_rows.append({
+            "Trait": t,
+            "N_Selected_Loci": n_used_loci,
+            "N_Valid_Pheno_70pctCalled": len(df_p),
+            "InSample_R2": "{:.4f}".format(r_val ** 2),
+            "InSample_P": "{:.3e}".format(p_val),
+            "CV5_N_Evaluated": cv_n_valid,
+            "CV5_Coverage": "{:.3f}".format(cv_n_valid / max(1, len(df_p))),
+            "CV5_Signed_R2": "{:.4f}".format(cv_r2) if not math.isnan(cv_r2) else "NA",
+            "CV5_RMSE": "{:.4f}".format(cv_rmse) if not math.isnan(cv_rmse) else "NA",
+            "Scope_Note": "Direction_and_Slope_CV_Only_FullPanel_QTL_Discovery",
+        })
 
         grp = df_p.groupby("n_fav")["y"].agg(["count", "mean", "sem"]).reset_index()
         grp_plot = grp[grp["count"] >= 5]
@@ -746,6 +765,14 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
         w.writeheader()
         for r in top_parents_rows:
             w.writerow(r)
+
+    if cv_audit_rows:
+        cols_cv = list(cv_audit_rows[0].keys())
+        with (out_m4 / "Pyramiding_5Fold_CV_Audit.tsv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=cols_cv, delimiter="\t")
+            w.writeheader()
+            for r in cv_audit_rows:
+                w.writerow(r)
 
 
 def main():

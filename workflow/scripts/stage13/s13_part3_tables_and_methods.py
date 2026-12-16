@@ -125,10 +125,14 @@ def main():
 
     n_tier1 = sum(int(r.get("Tier1_QTLs") or 0) for r in s1_rows)
     n_tier2 = sum(int(r.get("Tier2_QTLs") or 0) for r in s1_rows)
+    n_t12 = n_tier1 + n_tier2
+    n_fst = len(s5_rows)
     n_known_match = sum(1 for r in s2_rows if r.get("Trait_Category_Match") == "Yes")
     n_novel_a = sum(1 for r in s3_rows if r.get("Priority_Class") == "Novel_Star_TierA")
     n_novel_a_pure = sum(1 for r in s3_rows if r.get("Priority_Class") == "Novel_Star_TierA" and r.get("QTL_Has_Known_Gene") == "No")
     n_hotspots = len({r.get("Hotspot_ID") for r in s4_rows if r.get("Hotspot_ID")}) or len(s4_rows)
+    m3_novel_cnt = len(list((s13_dir / "03_Star_Locus_DeepDive_Panels").glob("02_Novel_*.png")))
+    m3_known_cnt = len(list((s13_dir / "03_Star_Locus_DeepDive_Panels").glob("01_Known_*.png")))
 
     methods_md = """# Materials and Methods Draft (Auto-Populated from Provenance) — `{tag}`
 
@@ -152,13 +156,13 @@ def main():
 
 ### 4. 共识 QTL 分级、统计精细定位与候选基因优先级排序
 整合上述多模型显著位点，按物理距离（±100 kb 种子扩展、200 kb 合并间隙）构建非冗余共识 QTL 区间，并执行次等位纯合样本数审计与全基因组 Bonferroni 锚点跨染色体 LD（$r^2 \\ge 0.25$）防伪排查（显式记录 `PASS` / `WARN_InterChrLD` / `LD_NOT_TESTED` / `LD_CALC_FAILED` 状态，任何 QC 预警或失败均留档 Tier 3）。经校准的分级规则为：**Tier 1（高置信，共 `{n_tier1}` 个）**须通过全部 QC 且同时满足单基因座显著性（至少 1 款 LMM 达 Bonferroni 或 ≥2 款 LMM 达 $P_{{\\text{{eff}}}}$）及额外阵营/多模型一致性（≥1 款多基因座模型或 ≥3 款 LMM 达 Bonferroni）；**Tier 2（中置信，共 `{n_tier2}` 个）**涵盖单模型 Bonferroni `PASS` 峰、跨阵营提示性一致峰及多基因座一致峰；其余归入 Tier 3。对全部 Tier 1/2 区间（共 {n_t12} 个）依次开展：
-1. **SuSiE-inf 统计精细定位**（基于各性状非缺失样本严格半正定 Gram LD，带输入与参数 SHA256 缓存校验，计算 PIP 与 95% 可信集）及同模型（GEMMA）局部（±500 kb / ±1 Mb）条件 LMM 诊断检验（显式标注运行状态）；
+1. **SuSiE-inf 统计精细定位**（基于各性状非缺失样本严格半正定 Gram LD，带输入与参数 SHA256 缓存校验；未收敛窗口自动以 `maxiter=300` 重试一次，仍未收敛者留档审计且**不计入正式 Dim1 评分**）及同模型（GEMMA）局部（±500 kb / ±1 Mb）条件 LMM 诊断检验（显式标注 `OK` / `NO_VALID_LOCAL_SNP` / `FAILED_GEMMA` 状态与局部 SNP 数）；
 2. **LDBlockShow v1.40 局部 LD 连锁块可视化**（每性状按优先级最多渲染前 20 个精细定位窗口）；
 3. **snpEff v5.2a 变异功能注释**（提取 `HIGH`/`MODERATE` 错义、移码及剪接突变）与 **RicePilaf 多组学打分**；
-4. **四维候选基因优先级排序指数（Prioritization Score，0–4 ★）**：综合 SuSiE PIP、MAGMA（同时报告原始 $P$ 与 BH-FDR）、snpEff + MLM $P$ 与 RicePilaf 进行非独立多证据排序；并对每 QTL Top 候选基因提取基因本体（无变异时按链向回退至启动子+基因区 `[上游 2 kb, 下游 1 kb]`）中**完整分型的纯合常见单倍型**（严格剔除 `Untyped`、`Partial_Missing`、`Heterozygous`、`Other_Rare`，按各性状有效表型样本量过滤），执行扣除 $Q+K$ 后的净效应检验（`QK_Net_Contrast_P < 0.05`），同时单独开展 `Untyped` vs `Typed` 缺失机制敏感性检验。
+4. **四维候选基因优先级排序指数（Prioritization Score，0–4 ★）**：综合收敛通过的 SuSiE PIP、MAGMA（同时报告原始 $P$、BH-FDR 及严格 `MAGMA_FDR_Sig` 标识）、snpEff + MLM $P$ 与 RicePilaf 进行非独立多证据排序；并对每 QTL Top 候选基因提取基因本体（无变异时按链向回退至启动子+基因区 `[上游 2 kb, 下游 1 kb]`）中**完整分型的纯合常见单倍型**（严格剔除 `Untyped`、`Partial_Missing`、`Heterozygous`、`Other_Rare`，按各性状有效表型样本量过滤），执行扣除 $Q+K$ 后的净效应检验并同时报告原始 $P$、性状内 `QK_FDR_Trait` 与全局 `QK_FDR_Global`，同时单独开展 `Untyped` vs `Typed` 缺失机制敏感性检验。
 
 ### 5. 已知水稻功能基因回标、亚群分化与优异等位聚合分析
-基于整理的水稻已知功能基因参考库（清洗去重后含 1,594 个唯一 MSU7 基因 ID，1,587 个含物理坐标），在 QTL 物理区间与候选基因两个层面进行回标，共在 Tier 1/2 QTL 中精准复现 **{n_known_match}** 条性状吻合的阳性对照记录（含 *GW5/GSE5*、*FZP*、*Ghd7*、*NAL1*、*qGW8*、*sd1* 等经典基因），同时在未报道区域筛出 **{n_novel_a}** 个高优先新候选基因（其中 **{n_novel_a_pure}** 个位于完全不含已知基因的纯新 QTL 区间）。进一步分析 **{n_hotspots}** 个跨性状多效热点区的协同/拮抗方向、所有 Tier 1/2 主峰位点在籼稻与粳稻间的分化（Wright's $F_{{ST}}$），以及 6 个核心育种性状的群体内描述性优异等位聚合累加趋势（剔除缺失基因型、要求 ≥70% 位点有效分型，并辅以 5 折交叉验证评估等位方向与回归斜率稳健性）。
+基于整理的水稻已知功能基因参考库（清洗去重后含 1,594 个唯一 MSU7 基因 ID，1,587 个含物理坐标），在 QTL 物理区间与候选基因两个层面进行回标，共在 Tier 1/2 QTL 中复现 **{n_known_match}** 条性状吻合的阳性对照记录（含 *GW5/GSE5*、*FZP*、*Ghd7*、*NAL1*、*qGW8*、*sd1* 等经典基因），同时在本参考库未覆盖区域优先排出 **{n_novel_a}** 个高优先新候选基因（其中 **{n_novel_a_pure}** 个位于参考库无重叠记录的候选 QTL 区间）。进一步分析 **{n_hotspots}** 个跨性状多效热点区的协同/拮抗方向、**{n_fst}** 个通过频率过滤的 Tier 1/2 主峰位点在籼稻与粳稻间的分化（Wright's $F_{{ST}}$），以及 6 个核心育种性状的群体内描述性优异等位聚合累加趋势（剔除缺失基因型、要求 ≥70% 位点有效分型，并辅以保留真实正负值的 5 折交叉验证 $R^2$ 与 RMSE 评估已选位点的等位方向与回归斜率稳定性）。
 
 ---
 
@@ -174,13 +178,13 @@ Whole-genome resequencing SNPs called against the rice MSU7 (Nipponbare) referen
 A four-pronged association framework was executed via Snakemake (v8.18.2): (i) single-locus LMMs (`EMMAX`, `EMMAX+Q`, `GEMMA v0.98.5`, `rMVP MLM`) audited by genomic inflation factor $\\lambda_{{GC}}$ (`0.85–1.15`) to assess cross-implementation robustness; (ii) multi-locus models (`rMVP FarmCPU`, `GAPIT BLINK`, `Fast3VmrMLM`, `BLUPmrMLM`); (iii) exploratory additive-by-additive epistasis scans (`REMMAX`/`gmat v2.0.2`, never used to promote QTL tiers); and (iv) trait-specific non-missing-sample gene-based association (`MAGMA v1.10`) reporting both raw $P$ and Benjamini–Hochberg FDR.
 
 ### Consensus QTL Delimitation, Fine-Mapping, and Candidate Prioritization
-Significant hits were consolidated into non-redundant consensus QTLs (±100 kb seed padding, 200 kb merge gap) and audited for minor-homozygote count and inter-chromosomal LD ($r^2 \\ge 0.25$) against genome-wide Bonferroni anchors with explicit QC status tracking (`PASS`, `WARN_InterChrLD`, `LD_NOT_TESTED`, `LD_CALC_FAILED`; any QC warning or failure was held in Tier 3). Calibrated tiers required **Tier 1 (n = {n_tier1})** to pass all QC and combine genuine single-locus significance (Bonferroni in ≥1 LMM or $P_{{\\text{{eff}}}}$ in ≥2 LMMs) with additional multi-locus (≥1 Camp B) or ≥3-LMM Bonferroni concordance; **Tier 2 (n = {n_tier2})** captured single-model Bonferroni `PASS` peaks, cross-camp suggestive peaks, and multi-locus-only consensus peaks. Across all {n_t12} Tier 1/2 QTLs, we performed: (i) trait-sample-matched `SuSiE-inf` fine-mapping with input/parameter SHA256 cache validation and same-model (`GEMMA`) local (±500 kb / ±1 Mb) conditional LMM diagnostics; (ii) local LD block visualization via `LDBlockShow v1.40` (up to 20 prioritized windows per trait); (iii) functional variant annotation (`snpEff v5.2a`) and multi-omics ranking (`RicePilaf`); and (iv) an unweighted four-dimension **candidate gene prioritization index** (0–4 ★; treated as a prioritization score rather than independent causal proof). For top candidate genes, formal $Q+K$ haplotype net contrasts were restricted strictly to completely typed common homozygous haplotypes (gene body, with strand-aware promoter fallback `[−2 kb, +1 kb]` when gene body lacked raw SNPs; excluding `Untyped`, `Partial_Missing`, `Heterozygous`, and `Other_Rare`, filtered on trait-phenotyped samples), accompanied by a separate `Untyped`-vs-`Typed` missingness sensitivity test.
+Significant hits were consolidated into non-redundant consensus QTLs (±100 kb seed padding, 200 kb merge gap) and audited for minor-homozygote count and inter-chromosomal LD ($r^2 \\ge 0.25$) against genome-wide Bonferroni anchors with explicit QC status tracking (`PASS`, `WARN_InterChrLD`, `LD_NOT_TESTED`, `LD_CALC_FAILED`; any QC warning or failure was held in Tier 3). Calibrated tiers required **Tier 1 (n = {n_tier1})** to pass all QC and combine genuine single-locus significance (Bonferroni in ≥1 LMM or $P_{{\\text{{eff}}}}$ in ≥2 LMMs) with additional multi-locus (≥1 Camp B) or ≥3-LMM Bonferroni concordance; **Tier 2 (n = {n_tier2})** captured single-model Bonferroni `PASS` peaks, cross-camp suggestive peaks, and multi-locus-only consensus peaks. Across all {n_t12} Tier 1/2 QTLs, we performed: (i) trait-sample-matched `SuSiE-inf` fine-mapping with input/parameter SHA256 cache validation, automatic `maxiter=300` retry on non-convergence, and strict exclusion of unconverged windows from formal Dim1 scoring, paired with same-model (`GEMMA`) local (±500 kb / ±1 Mb) conditional LMM diagnostics; (ii) local LD block visualization via `LDBlockShow v1.40` (up to 20 prioritized windows per trait); (iii) functional variant annotation (`snpEff v5.2a`) and multi-omics ranking (`RicePilaf`); and (iv) an unweighted four-dimension **candidate gene prioritization index** (0–4 ★; treated as a prioritization score rather than independent causal proof, reporting both nominal `MAGMA_P` and genome-wide `MAGMA_FDR_Sig`). For top candidate genes, formal $Q+K$ haplotype net contrasts were restricted strictly to completely typed common homozygous haplotypes (gene body, with strand-aware promoter fallback `[−2 kb, +1 kb]` when gene body lacked raw SNPs; excluding `Untyped`, `Partial_Missing`, `Heterozygous`, and `Other_Rare`, filtered on trait-phenotyped samples), reporting raw $P$, within-trait `QK_FDR_Trait`, global `QK_FDR_Global`, and a separate `Untyped`-vs-`Typed` missingness sensitivity test.
 
 ### Known-Gene Benchmarking, Pleiotropy, and Descriptive Allele Pyramiding
-Tier 1/2 QTLs and prioritized genes were benchmarked against 1,594 unique cloned rice genes (MSU7 coordinates), recovering **{n_known_match}** trait-concordant positive controls (including *GSE5/GW5*, *FZP*, *Ghd7*, *NAL1*, *qGW8*, and *sd1*) and prioritizing **{n_novel_a}** high-priority novel candidates (**{n_novel_a_pure}** in completely novel QTL intervals). Cross-trait pleiotropic hotspots (**{n_hotspots}** intervals shared by ≥2 traits) were evaluated for effect-direction synergy vs. trade-offs. Subspecies differentiation (Wright's $F_{{ST}}$) and in-sample descriptive favorable-allele pyramiding across 6 key agronomic traits were quantified (requiring ≥70% called genotypes per accession without imputing missing calls to heterozygotes, paired with 5-fold out-of-fold cross-validation of allele direction and slope).
+Tier 1/2 QTLs and prioritized genes were benchmarked against a curated catalog of 1,594 unique cloned rice genes (MSU7 coordinates), recovering **{n_known_match}** trait-concordant positive-control records (including *GSE5/GW5*, *FZP*, *Ghd7*, *NAL1*, *qGW8*, and *sd1*) and prioritizing **{n_novel_a}** high-priority candidate genes not present in this catalog (**{n_novel_a_pure}** residing in QTL intervals with no overlapping reference-catalog gene). Cross-trait pleiotropic hotspots (**{n_hotspots}** intervals shared by ≥2 traits) were evaluated for effect-direction synergy vs. trade-offs. Subspecies differentiation (Wright's $F_{{ST}}$ across **{n_fst}** frequency-passing Tier 1/2 lead alleles) and in-sample descriptive favorable-allele pyramiding across 6 key agronomic traits were quantified (requiring ≥70% called genotypes per accession without imputing missing calls to heterozygotes, paired with 5-fold cross-validation of direction/slope stability reporting unclipped signed $R^2$ and RMSE; because QTL discovery used the full panel, CV reflects direction/slope stability rather than independent breeding accuracy).
 """.format(
         tag=tag, n_samp=n_samp, n_snps=n_snps, bonf_p=bonf_p, sugg_p=sugg_p, m_eff=m_eff, p_eff=p_eff,
-        study_bonf_p=study_bonf_p, p30k=p30k, n_tier1=n_tier1, n_tier2=n_tier2, n_t12=n_tier1 + n_tier2,
+        study_bonf_p=study_bonf_p, p30k=p30k, n_tier1=n_tier1, n_tier2=n_tier2, n_t12=n_t12, n_fst=n_fst,
         n_known_match=n_known_match, n_novel_a=n_novel_a, n_novel_a_pure=n_novel_a_pure, n_hotspots=n_hotspots,
     )
     (out_m6 / "Methods_Draft_CN_and_EN.md").write_text(methods_md, encoding="utf-8")
@@ -213,18 +217,19 @@ Base Directory: `{s13_dir}`
   - `{s13_dir}/02_Phenome_Pleiotropy_Map/Phenotype_40Traits_Pearson_Corr.tsv`
 
 ## 03_Star_Locus_DeepDive_Panels（模块三：明星基因三联精细定位图，共 {m3_cnt} 组）
-- 包含全部 12 个纯新 QTL 明星基因（`02_Novel_*`）与 8 个经典阳性对照（`01_Known_*`）的“局部曼哈顿(SuSiE PIP) + GFF3 外显子/错义突变 + 籼粳亚群基因型箱线图”三联图：
+- 包含 {m3_novel_cnt} 个参考库无重叠新候选基因（`02_Novel_*`）与 {m3_known_cnt} 个经典阳性对照（`01_Known_*`）的“局部曼哈顿(SuSiE PIP) + GFF3 外显子/错义突变 + 籼粳亚群基因型箱线图”三联图：
   - 清单：`{s13_dir}/03_Star_Locus_DeepDive_Panels/DeepDive_Panels_Manifest.tsv`
   - 图片：`{s13_dir}/03_Star_Locus_DeepDive_Panels/*.png` 与 `*.pdf`
 
 ## 04_Subpop_Evolution_and_Pyramiding（模块四：籼粳分化与优异等位育种聚合）
-- 246 个 Tier 1/2 主峰位点籼稻 vs 粳稻等位频率与 Wright's $F_{{ST}}$ 分化表及散点图：
+- {n_fst} 个通过频率过滤的 Tier 1/2（共 {n_t12} 个）主峰位点籼稻 vs 粳稻等位频率与 Wright's $F_{{ST}}$ 分化表及散点图：
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv`
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Fig_Indica_Japonica_Allele_Freq_Scatter.png`
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Fig_Indica_Japonica_Allele_Freq_Scatter.pdf`
-- 6 大核心育种性状优异等位基因累加效应图、926 份种质聚合评分表及 Top 20 骨干亲本榜：
+- 6 大核心育种性状群体内描述性优异等位基因累加效应图、5 折方向/斜率 CV 审计表、926 份种质聚合评分表及 Top 20 骨干亲本榜：
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Fig_Elite_Allele_Pyramiding_Accumulation.png`
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Fig_Elite_Allele_Pyramiding_Accumulation.pdf`
+  - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Pyramiding_5Fold_CV_Audit.tsv`
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Elite_Allele_Pyramiding_926Accessions.tsv`
   - `{s13_dir}/04_Subpop_Evolution_and_Pyramiding/Top20_Elite_Breeding_Parents_Per_Trait.tsv`
 
@@ -236,7 +241,7 @@ Base Directory: `{s13_dir}`
 ## 06_Paper_Ready_Delivery（模块六：投稿级附表 S1–S6 + 中英文 Methods 初稿）
 - 投稿级 6-Sheet 附表 Excel：`{supp_xlsx}`
 - 自动填参中英文材料与方法初稿：`{s13_dir}/06_Paper_Ready_Delivery/Methods_Draft_CN_and_EN.md`
-""".format(tag=tag, s13_dir=s13_dir, m1_cnt=m1_cnt, m3_cnt=m3_cnt, supp_xlsx=supp_xlsx)
+""".format(tag=tag, s13_dir=s13_dir, m1_cnt=m1_cnt, m3_cnt=m3_cnt, m3_novel_cnt=m3_novel_cnt, m3_known_cnt=m3_known_cnt, n_fst=n_fst, n_t12=n_t12, supp_xlsx=supp_xlsx)
     (out_m6 / "Stage13_Delivery_Index.md").write_text(idx_md, encoding="utf-8")
     print("[Stage13 Part3] Paper-ready Tables S1-S6, CN/EN Methods, and Delivery Index complete.")
 

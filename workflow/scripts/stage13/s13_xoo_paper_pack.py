@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-Dedicated Bacterial Blight (Xoo, 4 Races: T1, C5, P6, K85) Publication & Wet-Lab Package (Clean Reviewer-Proof Version).
+[LEGACY HISTORICAL SNAPSHOT SCRIPT — NOT INVOKED BY slurm/submit_stage13.sbatch]
+This standalone script preserves a point-in-time special-topic visualization snapshot for Bacterial Blight
+(Xoo, 4 Races: T1, C5, P6, K85) containing manually curated focus annotations from an earlier audit iteration.
+For dynamically regenerated, up-to-date pipeline outputs synced with the latest Stage 08–12 tables, always use:
+  - slurm/submit_stage13.sbatch (s13_part1/2/3 + integrate_known_genes_and_candidates.py)
+  - plotting/run_plots.py (self-service modular plotting engine)
+
+Dedicated Bacterial Blight (Xoo, 4 Races: T1, C5, P6, K85) Publication & Wet-Lab Package (Historical Snapshot).
 Focuses strictly on statistically rock-solid Tier 1 loci:
   - Positive Controls: xa5 (Chr5:0.43Mb, C5 & P6), Snl6 (Chr1:25.69Mb, T1 & K85), Xa4 region (Chr11:28.09Mb, P6),
                        plus OsFLS2 (T1), OsWRKY45 (K85), OsERF922/VOZ1 (P6), XB15 (C5).

@@ -602,12 +602,16 @@ def main():
         cinfo = contrasts_map.get((t, qid, gid), {})
         raw_p = parse_float(cinfo.get("Overall_Raw_P"))
         qk_p = parse_float(cinfo.get("QK_Net_Contrast_P"))
+        qk_fdr_tr = parse_float(cinfo.get("QK_FDR_Trait"))
         n_haps = cinfo.get("N_Typed_Haps", "NA")
+        n_typed_ph = cinfo.get("N_Typed_Pheno", "NA")
         ev_dims = parse_int(r.get("Evidence_Dimensions_Met")) or 0
         n_hm = parse_int(r.get("N_High_Mod")) or 0
+        susie_conv = r.get("SuSiE_Converged", "NA")
         max_pip = parse_float(r.get("Max_PIP"))
         magma_p = parse_float(r.get("MAGMA_P"))
         magma_fdr = parse_float(r.get("MAGMA_FDR"))
+        magma_fdr_sig = r.get("MAGMA_FDR_Sig", "Yes" if (magma_fdr is not None and magma_fdr < 0.05) else ("No" if magma_fdr is not None else "NA"))
         func_p = parse_float(r.get("Func_Var_MLM_P"))
         ut_n = cinfo.get("N_Untyped_Pheno", "NA")
         ut_p = parse_float(cinfo.get("Untyped_Sensitivity_QK_P"))
@@ -648,21 +652,27 @@ def main():
             "QTL_Has_Known_Gene": qtl_has_known,
             "Known_Genes_In_Same_QTL": qtl_known_str if qtl_known_str else "-",
             "Evidence_Dimensions_Met": ev_dims,
+            "SuSiE_Converged": susie_conv,
             "Max_PIP": "{:.4f}".format(max_pip) if max_pip is not None else "NA",
             "In_95CS": r.get("In_95CS", ""),
             "MAGMA_P": fmt_p(magma_p),
             "MAGMA_FDR": fmt_p(magma_fdr),
+            "MAGMA_FDR_Sig": magma_fdr_sig,
             "N_High_Mod": n_hm,
             "Func_Var_MLM_P": fmt_p(func_p),
             "N_Typed_Haps": n_haps,
+            "N_Typed_Pheno": n_typed_ph,
             "Overall_Raw_P": fmt_p(raw_p),
             "QK_Net_Contrast_P": fmt_p(qk_p),
+            "QK_FDR_Trait": fmt_p(qk_fdr_tr),
+            "QK_FDR_Global": "NA",
             "N_Untyped_Pheno": ut_n,
             "Untyped_Sensitivity_QK_P": fmt_p(ut_p),
             "Major_Hap_Effect_Summary": hap_summary_map.get((t, qid, gid), "NA"),
             "Key_Coding_Mutations": snpeff_by_trait.get(t, {}).get(gid, "-"),
             "MSU7_Note": r.get("MSU7_Note", ""),
             "RiceData_URL": kg["RiceData_URL"] if is_known else "-",
+            "_raw_qk_p": qk_p,
             "_sort_class": {"Novel_Star_TierA": 0, "Novel_Strong_TierB": 1, "Known_Positive_Control": 2, "Novel_Standard_TierC": 3}[pclass],
             "_sort_pure": 0 if qtl_has_known == "No" else 1,
             "_sort_tier": 0 if tier == "Tier 1" else 1,
@@ -673,6 +683,18 @@ def main():
         annotated_top_rows.append(rec)
         if not is_known and pclass in ("Novel_Star_TierA", "Novel_Strong_TierB"):
             novel_ranked_rows.append(rec)
+
+    # Compute global BH-FDR across all tested candidate-gene Q+K contrasts across all 40 traits
+    valid_global_qk = [(i, rec["_raw_qk_p"]) for i, rec in enumerate(annotated_top_rows) if rec.get("_raw_qk_p") is not None]
+    if valid_global_qk:
+        m_g = len(valid_global_qk)
+        ordered_g = sorted(valid_global_qk, key=lambda x: x[1])
+        prev_g = 1.0
+        for rank_rev in range(m_g - 1, -1, -1):
+            orig_i, pv = ordered_g[rank_rev]
+            val = min(prev_g, (pv * m_g) / (rank_rev + 1))
+            prev_g = val
+            annotated_top_rows[orig_i]["QK_FDR_Global"] = fmt_p(val)
 
     annotated_top_rows.sort(key=lambda x: (x["_sort_tier"], x["Trait"], x["QTL_ID"], x["_sort_class"], x["_sort_qk"]))
     novel_ranked_rows.sort(key=lambda x: (x["_sort_class"], x["_sort_pure"], x["_sort_tier"], x["_sort_qk"], x["_sort_dims"], x["_sort_p"]))
@@ -806,8 +828,10 @@ def main():
         "CHR", "Gene_ID", "Gene_Start", "Gene_End",
         "Is_Known_Gene", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
         "QTL_Has_Known_Gene", "Known_Genes_In_Same_QTL",
-        "Evidence_Dimensions_Met", "Max_PIP", "In_95CS", "MAGMA_P", "MAGMA_FDR", "N_High_Mod", "Func_Var_MLM_P",
-        "N_Typed_Haps", "Overall_Raw_P", "QK_Net_Contrast_P", "N_Untyped_Pheno", "Untyped_Sensitivity_QK_P",
+        "Evidence_Dimensions_Met", "SuSiE_Converged", "Max_PIP", "In_95CS",
+        "MAGMA_P", "MAGMA_FDR", "MAGMA_FDR_Sig", "N_High_Mod", "Func_Var_MLM_P",
+        "N_Typed_Haps", "N_Typed_Pheno", "Overall_Raw_P", "QK_Net_Contrast_P",
+        "QK_FDR_Trait", "QK_FDR_Global", "N_Untyped_Pheno", "Untyped_Sensitivity_QK_P",
         "Major_Hap_Effect_Summary",
         "Key_Coding_Mutations", "MSU7_Note", "RiceData_URL"
     ]

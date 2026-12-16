@@ -96,13 +96,17 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
 
 
 def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: int):
-    """Parse GEMMA cond.assoc.txt returning (n_snps, loc_top, loc_minp, chr_top, chr_minp, dist_top, dist_minp)."""
+    """Parse GEMMA cond.assoc.txt returning detailed counts & peaks AFTER excluding exclude_snp.
+
+    Returns (n_total_snps, n_other_snps, n_local_snps, loc_top, loc_minp, chr_top, chr_minp).
+    """
     if not assoc.is_file():
-        return 0, "NA", None, "NA", None, "NA", None
-    n_snps = 0
+        return 0, 0, 0, "NA", None, "NA", None
+    n_total = 0
+    n_other = 0
+    n_local = 0
     loc_top, loc_p = "NA", None
     chr_top, chr_p = "NA", None
-    dist_top, dist_p = "NA", None
     with assoc.open(encoding="utf-8") as af:
         for row in csv.DictReader(af, delimiter="\t"):
             rs = row.get("rs", "")
@@ -110,20 +114,19 @@ def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: in
             ps = safe_float(row.get("ps"))
             if pv is None or pv <= 0:
                 continue
-            n_snps += 1
+            n_total += 1
             if rs == exclude_snp:
                 continue
+            n_other += 1
             if chr_p is None or pv < chr_p:
                 chr_p, chr_top = pv, rs
             if ps is not None:
                 bp_i = int(ps)
                 if local_lo <= bp_i <= local_hi:
+                    n_local += 1
                     if loc_p is None or pv < loc_p:
                         loc_p, loc_top = pv, rs
-                else:
-                    if dist_p is None or pv < dist_p:
-                        dist_p, dist_top = pv, rs
-    return n_snps, loc_top, loc_p, chr_top, chr_p, dist_top, dist_p
+    return n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p
 
 
 def main():
@@ -158,7 +161,7 @@ def main():
 
     hdr = (
         "Mode\tQTL_ID\tEvidence_Tier\tChrom\tCondition_Covariate\tBaseline_MinP\t"
-        "Baseline_GEMMA_Local_MinP\tLocal_Conditional_TopSNP\tLocal_Conditional_MinP\t"
+        "Baseline_GEMMA_Local_MinP\tN_Local_SNPs_Tested\tLocal_Conditional_TopSNP\tLocal_Conditional_MinP\t"
         "Conditional_TopSNP\tConditional_MinP\tStatus\tInterpretation_Boundary\n"
     )
     rows = [hdr]
@@ -211,7 +214,7 @@ def main():
                     n_fail += 1
                     rows.append(
                         f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
                     )
                     continue
                 with open(str(c_bfile) + ".fam", "w", encoding="utf-8") as gf:
@@ -247,7 +250,7 @@ def main():
                     n_fail += 1
                     rows.append(
                         f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_SNP\tConditional_NotRun_InvariantCovariate\n"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_SNP\tConditional_NotRun_InvariantCovariate\n"
                     )
                     continue
 
@@ -271,21 +274,40 @@ def main():
                     check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 assoc = tmpd / "cond.assoc.txt"
-                n_snps, loc_top, loc_p, chr_top, chr_p, _, _ = parse_gemma_assoc(assoc, snp, local_lo, local_hi)
-                if g_proc.returncode != 0 or n_snps == 0:
+                n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = parse_gemma_assoc(assoc, snp, local_lo, local_hi)
+                if g_proc.returncode != 0 or n_total == 0:
                     n_fail += 1
                     err_lines = (g_proc.stderr or g_proc.stdout or "").strip().splitlines()
                     err_tail = " | ".join(err_lines[-2:]) if err_lines else f"rc={g_proc.returncode}"
                     print(f"[Stage09 cond_lmm WARN] {qid} ({snp}) GEMMA failed: {err_tail}")
                     rows.append(
                         f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
+                    )
+                elif n_other == 0 or chr_p is None:
+                    n_fail += 1
+                    rows.append(
+                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tNO_VALID_CONDITIONAL_RESULT\tOnly_Conditioned_SNP_Present\n"
+                    )
+                elif n_local == 0 or loc_p is None:
+                    n_fail += 1
+                    rows.append(
+                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\t{chr_top}\t{fmt_p(chr_p)}\tNO_VALID_LOCAL_SNP\tNo_Other_SNP_In_Local500kb\n"
+                    )
+                elif args.gwas_gemma and base_gemma_p is None:
+                    n_ok += 1
+                    rows.append(
+                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                        f"NA\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
+                        f"BASELINE_MISSING\tConditional_Valid_But_Baseline_GEMMA_Missing\n"
                     )
                 else:
                     n_ok += 1
                     rows.append(
                         f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
+                        f"{fmt_p(base_gemma_p)}\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
                         f"OK\tSameModel_GEMMA_Local1Mb_Conditional_Diagnostic\n"
                     )
 
@@ -324,7 +346,7 @@ def main():
                     if len({untyped_map[fam_iids[i]] for i in pheno_ok_idx}) < 2:
                         rows.append(
                             f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_ANCHOR\tAnchor_Untyped_Constant\n"
+                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_ANCHOR\tAnchor_Untyped_Constant\n"
                         )
                         continue
                     anc_cov_p = tmpd / f"cov_{anc['name']}.txt"
@@ -339,16 +361,26 @@ def main():
                         check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     )
                     a_assoc = tmpd / f"cond_{anc['name']}.assoc.txt"
-                    an_snps, aloc_top, aloc_p, achr_top, achr_p, _, _ = parse_gemma_assoc(a_assoc, "", local_lo, local_hi)
-                    if aproc.returncode != 0 or an_snps == 0:
+                    an_tot, an_other, an_loc, aloc_top, aloc_p, achr_top, achr_p = parse_gemma_assoc(a_assoc, "", local_lo, local_hi)
+                    if aproc.returncode != 0 or an_tot == 0:
                         rows.append(
                             f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
+                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
+                        )
+                    elif an_other == 0 or achr_p is None:
+                        rows.append(
+                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
+                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tNO_VALID_CONDITIONAL_RESULT\tNo_Valid_SNPs\n"
+                        )
+                    elif an_loc == 0 or aloc_p is None:
+                        rows.append(
+                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
+                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\t{achr_top}\t{fmt_p(achr_p)}\tNO_VALID_LOCAL_SNP\tNo_SNP_In_Local500kb\n"
                         )
                     else:
                         rows.append(
                             f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t{aloc_top}\t{fmt_p(aloc_p)}\t{achr_top}\t{fmt_p(achr_p)}\t"
+                            f"{fmt_p(base_gemma_p)}\t{an_loc}\t{aloc_top}\t{fmt_p(aloc_p)}\t{achr_top}\t{fmt_p(achr_p)}\t"
                             f"OK\tSensitivity_Linkage_vs_Independence_Open\n"
                         )
             finally:

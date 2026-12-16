@@ -133,6 +133,7 @@ def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[t
 
     Returns (r2_map, present_snps_in_bim, status, error_msg) where status is one of:
     'OK', 'NOT_NEEDED', 'LD_CALC_FAILED'.
+    Explicitly rejects header-only .ld outputs and never coerces NaN/missing pairs to 0.0.
     """
     r2_map: dict[tuple[str, str], float] = {}
     uniq_snps = sorted({s for s in snps if s})
@@ -176,16 +177,21 @@ def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[t
             err_tail = " | ".join(err_msg[-3:]) if err_msg else f"rc={proc.returncode}, ld_file_missing"
             print(f"[Stage08 WARN] PLINK pairwise LD failed ({err_tail})")
             return r2_map, present_snps, "LD_CALC_FAILED", err_tail
+        n_data_lines = 0
         with ld_file.open(encoding="utf-8") as fh:
             fh.readline()
             for line in fh:
                 ps = line.split()
                 if len(ps) >= 7:
+                    n_data_lines += 1
                     r2 = safe_float(ps[6], None)
                     if r2 is not None:
                         s1, s2 = ps[2], ps[5]
                         r2_map[(s1, s2)] = r2
                         r2_map[(s2, s1)] = r2
+        if n_data_lines == 0:
+            print(f"[Stage08 WARN] PLINK .ld output is empty (header-only) for {len(valid_snps)} valid SNPs.")
+            return r2_map, present_snps, "LD_CALC_FAILED", "empty_ld_header_only"
         return r2_map, present_snps, "OK", ""
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
@@ -385,20 +391,36 @@ def main():
                 q["Max_InterChr_r2"] = "NA"
                 q["Max_InterChr_Anchor"] = "None"
             else:
-                best_r2 = 0.0
+                best_r2 = None
                 best_anc = "None"
+                tested_pairs = 0
+                missing_pairs = 0
                 for asnp, _ach in valid_anchors:
-                    val = r2_map.get((q["Rep_SNP"], asnp), 0.0)
-                    if val > best_r2:
+                    val = r2_map.get((q["Rep_SNP"], asnp), None)
+                    if val is None:
+                        missing_pairs += 1
+                        continue
+                    tested_pairs += 1
+                    if best_r2 is None or val > best_r2:
                         best_r2 = val
                         best_anc = asnp
-                q["Max_InterChr_r2"] = round(best_r2, 4)
-                q["Max_InterChr_Anchor"] = best_anc
-                if best_r2 >= max_r2_inter:
-                    q["InterChr_LD_Status"] = "WARN_InterChrLD"
-                    flags.append("WARN_InterChrLD")
+                if tested_pairs == 0 or best_r2 is None:
+                    # All requested cross-chromosome pairs were missing or NaN in PLINK .ld output!
+                    q["InterChr_LD_Status"] = "LD_CALC_FAILED"
+                    q["Max_InterChr_r2"] = "NA"
+                    q["Max_InterChr_Anchor"] = "None"
+                    flags.append("WARN_LDPairMissing")
                 else:
-                    q["InterChr_LD_Status"] = "PASS"
+                    q["Max_InterChr_r2"] = round(best_r2, 4)
+                    q["Max_InterChr_Anchor"] = best_anc
+                    if best_r2 >= max_r2_inter:
+                        q["InterChr_LD_Status"] = "WARN_InterChrLD"
+                        flags.append("WARN_InterChrLD")
+                    elif missing_pairs > 0:
+                        q["InterChr_LD_Status"] = "LD_PARTIAL_MISSING"
+                        flags.append("WARN_PartialLDPairMissing")
+                    else:
+                        q["InterChr_LD_Status"] = "PASS"
 
         same_chr_others = [o for o in qtls if o["CHR"] == q["CHR"] and o["QTL_ID"] != q["QTL_ID"]]
         if not same_chr_others:

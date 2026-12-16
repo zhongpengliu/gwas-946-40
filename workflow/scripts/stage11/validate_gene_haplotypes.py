@@ -117,10 +117,12 @@ def main():
                             "Prom_Start": max(1, int(anc["start"]) - up_bp), "Prom_End": int(anc["end"]) + down_bp})
 
     strat_lines = ["QTL_ID\tGene_ID\tSymbol\tSubpop_Stratum\tHap_Group\tN\tMean_Trait\tSD_Trait\tTrait_Name\n"]
-    con_lines = [
-        "QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tHap_List\tOverall_Raw_P\tQK_Net_Contrast_P\t"
-        "N_Untyped_Pheno\tUntyped_Sensitivity_QK_P\tExtraction_Region\tWithin_Subpop_Notes\n"
-    ]
+    con_hdr = (
+        "QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tN_Typed_Pheno\tHap_List\tOverall_Raw_P\t"
+        "QK_Net_Contrast_P\tQK_FDR_Trait\tN_Untyped_Pheno\tUntyped_Sensitivity_QK_P\t"
+        "Extraction_Region\tWithin_Subpop_Notes\n"
+    )
+    con_records = []
 
     pheno_sids = [
         s for s in fam_iids
@@ -227,8 +229,10 @@ def main():
         ]
         qk_p = float("nan")
         raw_p = float("nan")
+        n_typed_pheno_used = 0
         if len(major_groups) >= 2:
             keep_idx = [idx_map[s] for s in pheno_sids if hap_grp[s] in major_groups]
+            n_typed_pheno_used = len(keep_idx)
             if len(keep_idx) >= 15:
                 y_v = np.asarray([float(phe[fam_iids[i]][args.primary_trait]) for i in keep_idx], dtype=np.float64)
                 X_cov = np.hstack([np.ones((len(keep_idx), 1)), Q_mat[keep_idx, :]])
@@ -246,6 +250,8 @@ def main():
                         raw_p = float(stats.f_oneway(*grps).pvalue)
                 except Exception:
                     pass
+        elif len(major_groups) == 1:
+            n_typed_pheno_used = sum(1 for s in pheno_sids if hap_grp[s] == major_groups[0])
 
         # Separate missingness sensitivity test: Untyped vs Typed under Q+K (never mixed into formal haplotype P)
         n_untyped_pheno = sum(1 for s in pheno_sids if hap_grp[s] == "Untyped")
@@ -258,12 +264,37 @@ def main():
             X_ut = np.asarray([[1.0 if hap_grp[fam_iids[i]] == "Untyped" else 0.0] for i in u_idx], dtype=np.float64)
             untyped_sens_p = wald_hap_p(y_u, X_cov_u, X_ut, K_mat[np.ix_(u_idx, u_idx)])
 
-        raw_p_s = f"{raw_p:.4e}" if math.isfinite(raw_p) else "NA"
-        qk_p_s = f"{qk_p:.4e}" if math.isfinite(qk_p) else "NA"
-        ut_p_s = f"{untyped_sens_p:.4e}" if math.isfinite(untyped_sens_p) else "NA"
+        con_records.append({
+            "QTL_ID": t["QTL_ID"], "Gene_ID": t["Gene_ID"], "Symbol": t["Symbol"],
+            "N_Typed_Haps": len(major_groups), "N_Typed_Pheno": n_typed_pheno_used,
+            "Hap_List": ",".join(major_groups) or "None",
+            "Overall_Raw_P": raw_p, "QK_Net_Contrast_P": qk_p,
+            "N_Untyped_Pheno": n_untyped_pheno, "Untyped_Sensitivity_QK_P": untyped_sens_p,
+            "Extraction_Region": extract_region,
+        })
+
+    # Benjamini-Hochberg FDR across all valid Q+K haplotype contrasts within this trait
+    valid_qk = [(i, r["QK_Net_Contrast_P"]) for i, r in enumerate(con_records) if math.isfinite(r["QK_Net_Contrast_P"])]
+    fdr_trait = [float("nan")] * len(con_records)
+    if valid_qk:
+        m_v = len(valid_qk)
+        ordered = sorted(valid_qk, key=lambda x: x[1])
+        prev = 1.0
+        for rank_rev in range(m_v - 1, -1, -1):
+            orig_i, pv = ordered[rank_rev]
+            val = min(prev, (pv * m_v) / (rank_rev + 1))
+            prev = val
+            fdr_trait[orig_i] = val
+
+    con_lines = [con_hdr]
+    for i, r in enumerate(con_records):
+        raw_p_s = f"{r['Overall_Raw_P']:.4e}" if math.isfinite(r["Overall_Raw_P"]) else "NA"
+        qk_p_s = f"{r['QK_Net_Contrast_P']:.4e}" if math.isfinite(r["QK_Net_Contrast_P"]) else "NA"
+        fdr_s = f"{fdr_trait[i]:.4e}" if math.isfinite(fdr_trait[i]) else "NA"
+        ut_p_s = f"{r['Untyped_Sensitivity_QK_P']:.4e}" if math.isfinite(r["Untyped_Sensitivity_QK_P"]) else "NA"
         con_lines.append(
-            f"{t['QTL_ID']}\t{t['Gene_ID']}\t{t['Symbol']}\t{len(major_groups)}\t{','.join(major_groups) or 'None'}\t"
-            f"{raw_p_s}\t{qk_p_s}\t{n_untyped_pheno}\t{ut_p_s}\t{extract_region}\t"
+            f"{r['QTL_ID']}\t{r['Gene_ID']}\t{r['Symbol']}\t{r['N_Typed_Haps']}\t{r['N_Typed_Pheno']}\t{r['Hap_List']}\t"
+            f"{raw_p_s}\t{qk_p_s}\t{fdr_s}\t{r['N_Untyped_Pheno']}\t{ut_p_s}\t{r['Extraction_Region']}\t"
             f"Typed_Hom_Only_Untyped_and_PartialMissing_Excluded\n"
         )
 

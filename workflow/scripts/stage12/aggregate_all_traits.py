@@ -86,7 +86,25 @@ def main():
         w.writerows(summary_rows)
     tmp_s.replace(out_s)
 
-    print(f"[Stage12 all40] traits={len(traits)} total_qtls={len(all_qtl_rows)}")
+    # Emit Tier x InterChr_LD_Status cross-tabulation for transparent QC auditing
+    ld_statuses = ["PASS", "WARN_InterChrLD", "LD_NOT_TESTED", "LD_CALC_FAILED", "LD_PARTIAL_MISSING", "SNP_NOT_FOUND"]
+    ct_rows = []
+    for tier in ("Tier 1", "Tier 2", "Tier 3"):
+        sub = [r for r in all_qtl_rows if r.get("Evidence_Tier") == tier]
+        rec = {"Evidence_Tier": tier, "Total": len(sub)}
+        for st in ld_statuses:
+            rec[st] = sum(1 for r in sub if r.get("InterChr_LD_Status") == st)
+        rec["Other"] = len(sub) - sum(rec[st] for st in ld_statuses)
+        ct_rows.append(rec)
+    ct_path = out_q.parent / (out_q.stem.replace("Master_QTL_Summary", "Tier_x_LD_CrossTab") + ".tsv")
+    tmp_ct = Path(str(ct_path) + ".tmp")
+    with tmp_ct.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=["Evidence_Tier", "Total"] + ld_statuses + ["Other"], delimiter="\t")
+        w.writeheader()
+        w.writerows(ct_rows)
+    tmp_ct.replace(ct_path)
+
+    print(f"[Stage12 all40] traits={len(traits)} total_qtls={len(all_qtl_rows)} tier_x_ld={ct_path}")
 
 
 if __name__ == "__main__":
