@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import subprocess
 import sys
@@ -88,6 +89,31 @@ def main():
                 continue
             gwas_idx[row["SNP"]] = {"CHR": row["CHR"], "BP": row["BP"], "A1": row["A1"], "BETA": beta, "SE": se, "z": beta / se}
 
+    # Compute deterministic input-file & parameter fingerprint components for cache validation
+    def file_stamp(fp: str) -> str:
+        if not fp or not Path(fp).is_file():
+            return "NONE"
+        st_f = Path(fp).stat()
+        return f"{Path(fp).resolve()}:{st_f.st_size}:{int(st_f.st_mtime)}"
+
+    sample_hash = hashlib.sha256(
+        "\n".join(f"{fid}:{iid}" for fid, iid in non_miss_iids).encode("utf-8")
+    ).hexdigest()[:16] if non_miss_iids else "ALL_FAM"
+    global_fp_parts = {
+        "gwas": file_stamp(args.gwas_tsv),
+        "bim": file_stamp(args.bfile + ".bim"),
+        "bed": file_stamp(args.bfile + ".bed"),
+        "trait_file": file_stamp(args.trait_file),
+        "n_samples": int(n_samples),
+        "sample_hash": sample_hash,
+        "L": int(args.L),
+        "coverage": float(args.coverage),
+        "purity": float(args.purity),
+        "method": str(args.method),
+        "meansq": float(args.meansq),
+        "min_maf": float(args.min_maf),
+    }
+
     summaries = []
     pip_lines = ["window\tQTL_ID\tSNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\n"]
     cs_lines = ["window\tQTL_ID\tcs_id\tSNP\tCHR\tPOS\tPIP\tz\n"]
@@ -100,18 +126,26 @@ def main():
         w_pip_p = wout / "snp_pip.tsv"
         w_cs_p = wout / "credible_sets.tsv"
 
-        # Resume cache per window
+        win_fp_payload = dict(global_fp_parts, window=wname, qtl_id=qid, chrom=ch, start=st, end=en)
+        expected_fp = hashlib.sha256(json.dumps(win_fp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+        # Resume cache ONLY when input/parameter fingerprint matches exactly
         if meta_p.is_file() and w_pip_p.is_file() and w_cs_p.is_file():
-            summaries.append(json.loads(meta_p.read_text(encoding="utf-8")))
-            with w_pip_p.open() as f:
-                f.readline()
-                for line in f:
-                    pip_lines.append(f"{wname}\t{qid}\t{line}")
-            with w_cs_p.open() as f:
-                f.readline()
-                for line in f:
-                    cs_lines.append(f"{wname}\t{qid}\t{line}")
-            continue
+            try:
+                cached_meta = json.loads(meta_p.read_text(encoding="utf-8"))
+            except Exception:
+                cached_meta = {}
+            if cached_meta.get("cache_fingerprint") == expected_fp and cached_meta.get("status") in ("OK", "NOT_CONVERGED"):
+                summaries.append(cached_meta)
+                with w_pip_p.open() as f:
+                    f.readline()
+                    for line in f:
+                        pip_lines.append(f"{wname}\t{qid}\t{line}")
+                with w_cs_p.open() as f:
+                    f.readline()
+                    for line in f:
+                        cs_lines.append(f"{wname}\t{qid}\t{line}")
+                continue
 
         tmpd = Path(tempfile.mkdtemp(prefix="susie_w_"))
         try:
@@ -209,12 +243,17 @@ def main():
                     if cs_of[j]:
                         fc.write(f"{cs_of[j]}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}\n")
 
+            converged = bool(fit.get("converged", False))
+            win_status = "OK" if converged else "NOT_CONVERGED"
+            if not converged:
+                print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) did not converge within maxiter=100.")
             meta = {
                 "window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
-                "n_snps": len(pip), "n_flipped_alleles": n_flipped, "n_credible_sets": len(cs_list),
-                "max_pip": float(np.max(pip)), "converged": bool(fit.get("converged", False)),
+                "n_samples": int(n_samples), "n_snps": len(pip), "n_flipped_alleles": n_flipped,
+                "n_credible_sets": len(cs_list), "max_pip": float(np.max(pip)),
+                "converged": converged,
                 "sigmasq": float(fit.get("sigmasq", float("nan"))), "tausq": float(fit.get("tausq", float("nan"))),
-                "prior": "uniform", "status": "OK",
+                "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
             }
             meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
             summaries.append(meta)

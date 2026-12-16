@@ -117,8 +117,10 @@ def main():
     n_samp = qc.get("n_samples", 926)
     n_snps = qc.get("n_snps_M", 4066168)
     bonf_p = qc.get("bonf_p", 1.23e-8)
+    sugg_p = qc.get("sugg_p", 1.0 / max(1, n_snps))
     m_eff = qc.get("m_eff", 420103)
     p_eff = qc.get("p_eff", 1.19e-7)
+    study_bonf_p = bonf_p / 40.0
     p30k = qc.get("panel30k_snps", 30000)
 
     n_tier1 = sum(int(r.get("Tier1_QTLs") or 0) for r in s1_rows)
@@ -126,6 +128,7 @@ def main():
     n_known_match = sum(1 for r in s2_rows if r.get("Trait_Category_Match") == "Yes")
     n_novel_a = sum(1 for r in s3_rows if r.get("Priority_Class") == "Novel_Star_TierA")
     n_novel_a_pure = sum(1 for r in s3_rows if r.get("Priority_Class") == "Novel_Star_TierA" and r.get("QTL_Has_Known_Gene") == "No")
+    n_hotspots = len({r.get("Hotspot_ID") for r in s4_rows if r.get("Hotspot_ID")}) or len(s4_rows)
 
     methods_md = """# Materials and Methods Draft (Auto-Populated from Provenance) — `{tag}`
 
@@ -136,49 +139,49 @@ def main():
 ## 一、中文材料与方法（毕业论文 / 中文期刊可直接修改使用）
 
 ### 1. 植物材料与多环境表型整理
-本研究基于包含 946 份栽培稻自然种质（706 份籼稻与 240 份粳稻）的多样性群体，对多年多点田间与室内测定的农艺、粒型、穗部、株型、抽穗期、抗白叶枯病及苗期耐冷性状进行了系统质控。首先剔除非数值字符、连续性状中的伪零值及超出生物学合理区间的极端异常值；对具有多年多点重复的核心性状，采用 `lme4` 混合线性模型计算最佳线性无偏预测值（BLUP）并评估广义遗传力（$H^2$），最终筛选出 **40 个高质量达标表型**（含 22 个多年多点核心 BLUP 性状与 18 个洁净单环境性状）用于全基因组关联分析。
+本研究基于包含 946 份栽培稻自然种质（706 份籼稻与 240 份粳稻）的多样性群体，对多年多点田间与室内测定的农艺、粒型、穗部、株型、抽穗期、抗白叶枯病及苗期耐冷性状进行了系统质控。首先剔除非数值字符、连续性状中的伪零值及超出生物学合理区间的极端异常值；对具有多年多点观测的核心性状，采用 `lme4` 混合线性模型 `Val ~ (1|Taxa) + (1|Env)` 计算最佳线性无偏预测值（BLUP），并在单环境无区组重复（残差包含部分 G×E 方差）的假设下评估基于环境均数的广义遗传力（$H^2$），最终筛选出 **40 个高质量达标表型**（含 22 个多年多点核心 BLUP 性状与 18 个洁净单环境性状）用于全基因组关联分析。
 
 ### 2. 基因型质控与群体结构分析
-全基因组重测序 SNP 变异集参考水稻 MSU7（Nipponbare）参考基因组。经样本对齐与变异质控（样本/位点缺失率及最小等位基因频率 MAF 过滤，基因型最大缺失率阈值 `0.25`）后，最终保留 **`{n_samp}` 份高质量材料** 与 **`{n_snps:,}` 个全基因组 SNP** 作为全密度关联面板；同时经 LD 剪枝构建包含 **`{p30k:,}` 个代表性 SNP** 的降维面板用于群体结构与多基因座计算。全基因组严格 Bonferroni 显著阈值为 $P = 0.05 / {n_snps:,} = {bonf_p:.2e}$，基于有效独立标记数（$M_{{\\text{{eff}}}} = {m_eff:,}$）计算的建议显著阈值为 $P = {p_eff:.2e}$。利用 PLINK v1.90、GCTA、ADMIXTURE v1.3.0 与 PopLDdecay 分别计算主成分协变量矩阵（$Q$）、亲缘关系矩阵（$K$）、亚群归属及全基因组 LD 衰减距离。
+全基因组重测序 SNP 变异集参考水稻 MSU7（Nipponbare）参考基因组。为完整保留全部核心种质资源，样本层面仅过滤超高缺失与杂合度异常样本（关闭基于 IBD PI_HAT 的重复剔除，`sample_ibd_pihat_min = 1.01`）；变异层面结合水稻自交特性执行缺失率（`<= 0.25`）、MAF（`>= 0.05`）、观测杂合度（`<= 0.20`）、最小纯合次等位样本数（`>= 3`）及近交系数（`F >= 0.20`）过滤，最终保留 **`{n_samp}` 份高质量材料** 与 **`{n_snps:,}` 个全基因组 SNP** 作为全密度关联面板；同时经 LD 剪枝构建包含 **`{p30k:,}` 个代表性 SNP** 的降维面板用于群体结构与多基因座计算。显著性阈值区分三档用途：单性状严格 Bonferroni 阈值为 $P = 0.05 / {n_snps:,} = {bonf_p:.2e}$（40 性状全研究参考 Bonferroni 为 $P = {study_bonf_p:.2e}$）；基于 LD 剪枝近似有效标记数（$M_{{\\text{{eff}}}} = {m_eff:,}$）计算的建议显著阈值为 $P_{{\\text{{eff}}}} = 0.05 / M_{{\\text{{eff}}}} = {p_eff:.2e}$（用于共识 QTL Tier 1 校准与曼哈顿图建议线）；Stage 04 候选种子提取采用 $1/M = {sugg_p:.2e}$。利用 PLINK v1.90 计算主成分协变量（$Q$）与 LD 剪枝，利用 GEMMA（`-gk 2`）计算标准化亲缘关系矩阵（$K$），并利用 ADMIXTURE v1.3.0 与 PopLDdecay 分别评估亚群归属及全基因组 LD 衰减距离。
 
 ### 3. 多模型全基因组关联分析与基因水平聚合
 为兼顾假阳性控制与微效位点检出效能，本研究采用“单基因座 + 多基因座 + 上位性 + 基因水平”四维互补策略：
-- **单基因座混合线性模型（阵营 A）**：平行运行 EMMAX、EMMAX+Q、GEMMA LMM（v0.98.5）及 rMVP MLM，并以基因组膨胀系数 $\\lambda_{{GC}}$（$0.85\\text{{–}}1.15$）检验群体分层矫正效果；
+- **单基因座混合线性模型（阵营 A）**：平行运行 EMMAX、EMMAX+Q、GEMMA LMM（v0.98.5）及 rMVP MLM，并以基因组膨胀系数 $\\lambda_{{GC}}$（$0.85\\text{{–}}1.15$）检验群体分层矫正效果（注：四款单点 LMM 共享输入数据，主要用于交叉稳健性验证而非独立重复）；
 - **多基因座联合模型（阵营 B）**：平行运行 rMVP FarmCPU、GAPIT BLINK、Fast3VmrMLM（QTN）及 BLUPmrMLM（对含缺失性状同步裁剪表型与 30k 基因型矩阵以严格消除缺失值）；
-- **上位性与基因水平验证**：采用 REMMAX（`gmat` v2.0.2）扫描全基因组加性×加性上位性互作对，并利用 MAGMA v1.10 将 SNP 水平关联统计量聚合成全基因组基因水平显著性（BH-FDR）。
+- **上位性与基因水平验证**：采用 REMMAX（`gmat` v2.0.2）扫描全基因组加性×加性上位性互作对（仅作探索注释，不提升 QTL 等级），并利用 MAGMA v1.10 按各性状非缺失样本量将 SNP 统计量聚合成基因水平 $P$ 值与 BH-FDR。
 
-### 4. 共识 QTL 分级、统计精细定位与候选基因筛选
-整合上述多模型显著位点，按物理距离（±100 kb 种子扩展、200 kb 合并间隙）构建非冗余共识 QTL 区间，并依据跨阵营模型支持度划分为 Tier 1（高置信，共 **{n_tier1}** 个）、Tier 2（中置信，共 **{n_tier2}** 个）与 Tier 3。对全部 Tier 1/2 区间（共 {n_t12} 个）依次开展：
-1. **SuSiE-inf 统计精细定位**（计算每个 SNP 的后验因果概率 PIP 与 95% 可信集）及条件 LMM 独立次峰检验；
-2. **LDBlockShow v1.40 局部 LD 连锁块分析**；
-3. **snpEff v5.2a 变异功能注释**（提取 `HIGH`/`MODERATE` 编码区错义、移码及剪接突变）与 **RicePilaf 多组学打分**；
-4. **四维无权重候选基因优先级排序**（综合 SuSiE PIP、MAGMA、snpEff 与 RicePilaf），并对 Top 候选基因编码区单倍型进行亚群分层及扣除 $Q+K$ 后的净效应检验（`QK_Net_Contrast_P < 0.05`）。
+### 4. 共识 QTL 分级、统计精细定位与候选基因优先级排序
+整合上述多模型显著位点，按物理距离（±100 kb 种子扩展、200 kb 合并间隙）构建非冗余共识 QTL 区间，并执行次等位纯合样本数审计与全基因组 Bonferroni 锚点跨染色体 LD（$r^2 \\ge 0.25$）防伪排查（显式记录 `PASS` / `WARN_InterChrLD` / `LD_NOT_TESTED` / `LD_CALC_FAILED` 状态，任何 QC 预警或失败均留档 Tier 3）。经校准的分级规则为：**Tier 1（高置信，共 `{n_tier1}` 个）**须通过全部 QC 且同时满足单基因座显著性（至少 1 款 LMM 达 Bonferroni 或 ≥2 款 LMM 达 $P_{{\\text{{eff}}}}$）及额外阵营/多模型一致性（≥1 款多基因座模型或 ≥3 款 LMM 达 Bonferroni）；**Tier 2（中置信，共 `{n_tier2}` 个）**涵盖单模型 Bonferroni `PASS` 峰、跨阵营提示性一致峰及多基因座一致峰；其余归入 Tier 3。对全部 Tier 1/2 区间（共 {n_t12} 个）依次开展：
+1. **SuSiE-inf 统计精细定位**（基于各性状非缺失样本严格半正定 Gram LD，带输入与参数 SHA256 缓存校验，计算 PIP 与 95% 可信集）及同模型（GEMMA）局部（±500 kb）与染色体级条件 LMM 诊断检验（显式标注运行状态）；
+2. **LDBlockShow v1.40 局部 LD 连锁块可视化**（每性状按优先级最多渲染前 20 个精细定位窗口）；
+3. **snpEff v5.2a 变异功能注释**（提取 `HIGH`/`MODERATE` 错义、移码及剪接突变）与 **RicePilaf 多组学打分**；
+4. **四维候选基因优先级排序指数（Prioritization Score，0–4 ★）**：综合 SuSiE PIP、MAGMA（同时报告原始 $P$ 与 BH-FDR）、snpEff + MLM $P$ 与 RicePilaf 进行非独立多证据排序；并对每 QTL Top 候选基因提取基因本体（无变异时按链向回退至启动子+基因区 `[上游 2 kb, 下游 1 kb]`）中**完整分型的纯合常见单倍型**（严格剔除 `Untyped`、`Partial_Missing`、`Heterozygous`、`Other_Rare`，按各性状有效表型样本量过滤），执行扣除 $Q+K$ 后的净效应检验（`QK_Net_Contrast_P < 0.05`），同时单独开展 `Untyped` vs `Typed` 缺失机制敏感性检验。
 
 ### 5. 已知水稻功能基因回标、亚群分化与优异等位聚合分析
-基于整理的水稻已知功能基因参考库（清洗去重后含 1,594 个唯一 MSU7 基因 ID，1,587 个含物理坐标），在 QTL 物理区间与候选基因两个层面进行回标，共在 Tier 1/2 QTL 中精准复现 **{n_known_match}** 条性状吻合的阳性对照记录（含 *GW5/GSE5*、*FZP*、*Ghd7*、*NAL1*、*qGW8*、*sd1* 等经典基因），同时在未报道区域筛出 **{n_novel_a}** 个高置信全新候选基因（其中 **{n_novel_a_pure}** 个位于完全不含已知基因的纯新 QTL 区间）。进一步计算所有 Tier 1/2 主峰位点在籼稻与粳稻间的等位基因频率分化（Wright's $F_{{ST}}$）及 6 个核心育种性状的优异等位基因聚合累加效应，筛选出多性状聚合度最高的育种骨干亲本。
+基于整理的水稻已知功能基因参考库（清洗去重后含 1,594 个唯一 MSU7 基因 ID，1,587 个含物理坐标），在 QTL 物理区间与候选基因两个层面进行回标，共在 Tier 1/2 QTL 中精准复现 **{n_known_match}** 条性状吻合的阳性对照记录（含 *GW5/GSE5*、*FZP*、*Ghd7*、*NAL1*、*qGW8*、*sd1* 等经典基因），同时在未报道区域筛出 **{n_novel_a}** 个高优先新候选基因（其中 **{n_novel_a_pure}** 个位于完全不含已知基因的纯新 QTL 区间）。进一步分析 **{n_hotspots}** 个跨性状多效热点区的协同/拮抗方向、所有 Tier 1/2 主峰位点在籼稻与粳稻间的分化（Wright's $F_{{ST}}$），以及 6 个核心育种性状的群体内描述性优异等位聚合累加趋势（剔除缺失基因型、要求 ≥70% 位点有效分型，并辅以 5 折交叉验证评估等位方向与回归斜率稳健性）。
 
 ---
 
 ## 二、English Methods Draft (Journal-Ready Template)
 
 ### Plant Materials and Multi-Environment Phenotyping
-A diverse panel of 946 *Oryza sativa* accessions (706 *indica* and 240 *japonica*) was phenotyped across multiple years and field/controlled environments covering heading date, plant architecture, grain shape and weight, panicle yield components, bacterial blight resistance, and seedling cold tolerance. Raw records were systematically curated to remove non-numeric entries, spurious zeros in continuous traits, and biologically implausible outliers. For traits evaluated across multiple environments, best linear unbiased predictions (BLUPs) and broad-sense heritability ($H^2$) were estimated via linear mixed models (`lme4` in R). In total, **40 curated traits** (22 core multi-environment BLUPs and 18 high-quality single-environment traits) were retained for genome-wide association studies (GWAS).
+A diverse panel of 946 *Oryza sativa* accessions (706 *indica* and 240 *japonica*) was phenotyped across multiple years and field/controlled environments covering heading date, plant architecture, grain shape and weight, panicle yield components, bacterial blight resistance, and seedling cold tolerance. Raw records were curated to remove non-numeric entries, spurious zeros in continuous traits, and biologically implausible outliers. For multi-environment traits, best linear unbiased predictions (BLUPs) were estimated using `lme4` in R (`Val ~ (1|Taxa) + (1|Env)`), and line-mean broad-sense heritability ($H^2$) was estimated under the single-record-per-environment assumption (where residual variance absorbs genotype-by-environment variance). In total, **40 curated traits** (22 multi-environment BLUPs and 18 single-environment traits) were retained for GWAS.
 
 ### Genotyping Quality Control and Population Structure
-Whole-genome resequencing variants called against the rice MSU7 (Nipponbare) reference genome were aligned and filtered (variant missingness ≤ 0.25, MAF filtering), yielding **`{n_samp}` accessions** and **`{n_snps:,}` high-confidence SNPs** for full-density scans, alongside an LD-pruned **`{p30k:,}`-SNP panel** for population structure and multi-locus computation. Genome-wide Bonferroni ($P = {bonf_p:.2e}$) and effective independent marker ($M_{{\\text{{eff}}}} = {m_eff:,}$, $P = {p_eff:.2e}$) significance thresholds were derived. Principal component covariates ($Q$), kinship matrix ($K$), ADMIXTURE (v1.3.0) ancestry strata, and LD decay (PopLDdecay) were computed using PLINK (v1.90) and GCTA.
+Whole-genome resequencing SNPs called against the rice MSU7 (Nipponbare) reference genome were filtered using selfing-crop-aware variant QC (variant missingness ≤ 0.25, MAF ≥ 0.05, observed heterozygosity ≤ 0.20, minor homozygote count ≥ 3, inbreeding coefficient $F \\ge 0.20$), while intentionally retaining all QC-passing germplasm accessions (`sample_ibd_pihat_min = 1.01`). This yielded **`{n_samp}` accessions** and **`{n_snps:,}` high-confidence SNPs** for full-density scans, alongside an LD-pruned **`{p30k:,}`-SNP panel** for population structure and multi-locus models. Three explicit threshold tiers were distinguished: single-trait strict Bonferroni ($P = 0.05/{n_snps:,} = {bonf_p:.2e}$; 40-trait study-wide reference $P = {study_bonf_p:.2e}$), LD-pruned effective-marker suggestive significance ($M_{{\\text{{eff}}}} = {m_eff:,}$, $P_{{\\text{{eff}}}} = {p_eff:.2e}$, used for Tier 1 calibration and Manhattan suggestive lines), and Stage 04 seed extraction ($1/M = {sugg_p:.2e}$). Principal component covariates ($Q$) and LD pruning were computed with PLINK v1.90, standardized kinship ($K$) with GEMMA (`-gk 2`), ancestry strata with ADMIXTURE v1.3.0, and LD decay with PopLDdecay.
 
 ### Multi-Model GWAS, Epistasis, and Gene-Based Association
-To balance false-positive control with detection power, a four-pronged association framework was executed via Snakemake (v8.18.2): (i) single-locus LMMs (`EMMAX`, `EMMAX+Q`, `GEMMA v0.98.5`, `rMVP MLM`) audited by genomic inflation factor $\\lambda_{{GC}}$ (`0.85–1.15`); (ii) multi-locus models (`rMVP FarmCPU`, `GAPIT BLINK`, `Fast3VmrMLM`, `BLUPmrMLM`); (iii) additive-by-additive epistasis scans (`REMMAX`/`gmat v2.0.2`); and (iv) gene-level association (`MAGMA v1.10`) with Benjamini–Hochberg FDR correction.
+A four-pronged association framework was executed via Snakemake (v8.18.2): (i) single-locus LMMs (`EMMAX`, `EMMAX+Q`, `GEMMA v0.98.5`, `rMVP MLM`) audited by genomic inflation factor $\\lambda_{{GC}}$ (`0.85–1.15`) to assess cross-implementation robustness; (ii) multi-locus models (`rMVP FarmCPU`, `GAPIT BLINK`, `Fast3VmrMLM`, `BLUPmrMLM`); (iii) exploratory additive-by-additive epistasis scans (`REMMAX`/`gmat v2.0.2`, never used to promote QTL tiers); and (iv) trait-specific non-missing-sample gene-based association (`MAGMA v1.10`) reporting both raw $P$ and Benjamini–Hochberg FDR.
 
 ### Consensus QTL Delimitation, Fine-Mapping, and Candidate Prioritization
-Significant signals across models were consolidated into non-redundant consensus QTL intervals and tiered into **Tier 1 (n = {n_tier1})**, **Tier 2 (n = {n_tier2})**, and Tier 3 according to cross-camp concordance. For all {n_t12} Tier 1/2 QTLs, statistical fine-mapping (`SuSiE-inf`), conditional LMM secondary-peak scans, local LD block visualization (`LDBlockShow v1.40`), functional annotation (`snpEff v5.2a`), and multi-omics integration (`RicePilaf`) were performed. Candidate genes were prioritized across four unweighted evidence dimensions, and coding-region haplotypes of top candidates were tested across population strata with $Q+K$ net contrast models (`QK_Net_Contrast_P < 0.05`).
+Significant hits were consolidated into non-redundant consensus QTLs (±100 kb seed padding, 200 kb merge gap) and audited for minor-homozygote count and inter-chromosomal LD ($r^2 \\ge 0.25$) against genome-wide Bonferroni anchors with explicit QC status tracking (`PASS`, `WARN_InterChrLD`, `LD_NOT_TESTED`, `LD_CALC_FAILED`; any QC warning or failure was held in Tier 3). Calibrated tiers required **Tier 1 (n = {n_tier1})** to pass all QC and combine genuine single-locus significance (Bonferroni in ≥1 LMM or $P_{{\\text{{eff}}}}$ in ≥2 LMMs) with additional multi-locus (≥1 Camp B) or ≥3-LMM Bonferroni concordance; **Tier 2 (n = {n_tier2})** captured single-model Bonferroni `PASS` peaks, cross-camp suggestive peaks, and multi-locus-only consensus peaks. Across all {n_t12} Tier 1/2 QTLs, we performed: (i) trait-sample-matched `SuSiE-inf` fine-mapping with input/parameter SHA256 cache validation and same-model (`GEMMA`) local (±500 kb) and chromosome-wide conditional LMM diagnostics; (ii) local LD block visualization via `LDBlockShow v1.40` (up to 20 prioritized windows per trait); (iii) functional variant annotation (`snpEff v5.2a`) and multi-omics ranking (`RicePilaf`); and (iv) an unweighted four-dimension **candidate gene prioritization index** (0–4 ★; treated as a prioritization score rather than independent causal proof). For top candidate genes, formal $Q+K$ haplotype net contrasts were restricted strictly to completely typed common homozygous haplotypes (gene body, with strand-aware promoter fallback `[−2 kb, +1 kb]` when gene body lacked raw SNPs; excluding `Untyped`, `Partial_Missing`, `Heterozygous`, and `Other_Rare`, filtered on trait-phenotyped samples), accompanied by a separate `Untyped`-vs-`Typed` missingness sensitivity test.
 
-### Known-Gene Benchmarking, Pleiotropy, and Elite Allele Pyramiding
-Consensus Tier 1/2 QTLs and prioritized genes were benchmarked against a curated reference of 1,594 unique cloned rice functional genes (MSU7 coordinates), recovering **{n_known_match}** trait-concordant positive controls (including *GSE5/GW5*, *FZP*, *Ghd7*, *NAL1*, *qGW8*, and *sd1*) while identifying **{n_novel_a}** high-confidence novel candidate genes (**{n_novel_a_pure}** residing in completely novel QTL intervals). Cross-trait pleiotropic hotspots (48 intervals shared by ≥ 2 traits) were evaluated for allele effect direction concordance vs. trade-offs. Subspecies differentiation (Wright's $F_{{ST}}$ between *indica* and *japonica*) and linear elite allele pyramiding accumulation across 6 key agronomic traits were quantified to nominate elite donor accessions for molecular breeding.
+### Known-Gene Benchmarking, Pleiotropy, and Descriptive Allele Pyramiding
+Tier 1/2 QTLs and prioritized genes were benchmarked against 1,594 unique cloned rice genes (MSU7 coordinates), recovering **{n_known_match}** trait-concordant positive controls (including *GSE5/GW5*, *FZP*, *Ghd7*, *NAL1*, *qGW8*, and *sd1*) and prioritizing **{n_novel_a}** high-priority novel candidates (**{n_novel_a_pure}** in completely novel QTL intervals). Cross-trait pleiotropic hotspots (**{n_hotspots}** intervals shared by ≥2 traits) were evaluated for effect-direction synergy vs. trade-offs. Subspecies differentiation (Wright's $F_{{ST}}$) and in-sample descriptive favorable-allele pyramiding across 6 key agronomic traits were quantified (requiring ≥70% called genotypes per accession without imputing missing calls to heterozygotes, paired with 5-fold out-of-fold cross-validation of allele direction and slope).
 """.format(
-        tag=tag, n_samp=n_samp, n_snps=n_snps, bonf_p=bonf_p, m_eff=m_eff, p_eff=p_eff,
-        p30k=p30k, n_tier1=n_tier1, n_tier2=n_tier2, n_t12=n_tier1 + n_tier2,
-        n_known_match=n_known_match, n_novel_a=n_novel_a, n_novel_a_pure=n_novel_a_pure,
+        tag=tag, n_samp=n_samp, n_snps=n_snps, bonf_p=bonf_p, sugg_p=sugg_p, m_eff=m_eff, p_eff=p_eff,
+        study_bonf_p=study_bonf_p, p30k=p30k, n_tier1=n_tier1, n_tier2=n_tier2, n_t12=n_tier1 + n_tier2,
+        n_known_match=n_known_match, n_novel_a=n_novel_a, n_novel_a_pure=n_novel_a_pure, n_hotspots=n_hotspots,
     )
     (out_m6 / "Methods_Draft_CN_and_EN.md").write_text(methods_md, encoding="utf-8")
 

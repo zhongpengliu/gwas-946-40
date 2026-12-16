@@ -117,16 +117,27 @@ def main():
                             "Prom_Start": max(1, int(anc["start"]) - up_bp), "Prom_End": int(anc["end"]) + down_bp})
 
     strat_lines = ["QTL_ID\tGene_ID\tSymbol\tSubpop_Stratum\tHap_Group\tN\tMean_Trait\tSD_Trait\tTrait_Name\n"]
-    con_lines = ["QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tHap_List\tOverall_Raw_P\tQK_Net_Contrast_P\tWithin_Subpop_Notes\n"]
+    con_lines = [
+        "QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tHap_List\tOverall_Raw_P\tQK_Net_Contrast_P\t"
+        "N_Untyped_Pheno\tUntyped_Sensitivity_QK_P\tExtraction_Region\tWithin_Subpop_Notes\n"
+    ]
+
+    pheno_sids = [
+        s for s in fam_iids
+        if s in phe and phe[s].get(args.primary_trait) not in (None, "", "NA", "NaN", "nan")
+    ]
+    EXCLUDED_FROM_TEST = {"Untyped", "Partial_Missing", "Other_Rare", "Heterozygous"}
 
     s_csv = ",".join(fam_iids)
     for t in targets:
         reg = f"{t['Chrom']}:{t['Start']}-{t['End']}"
+        extract_region = "GeneBody"
         cmd = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
                "-s", s_csv, "-r", reg, "-f", "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:%DP]\n", args.raw_vcf]
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
         # Fallback to strand-aware [up 2kb, down 1kb] promoter+gene window when gene body has 0 raw SNPs
         if not res.stdout.strip() and "Prom_Start" in t:
+            extract_region = "PromoterFallback"
             reg_p = f"{t['Chrom']}:{t['Prom_Start']}-{t['Prom_End']}"
             cmd_p = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
                      "-s", s_csv, "-r", reg_p, "-f", "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:%DP]\n", args.raw_vcf]
@@ -162,9 +173,9 @@ def main():
                     samp_miss[sid] += 1
                     samp_calls[sid].append(".")
 
-        # Assign haplotype group (Untyped vs pure common haplotypes >= min_hap)
+        # Assign haplotype group: keep Untyped / Partial_Missing / Heterozygous strictly separate
+        # from exact homozygous haplotypes, and threshold >= min_hap on phenotyped samples for this trait.
         raw_hap = {}
-        counts = defaultdict(int)
         for sid in fam_iids:
             tot = samp_tot[sid]
             mr = samp_miss[sid] / max(1, tot)
@@ -173,14 +184,26 @@ def main():
                 raw_hap[sid] = "Untyped"
             elif "H" in samp_calls[sid]:
                 raw_hap[sid] = "Heterozygous"
+            elif "." in samp_calls[sid]:
+                raw_hap[sid] = "Partial_Missing"
             else:
                 seq = "".join(samp_calls[sid])
                 raw_hap[sid] = f"Hap_{hashlib.md5(seq.encode('utf-8')).hexdigest()[:6]}" if len(seq) > 12 else f"Hap_{seq}"
-            counts[raw_hap[sid]] += 1
 
-        hap_grp = {sid: (raw_hap[sid] if (raw_hap[sid] == "Untyped" or counts[raw_hap[sid]] >= min_hap) else "Other_Rare") for sid in fam_iids}
+        pheno_counts = defaultdict(int)
+        for sid in pheno_sids:
+            pheno_counts[raw_hap[sid]] += 1
 
-        # Group by All + per-Subpop stratum
+        hap_grp = {
+            sid: (
+                raw_hap[sid]
+                if (raw_hap[sid] in EXCLUDED_FROM_TEST or pheno_counts[raw_hap[sid]] >= min_hap)
+                else "Other_Rare"
+            )
+            for sid in fam_iids
+        }
+
+        # Group by All + per-Subpop stratum (retains Untyped / Partial_Missing rows transparently for audit)
         strata = ["All"] + sorted({subpop.get(s, "Unknown") for s in fam_iids})
         for st in strata:
             sub_ids = fam_iids if st == "All" else [s for s in fam_iids if subpop.get(s, "Unknown") == st]
@@ -190,19 +213,22 @@ def main():
             for hg, sids in sorted(by_h.items(), key=lambda x: (-len(x[1]), x[0])):
                 if st != "All" and len(sids) < min_hap:
                     continue
-                vals_blup = [float(phe[s][args.primary_trait]) for s in sids if s in phe and phe[s].get(args.primary_trait) not in (None, "", "NA")]
+                vals_blup = [float(phe[s][args.primary_trait]) for s in sids if s in phe and phe[s].get(args.primary_trait) not in (None, "", "NA", "NaN", "nan")]
                 if not vals_blup:
                     continue
                 m_b = statistics.mean(vals_blup)
                 sd_b = statistics.stdev(vals_blup) if len(vals_blup) > 1 else 0.0
                 strat_lines.append(f"{t['QTL_ID']}\t{t['Gene_ID']}\t{t['Symbol']}\t{st}\t{hg}\t{len(vals_blup)}\t{m_b:.4f}\t{sd_b:.4f}\t{args.primary_trait}\n")
 
-        # Q+K adjusted contrast among groups with >= min_hap
-        major_groups = [g for g in sorted({hap_grp[s] for s in fam_iids}) if sum(1 for s in fam_iids if hap_grp[s] == g) >= min_hap and g not in ("Other_Rare", "Heterozygous")]
+        # Formal Q+K contrast STRICTLY among fully-typed homozygous common haplotypes (NEVER including Untyped/Partial_Missing!)
+        major_groups = [
+            g for g in sorted({hap_grp[s] for s in pheno_sids})
+            if g not in EXCLUDED_FROM_TEST and pheno_counts[g] >= min_hap
+        ]
         qk_p = float("nan")
         raw_p = float("nan")
         if len(major_groups) >= 2:
-            keep_idx = [idx_map[s] for s in fam_iids if hap_grp[s] in major_groups and s in phe and phe[s].get(args.primary_trait) not in (None, "", "NA")]
+            keep_idx = [idx_map[s] for s in pheno_sids if hap_grp[s] in major_groups]
             if len(keep_idx) >= 15:
                 y_v = np.asarray([float(phe[fam_iids[i]][args.primary_trait]) for i in keep_idx], dtype=np.float64)
                 X_cov = np.hstack([np.ones((len(keep_idx), 1)), Q_mat[keep_idx, :]])
@@ -215,12 +241,31 @@ def main():
                 qk_p = wald_hap_p(y_v, X_cov, X_hap, K_mat[np.ix_(keep_idx, keep_idx)])
                 try:
                     from scipy import stats
-                    grps = [[float(phe[s][args.primary_trait]) for s in fam_iids if hap_grp[s] == g and s in phe and phe[s].get(args.primary_trait) not in (None, "", "NA")] for g in major_groups]
-                    raw_p = float(stats.f_oneway(*grps).pvalue)
+                    grps = [[float(phe[s][args.primary_trait]) for s in pheno_sids if hap_grp[s] == g] for g in major_groups]
+                    if all(len(g_vals) >= 2 for g_vals in grps):
+                        raw_p = float(stats.f_oneway(*grps).pvalue)
                 except Exception:
                     pass
-        con_lines.append(f"{t['QTL_ID']}\t{t['Gene_ID']}\t{t['Symbol']}\t{len(major_groups)}\t{','.join(major_groups) or 'None'}\t"
-                         f"{raw_p:.4e}\t{qk_p:.4e}\tStratified_by_ADMIXTURE_and_Untyped_Separate\n")
+
+        # Separate missingness sensitivity test: Untyped vs Typed under Q+K (never mixed into formal haplotype P)
+        n_untyped_pheno = sum(1 for s in pheno_sids if hap_grp[s] == "Untyped")
+        n_typed_pheno = len(pheno_sids) - n_untyped_pheno
+        untyped_sens_p = float("nan")
+        if n_untyped_pheno >= min_hap and n_typed_pheno >= min_hap and len(pheno_sids) >= 15:
+            u_idx = [idx_map[s] for s in pheno_sids]
+            y_u = np.asarray([float(phe[fam_iids[i]][args.primary_trait]) for i in u_idx], dtype=np.float64)
+            X_cov_u = np.hstack([np.ones((len(u_idx), 1)), Q_mat[u_idx, :]])
+            X_ut = np.asarray([[1.0 if hap_grp[fam_iids[i]] == "Untyped" else 0.0] for i in u_idx], dtype=np.float64)
+            untyped_sens_p = wald_hap_p(y_u, X_cov_u, X_ut, K_mat[np.ix_(u_idx, u_idx)])
+
+        raw_p_s = f"{raw_p:.4e}" if math.isfinite(raw_p) else "NA"
+        qk_p_s = f"{qk_p:.4e}" if math.isfinite(qk_p) else "NA"
+        ut_p_s = f"{untyped_sens_p:.4e}" if math.isfinite(untyped_sens_p) else "NA"
+        con_lines.append(
+            f"{t['QTL_ID']}\t{t['Gene_ID']}\t{t['Symbol']}\t{len(major_groups)}\t{','.join(major_groups) or 'None'}\t"
+            f"{raw_p_s}\t{qk_p_s}\t{n_untyped_pheno}\t{ut_p_s}\t{extract_region}\t"
+            f"Typed_Hom_Only_Untyped_and_PartialMissing_Excluded\n"
+        )
 
     for path, content in ((args.out_strat, strat_lines), (args.out_contrasts, con_lines)):
         tmp = Path(path + ".tmp")

@@ -40,7 +40,7 @@ def main():
     known = gcfg.get("known_hd_genes", {}) or {}
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
-    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tMax_PIP\tIn_95CS\tMAGMA_P\tN_High_Mod\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
+    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tMax_PIP\tIn_95CS\tMAGMA_P\tMAGMA_FDR\tN_High_Mod\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
     if not windows:
         for op in (args.out_all, args.out_top):
             t = Path(op + ".tmp"); t.parent.mkdir(parents=True, exist_ok=True); t.write_text(hdr_all, encoding="utf-8"); t.replace(op)
@@ -101,13 +101,20 @@ def main():
         pips_by_chr[ch].sort(key=lambda x: x[0])
     pos_index = {ch: [x[0] for x in lst] for ch, lst in pips_by_chr.items()}
 
-    # Index MAGMA
+    # Index MAGMA (both raw P and BH_FDR for full transparency)
     magma_p = {}
+    magma_fdr = {}
     if Path(args.magma_fdr).is_file():
         with open(args.magma_fdr, newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
                 try:
                     magma_p[r["GENE"]] = float(r["P"])
+                except Exception:
+                    pass
+                try:
+                    fdr_v = r.get("BH_FDR", r.get("FDR", ""))
+                    if fdr_v not in ("", "NA"):
+                        magma_fdr[r["GENE"]] = float(fdr_v)
                 except Exception:
                     pass
 
@@ -179,6 +186,7 @@ def main():
                 in_cs = "Yes"
 
         mp = magma_p.get(gid, 1.0)
+        mfdr = magma_fdr.get(gid, 1.0)
         fsnps = func_snps_by_gene.get(gid, set())
         n_hm = len(fsnps)
         f_mlm_p = min((mlm_p_map.get(s, 1.0) for s in fsnps), default=1.0)
@@ -194,7 +202,7 @@ def main():
         all_rows.append({
             "QTL_ID": qid, "Window": wname, "CHR": ch, "Gene_ID": gid, "Known_Symbol": known.get(gid, "-"),
             "Start": g["Start"], "End": g["End"], "Strand": g["Strand"], "Is_TE": is_te,
-            "Max_PIP": max_pip, "In_95CS": in_cs, "MAGMA_P": mp, "N_High_Mod": n_hm, "Func_Var_MLM_P": f_mlm_p,
+            "Max_PIP": max_pip, "In_95CS": in_cs, "MAGMA_P": mp, "MAGMA_FDR": mfdr, "N_High_Mod": n_hm, "Func_Var_MLM_P": f_mlm_p,
             "RicePilaf_Rank": rp_rk if rp_rk < 999999 else "NA", "RicePilaf_Score": rp_sc,
             "Dim1": d1, "Dim2": d2, "Dim3": d3, "Dim4": d4, "Evidence_Dimensions_Met": dims, "MSU7_Note": g["Note"],
         })
@@ -210,7 +218,7 @@ def main():
                 fh.write("\t".join(map(str, [
                     r["QTL_ID"], r["Window"], r["CHR"], r["Gene_ID"], r["Known_Symbol"],
                     r["Start"], r["End"], r["Strand"], r["Is_TE"], f"{r['Max_PIP']:.4f}", r["In_95CS"],
-                    f"{r['MAGMA_P']:.4e}", r["N_High_Mod"], f"{r['Func_Var_MLM_P']:.4e}",
+                    f"{r['MAGMA_P']:.4e}", f"{r['MAGMA_FDR']:.4e}", r["N_High_Mod"], f"{r['Func_Var_MLM_P']:.4e}",
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim3"], r["Dim4"], r["Evidence_Dimensions_Met"], r["MSU7_Note"]
                 ])) + "\n")

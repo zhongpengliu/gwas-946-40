@@ -324,7 +324,7 @@ def parse_haplotype_summary(strat_path):
             if row.get("Subpop_Stratum") != "All":
                 continue
             hg = (row.get("Hap_Group") or "").strip()
-            if hg in ("Heterozygous", "Untyped", "Other_Rare", ""):
+            if hg in ("Heterozygous", "Untyped", "Partial_Missing", "Other_Rare", ""):
                 continue
             n = parse_int(row.get("N"))
             mean = parse_float(row.get("Mean_Trait"))
@@ -607,7 +607,10 @@ def main():
         n_hm = parse_int(r.get("N_High_Mod")) or 0
         max_pip = parse_float(r.get("Max_PIP"))
         magma_p = parse_float(r.get("MAGMA_P"))
+        magma_fdr = parse_float(r.get("MAGMA_FDR"))
         func_p = parse_float(r.get("Func_Var_MLM_P"))
+        ut_n = cinfo.get("N_Untyped_Pheno", "NA")
+        ut_p = parse_float(cinfo.get("Untyped_Sensitivity_QK_P"))
 
         qtl_known_list = qtl_to_known_syms.get((t, qid), [])
         qtl_has_known = "Yes" if len(qtl_known_list) > 0 else "No"
@@ -648,11 +651,14 @@ def main():
             "Max_PIP": "{:.4f}".format(max_pip) if max_pip is not None else "NA",
             "In_95CS": r.get("In_95CS", ""),
             "MAGMA_P": fmt_p(magma_p),
+            "MAGMA_FDR": fmt_p(magma_fdr),
             "N_High_Mod": n_hm,
             "Func_Var_MLM_P": fmt_p(func_p),
             "N_Typed_Haps": n_haps,
             "Overall_Raw_P": fmt_p(raw_p),
             "QK_Net_Contrast_P": fmt_p(qk_p),
+            "N_Untyped_Pheno": ut_n,
+            "Untyped_Sensitivity_QK_P": fmt_p(ut_p),
             "Major_Hap_Effect_Summary": hap_summary_map.get((t, qid, gid), "NA"),
             "Key_Coding_Mutations": snpeff_by_trait.get(t, {}).get(gid, "-"),
             "MSU7_Note": r.get("MSU7_Note", ""),
@@ -800,8 +806,9 @@ def main():
         "CHR", "Gene_ID", "Gene_Start", "Gene_End",
         "Is_Known_Gene", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
         "QTL_Has_Known_Gene", "Known_Genes_In_Same_QTL",
-        "Evidence_Dimensions_Met", "Max_PIP", "In_95CS", "MAGMA_P", "N_High_Mod", "Func_Var_MLM_P",
-        "N_Typed_Haps", "Overall_Raw_P", "QK_Net_Contrast_P", "Major_Hap_Effect_Summary",
+        "Evidence_Dimensions_Met", "Max_PIP", "In_95CS", "MAGMA_P", "MAGMA_FDR", "N_High_Mod", "Func_Var_MLM_P",
+        "N_Typed_Haps", "Overall_Raw_P", "QK_Net_Contrast_P", "N_Untyped_Pheno", "Untyped_Sensitivity_QK_P",
+        "Major_Hap_Effect_Summary",
         "Key_Coding_Mutations", "MSU7_Note", "RiceData_URL"
     ]
     cols_hotspot = [

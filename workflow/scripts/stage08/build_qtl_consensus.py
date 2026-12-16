@@ -128,37 +128,67 @@ def load_remmax(path: str):
     return pairs
 
 
-def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> dict[tuple[str, str], float]:
-    """Compute pairwise r^2 across all extracted SNPs (both intra-chr any distance and inter-chr)."""
-    r2_map = {}
+def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[tuple[str, str], float], set[str], str, str]:
+    """Compute pairwise r^2 across all extracted SNPs (both intra-chr any distance and inter-chr).
+
+    Returns (r2_map, present_snps_in_bim, status, error_msg) where status is one of:
+    'OK', 'NOT_NEEDED', 'LD_CALC_FAILED'.
+    """
+    r2_map: dict[tuple[str, str], float] = {}
     uniq_snps = sorted({s for s in snps if s})
-    if len(uniq_snps) < 2:
-        return r2_map
+    if not uniq_snps:
+        return r2_map, set(), "NOT_NEEDED", ""
+
+    # Verify which SNPs actually exist in bfile.bim so missing IDs are never silently treated as r2=0
+    bim_path = Path(bfile + ".bim")
+    wanted = set(uniq_snps)
+    present_snps: set[str] = set()
+    if bim_path.is_file():
+        with bim_path.open(encoding="utf-8") as fh:
+            for line in fh:
+                ps = line.split()
+                if len(ps) >= 2 and ps[1] in wanted:
+                    present_snps.add(ps[1])
+    else:
+        return r2_map, set(), "LD_CALC_FAILED", f"Missing bim file: {bim_path}"
+
+    valid_snps = sorted(present_snps)
+    if len(valid_snps) < 2:
+        return r2_map, present_snps, "NOT_NEEDED", ""
+
     tmpd = Path(tempfile.mkdtemp(prefix="qtl_pairwise_ld_"))
     try:
         sfile = tmpd / "snps.txt"
-        sfile.write_text("\n".join(uniq_snps) + "\n", encoding="utf-8")
+        sfile.write_text("\n".join(valid_snps) + "\n", encoding="utf-8")
         outp = tmpd / "ld"
-        subprocess.run(
-            [plink, "--bfile", bfile, "--extract", str(sfile), "--r2", "inter-chr", "--ld-window-r2", "0",
-             "--keep-allele-order", "--allow-extra-chr", "--out", str(outp)],
-            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        try:
+            proc = subprocess.run(
+                [plink, "--bfile", bfile, "--extract", str(sfile), "--r2", "inter-chr", "--ld-window-r2", "0",
+                 "--keep-allele-order", "--allow-extra-chr", "--out", str(outp)],
+                check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+        except OSError as exc:
+            print(f"[Stage08 WARN] PLINK binary launch failed ({exc})")
+            return r2_map, present_snps, "LD_CALC_FAILED", str(exc)
         ld_file = Path(str(outp) + ".ld")
-        if ld_file.is_file():
-            with ld_file.open(encoding="utf-8") as fh:
-                fh.readline()
-                for line in fh:
-                    ps = line.split()
-                    if len(ps) >= 7:
-                        r2 = safe_float(ps[6], None)
-                        if r2 is not None:
-                            s1, s2 = ps[2], ps[5]
-                            r2_map[(s1, s2)] = r2
-                            r2_map[(s2, s1)] = r2
+        if proc.returncode != 0 or not ld_file.is_file():
+            err_msg = (proc.stderr or proc.stdout or "").strip().splitlines()
+            err_tail = " | ".join(err_msg[-3:]) if err_msg else f"rc={proc.returncode}, ld_file_missing"
+            print(f"[Stage08 WARN] PLINK pairwise LD failed ({err_tail})")
+            return r2_map, present_snps, "LD_CALC_FAILED", err_tail
+        with ld_file.open(encoding="utf-8") as fh:
+            fh.readline()
+            for line in fh:
+                ps = line.split()
+                if len(ps) >= 7:
+                    r2 = safe_float(ps[6], None)
+                    if r2 is not None:
+                        s1, s2 = ps[2], ps[5]
+                        r2_map[(s1, s2)] = r2
+                        r2_map[(s2, s1)] = r2
+        return r2_map, present_snps, "OK", ""
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
-    return r2_map
 
 
 def main():
@@ -168,6 +198,9 @@ def main():
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])
     m_snps = int(qc["n_snps_M"])
+    p_eff = float(qc.get("p_eff", bonf_p))
+    study_n_traits = int(ccfg.get("study_wide_n_traits", 40))
+    study_bonf_p = bonf_p / max(1, study_n_traits)
     plink_bin = cfg["runtime"]["host_plink"]
 
     seed_pad = int(ccfg["seed_pad_bp"])
@@ -259,6 +292,7 @@ def main():
 
     # Attach Camp A/B hits to intervals
     qtls = []
+    seen_qids: dict[str, int] = defaultdict(int)
     for m in merged:
         ch, st, en = m["CHR"], m["Start"], m["End"]
         in_a = [h for h in camp_a_raw if h["CHR"] == ch and st <= h["BP"] <= en]
@@ -267,8 +301,10 @@ def main():
         if not in_a_seed and not in_b:
             continue
         m_a = sorted({h["MODEL"] for h in in_a})
-        m_a_bonf = sorted({h["MODEL"] for h in in_a if h["P"] < bonf_p or h["TIER"] == "Bonferroni"})
+        m_a_bonf = sorted({h["MODEL"] for h in in_a if h["P"] is not None and (h["P"] < bonf_p or h["TIER"] == "Bonferroni")})
+        m_a_peff = sorted({h["MODEL"] for h in in_a if h["P"] is not None and h["P"] < p_eff})
         m_b = sorted({h["MODEL"] for h in in_b})
+        camp_a_min_p = min((h["P"] for h in in_a if h["P"] is not None), default=None)
 
         cand_rep = sorted(in_a + in_b, key=lambda x: (x["P"] if x["P"] is not None else 1.0, -(x["STAT"] or 0.0)))
         rep = cand_rep[0]
@@ -279,7 +315,9 @@ def main():
         else:
             rep_snp = rep["SNP"]
             rep_bp = rep["BP"]
-            qtl_id = f"QTL_Chr{ch}_{round(rep_bp / 1e6, 2):.2f}Mb"
+            base_qid = f"QTL_Chr{ch}_{round(rep_bp / 1e6, 2):.2f}Mb"
+            seen_qids[base_qid] += 1
+            qtl_id = base_qid if seen_qids[base_qid] == 1 else f"{base_qid}_{seen_qids[base_qid]}"
 
         # Per-model lead SNPs inside QTL
         by_mod = {}
@@ -301,10 +339,12 @@ def main():
         vs = vstats.get(rep_snp, {"N_HOM_MINOR": -1, "F_MISS": 0.0, "MAF": 0.0})
         qtls.append({
             "QTL_ID": qtl_id, "CHR": ch, "Start": st, "End": en, "Length_kb": round((en - st) / 1000.0, 1),
-            "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": rep["P"],
+            "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": rep["P"], "CampA_Min_P": camp_a_min_p,
+            "Pass_StudyWide_Bonf": "Yes" if (camp_a_min_p is not None and camp_a_min_p < study_bonf_p) else "No",
             "N_Hom_Minor": vs["N_HOM_MINOR"], "Lead_F_MISS": vs["F_MISS"],
             "Miss_Audit_Note": "NOTE_MISS_10_25" if vs["F_MISS"] > miss_note_cut else "OK",
-            "N_CampA": len(m_a), "N_CampA_Bonf": len(m_a_bonf), "CampA_Models": ",".join(m_a) or "None",
+            "N_CampA": len(m_a), "N_CampA_Bonf": len(m_a_bonf), "N_CampA_Peff": len(m_a_peff),
+            "CampA_Models": ",".join(m_a) or "None",
             "N_CampB": len(m_b), "CampB_Models": ",".join(m_b) or "None",
             "QEI_Hit": "Yes" if qei_match else "No",
             "REMMAX_Epi_Hit": "Yes" if rem_strict else "No",
@@ -316,50 +356,98 @@ def main():
     # Step 2: Generalizable inter-chromosomal confounding audit & same-chromosome long-range LD radar
     anchors = sorted({(q["Rep_SNP"], q["CHR"]) for q in qtls if q["N_CampA_Bonf"] >= 1})
     all_rep_snps = sorted({q["Rep_SNP"] for q in qtls} | {asnp for asnp, _ in anchors})
-    r2_map = compute_pairwise_r2(plink_bin, args.bfile, all_rep_snps)
+    r2_map, present_snps, ld_status, _ld_err = compute_pairwise_r2(plink_bin, args.bfile, all_rep_snps)
 
     for q in qtls:
         flags = []
         if 0 <= q["N_Hom_Minor"] < min_hom:
             flags.append("WARN_LowHomMinor")
-        best_r2 = 0.0
-        best_anc = "None"
-        for asnp, ach in anchors:
-            if ach == q["CHR"]:
-                continue
-            val = r2_map.get((q["Rep_SNP"], asnp), 0.0)
-            if val > best_r2:
-                best_r2 = val
-                best_anc = asnp
-        q["Max_InterChr_r2"] = round(best_r2, 4)
-        q["Max_InterChr_Anchor"] = best_anc
 
-        max_same_r2 = 0.0
-        same_partners = []
-        for o in qtls:
-            if o["CHR"] != q["CHR"] or o["QTL_ID"] == q["QTL_ID"]:
-                continue
-            val = 1.0 if o["Rep_SNP"] == q["Rep_SNP"] else r2_map.get((q["Rep_SNP"], o["Rep_SNP"]), 0.0)
-            if val > max_same_r2:
-                max_same_r2 = val
-            if val >= samechr_r2_cut:
-                same_partners.append((val, o["QTL_ID"], o["Rep_SNP"]))
-        same_partners.sort(key=lambda x: (-x[0], x[1]))
-        q["Max_SameChr_QTL_r2"] = round(max_same_r2, 4)
-        q["SameChr_HighLD_Partners"] = (
-            "; ".join(f"{qid}({rsnp}:r2={val:.3f})" for val, qid, rsnp in same_partners)
-            if same_partners else "None"
-        )
-        if best_r2 >= max_r2_inter:
-            flags.append("WARN_InterChrLD")
+        other_anchors = [(asnp, ach) for asnp, ach in anchors if ach != q["CHR"]]
+        if not other_anchors:
+            q["InterChr_LD_Status"] = "LD_NOT_TESTED"
+            q["Max_InterChr_r2"] = "NA"
+            q["Max_InterChr_Anchor"] = "None"
+        elif ld_status == "LD_CALC_FAILED":
+            q["InterChr_LD_Status"] = "LD_CALC_FAILED"
+            q["Max_InterChr_r2"] = "NA"
+            q["Max_InterChr_Anchor"] = "None"
+            flags.append("WARN_LDCalcFailed")
+        elif q["Rep_SNP"] not in present_snps:
+            q["InterChr_LD_Status"] = "SNP_NOT_FOUND"
+            q["Max_InterChr_r2"] = "NA"
+            q["Max_InterChr_Anchor"] = "None"
+            flags.append("WARN_SNPNotFound")
+        else:
+            valid_anchors = [(asnp, ach) for asnp, ach in other_anchors if asnp in present_snps]
+            if not valid_anchors:
+                q["InterChr_LD_Status"] = "LD_NOT_TESTED"
+                q["Max_InterChr_r2"] = "NA"
+                q["Max_InterChr_Anchor"] = "None"
+            else:
+                best_r2 = 0.0
+                best_anc = "None"
+                for asnp, _ach in valid_anchors:
+                    val = r2_map.get((q["Rep_SNP"], asnp), 0.0)
+                    if val > best_r2:
+                        best_r2 = val
+                        best_anc = asnp
+                q["Max_InterChr_r2"] = round(best_r2, 4)
+                q["Max_InterChr_Anchor"] = best_anc
+                if best_r2 >= max_r2_inter:
+                    q["InterChr_LD_Status"] = "WARN_InterChrLD"
+                    flags.append("WARN_InterChrLD")
+                else:
+                    q["InterChr_LD_Status"] = "PASS"
+
+        same_chr_others = [o for o in qtls if o["CHR"] == q["CHR"] and o["QTL_ID"] != q["QTL_ID"]]
+        if not same_chr_others:
+            q["Max_SameChr_QTL_r2"] = 0.0
+            q["SameChr_HighLD_Partners"] = "None"
+        elif ld_status == "LD_CALC_FAILED" or q["Rep_SNP"] not in present_snps:
+            q["Max_SameChr_QTL_r2"] = "NA"
+            q["SameChr_HighLD_Partners"] = ld_status if ld_status == "LD_CALC_FAILED" else "SNP_NOT_FOUND"
+        else:
+            max_same_r2 = 0.0
+            same_partners = []
+            for o in same_chr_others:
+                if o["Rep_SNP"] == q["Rep_SNP"]:
+                    val = 1.0
+                elif o["Rep_SNP"] not in present_snps:
+                    continue
+                else:
+                    val = r2_map.get((q["Rep_SNP"], o["Rep_SNP"]), 0.0)
+                if val > max_same_r2:
+                    max_same_r2 = val
+                if val >= samechr_r2_cut:
+                    same_partners.append((val, o["QTL_ID"], o["Rep_SNP"]))
+            same_partners.sort(key=lambda x: (-x[0], x[1]))
+            q["Max_SameChr_QTL_r2"] = round(max_same_r2, 4)
+            q["SameChr_HighLD_Partners"] = (
+                "; ".join(f"{qid}({rsnp}:r2={val:.3f})" for val, qid, rsnp in same_partners)
+                if same_partners else "None"
+            )
+
         q["QC_Flag"] = "PASS" if not flags else ",".join(flags)
 
-        # Step 3: Three-camp tier classification (REMMAX tag NEVER promotes Tier 3 -> Tier 2)
+        # Step 3: Calibrated three-camp tier classification
+        # - QC-flagged / QC-failed loci are held out of Tier 1/2 (remain Tier 3 with explicit QC_Flag).
+        # - Tier 1 requires genuine single-locus significance (Bonf in >=1 LMM or P_eff in >=2 LMMs)
+        #   PLUS independent multi-locus support (>=1 Camp B) or strong single-locus consensus (Bonf in >=3 LMMs).
+        #   Pure multi-locus (CampA==0) loci can reach at most Tier 2.
+        # - Tier 2 captures any PASS strict Bonferroni single-locus peak (never demoted to Tier 3!),
+        #   multi-LMM P_eff peaks, cross-camp suggestive peaks, >=2 multi-locus peaks, or QEI-supported peaks.
         if q["QC_Flag"] != "PASS":
             q["Evidence_Tier"] = "Tier 3"
-        elif (q["N_CampA"] >= 1 and q["N_CampB"] >= 1) or q["N_CampB"] >= 3:
+        elif (q["N_CampA_Bonf"] >= 1 or q["N_CampA_Peff"] >= 2) and (q["N_CampB"] >= 1 or q["N_CampA_Bonf"] >= 3):
             q["Evidence_Tier"] = "Tier 1"
-        elif q["N_CampB"] == 2 or q["N_CampA_Bonf"] >= 2 or ((q["N_CampA"] + q["N_CampB"] >= 1) and q["QEI_Hit"] == "Yes"):
+        elif (
+            q["N_CampA_Bonf"] >= 1
+            or q["N_CampA_Peff"] >= 2
+            or (q["N_CampA"] >= 1 and q["N_CampB"] >= 1)
+            or q["N_CampB"] >= 2
+            or ((q["N_CampA"] + q["N_CampB"] >= 1) and q["QEI_Hit"] == "Yes")
+        ):
             q["Evidence_Tier"] = "Tier 2"
         else:
             q["Evidence_Tier"] = "Tier 3"
@@ -408,9 +496,9 @@ def main():
     m_tmp = Path(args.out_master + ".tmp")
     with m_tmp.open("w", encoding="utf-8") as fh:
         hdr = [
-            "QTL_ID", "CHR", "Start", "End", "Length_kb", "Rep_SNP", "Rep_BP", "Min_P",
-            "N_Hom_Minor", "Lead_F_MISS", "Miss_Audit_Note", "Max_InterChr_r2", "Max_InterChr_Anchor", "Max_SameChr_QTL_r2", "SameChr_HighLD_Partners", "QC_Flag",
-            "N_CampA", "N_CampA_Bonf", "CampA_Models", "N_CampB", "CampB_Models",
+            "QTL_ID", "CHR", "Start", "End", "Length_kb", "Rep_SNP", "Rep_BP", "Min_P", "CampA_Min_P", "Pass_StudyWide_Bonf",
+            "N_Hom_Minor", "Lead_F_MISS", "Miss_Audit_Note", "InterChr_LD_Status", "Max_InterChr_r2", "Max_InterChr_Anchor", "Max_SameChr_QTL_r2", "SameChr_HighLD_Partners", "QC_Flag",
+            "N_CampA", "N_CampA_Bonf", "N_CampA_Peff", "CampA_Models", "N_CampB", "CampB_Models",
             "QEI_Hit", "REMMAX_Epi_Hit", "REMMAX_Exploratory_1e8", "Evidence_Tier", "Model_Lead_SNPs"
         ] + env_cols
         fh.write("\t".join(hdr) + "\n")
@@ -418,9 +506,11 @@ def main():
             base = [
                 q["QTL_ID"], q["CHR"], q["Start"], q["End"], q["Length_kb"], q["Rep_SNP"], q["Rep_BP"],
                 f"{q['Min_P']:.3e}" if q["Min_P"] is not None else "NA",
+                f"{q['CampA_Min_P']:.3e}" if q["CampA_Min_P"] is not None else "NA",
+                q["Pass_StudyWide_Bonf"],
                 q["N_Hom_Minor"], f"{q['Lead_F_MISS']:.4f}", q["Miss_Audit_Note"],
-                q["Max_InterChr_r2"], q["Max_InterChr_Anchor"], q["Max_SameChr_QTL_r2"], q["SameChr_HighLD_Partners"], q["QC_Flag"],
-                q["N_CampA"], q["N_CampA_Bonf"], q["CampA_Models"], q["N_CampB"], q["CampB_Models"],
+                q["InterChr_LD_Status"], q["Max_InterChr_r2"], q["Max_InterChr_Anchor"], q["Max_SameChr_QTL_r2"], q["SameChr_HighLD_Partners"], q["QC_Flag"],
+                q["N_CampA"], q["N_CampA_Bonf"], q["N_CampA_Peff"], q["CampA_Models"], q["N_CampB"], q["CampB_Models"],
                 q["QEI_Hit"], q["REMMAX_Epi_Hit"], q["REMMAX_Exploratory_1e8"], q["Evidence_Tier"], q["Model_Lead_SNPs"]
             ] + [f"{qtl_env_min[q['QTL_ID']][tr]:.3e}" for tr in sorted(env_traits.keys())]
             fh.write("\t".join(map(str, base)) + "\n")

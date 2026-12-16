@@ -160,6 +160,7 @@ consensus:
   qc_max_interchr_r2: 0.25
   samechr_high_ld_r2: 0.3
   high_missing_note_cut: 0.1
+  study_wide_n_traits: 40
   remmax_match_pad_bp: 100000
   qei_match_pad_bp: 100000
   region_overrides: []
@@ -173,6 +174,10 @@ finemapping:
   min_maf: 0.01
   n_threads: 16
   enable_conditional_lmm: true
+  conditional_tiers:
+    - Tier 1
+    - Tier 2
+  conditional_local_pad_bp: 500000
   raw_depth_local_pad_bp: 100000
   max_ldblock_plots: 20
   conditional_anchors: []

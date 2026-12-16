@@ -572,9 +572,10 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
             if len(sel_qtls) >= 10:
                 break
 
-        y_all = phe_idx[t]
-        fav_count = pd.Series(0.0, index=geno_df.index)
-        n_used_loci = 0
+        y_all = phe_idx[t].reindex(geno_df.index)
+        fav_sum = pd.Series(0.0, index=geno_df.index)
+        called_cnt = pd.Series(0.0, index=geno_df.index)
+        used_locus_cols = []
         for q in sel_qtls:
             snp = q["Rep_SNP"]
             col_name, _ = snp_col_map[snp]
@@ -582,24 +583,86 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
             common = pd.concat([g, y_all], axis=1).dropna()
             if len(common) < 50:
                 continue
-            # Determine which homozygous state (0 vs 2) is favorable empirically
+            # Determine which homozygous state (0 vs 2) is favorable empirically (in-sample descriptive)
             m0 = common[common[col_name] == 0.0][t].mean()
             m2 = common[common[col_name] == 2.0][t].mean()
             if math.isnan(m0) or math.isnan(m2):
                 continue
+            valid_g = g.notna()
             if (direction == +1 and m2 >= m0) or (direction == -1 and m2 <= m0):
-                # 2 is favorable -> score = g / 2 (1.0 for elite hom, 0.5 het, 0 non-elite)
-                fav_count = fav_count + g.fillna(1.0) / 2.0
+                fav_sum = fav_sum + (g / 2.0).where(valid_g, 0.0)
             else:
-                fav_count = fav_count + (2.0 - g.fillna(1.0)) / 2.0
-            n_used_loci += 1
+                fav_sum = fav_sum + ((2.0 - g) / 2.0).where(valid_g, 0.0)
+            called_cnt = called_cnt + valid_g.astype(float)
+            used_locus_cols.append(col_name)
 
-        fav_int = fav_count.round().astype(int)
+        n_used_loci = len(used_locus_cols)
+        if n_used_loci == 0:
+            ax.set_visible(False)
+            continue
+
+        # Require >=70% non-missing genotypes across selected loci (NEVER fabricate missing as het 1.0)
+        min_called = max(1, math.ceil(0.70 * n_used_loci))
+        fav_prop = pd.Series(np.where(called_cnt >= min_called, fav_sum / np.maximum(called_cnt, 1.0), np.nan), index=geno_df.index)
+        fav_scaled = fav_prop * float(n_used_loci)
+        fav_int = fav_scaled.round()
         pyramiding_scores["{}_EliteN(/{})".format(t, n_used_loci)] = fav_int
-        pyramiding_scores["{}_Pheno".format(t)] = y_all.reindex(geno_df.index).round(3)
+        pyramiding_scores["{}_CalledLoci".format(t)] = called_cnt.astype(int)
+        pyramiding_scores["{}_Pheno".format(t)] = y_all.round(3)
 
-        df_p = pd.DataFrame({"n_fav": fav_int, "y": y_all.reindex(geno_df.index)}).dropna()
-        slope, intercept, r_val, p_val, _ = stats.linregress(df_p["n_fav"], df_p["y"])
+        df_p = pd.DataFrame({"n_fav": fav_int, "fav_scaled": fav_scaled, "y": y_all}).dropna()
+        slope, intercept, r_val, p_val, _ = stats.linregress(df_p["fav_scaled"], df_p["y"])
+
+        # 5-fold out-of-fold cross-validation of favorable allele direction & linear slope
+        # (Note: QTL discovery itself was performed on the full panel; CV evaluates direction/slope optimism)
+        cv_r2 = float("nan")
+        valid_ids = df_p.index.to_numpy()
+        if len(valid_ids) >= 50:
+            rng = np.random.default_rng(2026 + idx_t)
+            perm = rng.permutation(len(valid_ids))
+            folds = np.array_split(perm, 5)
+            oof_pred = np.full(len(valid_ids), np.nan, dtype=float)
+            y_vec = y_all.loc[valid_ids].to_numpy(dtype=float)
+            G_sub = geno_df.loc[valid_ids, used_locus_cols].to_numpy(dtype=float)
+            for f_idx in range(5):
+                te = folds[f_idx]
+                tr = np.concatenate([folds[j] for j in range(5) if j != f_idx])
+                tr_score = np.zeros(len(tr), dtype=float)
+                tr_cnt = np.zeros(len(tr), dtype=float)
+                te_score = np.zeros(len(te), dtype=float)
+                te_cnt = np.zeros(len(te), dtype=float)
+                for col_j in range(n_used_loci):
+                    g_tr = G_sub[tr, col_j]
+                    g_te = G_sub[te, col_j]
+                    ok0 = (~np.isnan(g_tr)) & (g_tr == 0.0)
+                    ok2 = (~np.isnan(g_tr)) & (g_tr == 2.0)
+                    if ok0.sum() < 5 or ok2.sum() < 5:
+                        continue
+                    m0_tr = float(np.mean(y_vec[tr][ok0]))
+                    m2_tr = float(np.mean(y_vec[tr][ok2]))
+                    two_is_fav = (direction == +1 and m2_tr >= m0_tr) or (direction == -1 and m2_tr <= m0_tr)
+                    ok_tr = ~np.isnan(g_tr)
+                    ok_te = ~np.isnan(g_te)
+                    if two_is_fav:
+                        tr_score[ok_tr] += g_tr[ok_tr] / 2.0
+                        te_score[ok_te] += g_te[ok_te] / 2.0
+                    else:
+                        tr_score[ok_tr] += (2.0 - g_tr[ok_tr]) / 2.0
+                        te_score[ok_te] += (2.0 - g_te[ok_te]) / 2.0
+                    tr_cnt[ok_tr] += 1.0
+                    te_cnt[ok_te] += 1.0
+                ok_fit = tr_cnt >= min_called
+                ok_eval = te_cnt >= min_called
+                if ok_fit.sum() >= 20 and ok_eval.sum() >= 1:
+                    x_tr = (tr_score[ok_fit] / tr_cnt[ok_fit]) * float(n_used_loci)
+                    x_te = (te_score[ok_eval] / te_cnt[ok_eval]) * float(n_used_loci)
+                    sl_f, ic_f, _, _, _ = stats.linregress(x_tr, y_vec[tr][ok_fit])
+                    oof_pred[te[ok_eval]] = ic_f + sl_f * x_te
+            ok_oof = ~np.isnan(oof_pred)
+            if ok_oof.sum() >= 30:
+                ss_res = float(np.sum((y_vec[ok_oof] - oof_pred[ok_oof]) ** 2))
+                ss_tot = float(np.sum((y_vec[ok_oof] - np.mean(y_vec[ok_oof])) ** 2))
+                cv_r2 = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 0 else 0.0
 
         grp = df_p.groupby("n_fav")["y"].agg(["count", "mean", "sem"]).reset_index()
         grp_plot = grp[grp["count"] >= 5]
@@ -611,27 +674,29 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
         for _, gr in grp_plot.iterrows():
             ax.text(gr["n_fav"], gr["mean"] + (gr["sem"] if not math.isnan(gr["sem"]) else 0) + (df_p["y"].std() * 0.06),
                     "n={}".format(int(gr["count"])), ha="center", va="bottom", fontsize=7.0, color="#455A64")
-        ax.set_title("{}\n({} independent Tier1/2 loci | R2={:.3f}, P={:.2e})".format(
-            title_en, n_used_loci, r_val ** 2, p_val), fontsize=9.2, fontweight="bold")
-        ax.set_xlabel("Number of Favorable Alleles Pyramided", fontsize=8.8)
+        cv_txt = " | 5-fold CV R2={:.3f}".format(cv_r2) if not math.isnan(cv_r2) else ""
+        ax.set_title("{}\n({} Tier1/2 loci | In-sample R2={:.3f}{})".format(
+            title_en, n_used_loci, r_val ** 2, cv_txt), fontsize=8.8, fontweight="bold")
+        ax.set_xlabel("Favorable Alleles (Called >=70% Loci, Scaled)", fontsize=8.5)
         ax.set_ylabel("Phenotype Mean +/- SE", fontsize=8.8)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.grid(axis="y", ls=":", alpha=0.35)
 
-        # Top 20 elite accessions for this trait
+        # Top 20 elite accessions for this trait (excluding accessions with <70% called loci)
         df_top = pd.DataFrame({
             "Taxa": geno_df.index,
             "品种名": pyramiding_scores["品种名"].values,
             "亚种": pyramiding_scores["亚种"].values,
             "Z编号": pyramiding_scores["Z编号"].values,
             "Elite_Alleles": fav_int.values,
+            "Called_Loci": called_cnt.astype(int).values,
             "Total_Loci": n_used_loci,
-            "Phenotype": y_all.reindex(geno_df.index).values,
-        }).dropna(subset=["Phenotype"])
+            "Phenotype": y_all.values,
+        }).dropna(subset=["Phenotype", "Elite_Alleles"])
         df_top = df_top.sort_values(
-            by=["Elite_Alleles", "Phenotype"],
-            ascending=[False, direction == -1]
+            by=["Elite_Alleles", "Called_Loci", "Phenotype"],
+            ascending=[False, False, direction == -1]
         ).head(20)
         for rank_i, (_, rr) in enumerate(df_top.iterrows(), start=1):
             top_parents_rows.append({
@@ -647,21 +712,27 @@ def run_module4_subpop_and_pyramiding(pipe, tag, tier12_qtls, novel_rows, known_
                 "Phenotype_Value": "{:.3f}".format(float(rr["Phenotype"])),
             })
 
-    fig.suptitle("Elite Allele Pyramiding Accumulation Effects Across 6 Key Agronomic Traits (n = 926 Rice Accessions)",
-                 fontsize=13, fontweight="bold", y=0.995)
+    fig.suptitle("In-Sample Descriptive Allele Pyramiding Across 6 Key Agronomic Traits (n = 926; Missing Genotypes Excluded, 5-Fold Direction CV)",
+                 fontsize=12.0, fontweight="bold", y=0.995)
     plt.tight_layout(rect=[0, 0, 1, 0.96])
     fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.png"), dpi=300)
     fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.pdf"))
     plt.close(fig)
 
-    # Composite multi-trait elite ratio across the 6 breeding traits
+    # Composite multi-trait elite ratio across the 6 breeding traits (averaged over non-missing traits)
     ratio_cols = [c for c in pyramiding_scores.columns if "_EliteN(/" in c]
-    comp = np.zeros(len(pyramiding_scores))
+    comp_sum = np.zeros(len(pyramiding_scores), dtype=float)
+    comp_cnt = np.zeros(len(pyramiding_scores), dtype=float)
     for rc in ratio_cols:
         tot = int(rc.split("(/")[1].rstrip(")"))
         if tot > 0:
-            comp += pyramiding_scores[rc].to_numpy() / float(tot)
-    pyramiding_scores["Composite_6Trait_Elite_Index"] = np.round(comp / max(1, len(ratio_cols)), 4)
+            vals = pyramiding_scores[rc].to_numpy(dtype=float) / float(tot)
+            ok = ~np.isnan(vals)
+            comp_sum[ok] += vals[ok]
+            comp_cnt[ok] += 1.0
+    pyramiding_scores["Composite_6Trait_Elite_Index"] = np.where(
+        comp_cnt > 0, np.round(comp_sum / np.maximum(comp_cnt, 1.0), 4), np.nan
+    )
     pyramiding_scores = pyramiding_scores.sort_values("Composite_6Trait_Elite_Index", ascending=False)
     pyramiding_scores.index.name = "Taxa"
     pyramiding_scores.to_csv(out_m4 / "Elite_Allele_Pyramiding_926Accessions.tsv", sep="\t")

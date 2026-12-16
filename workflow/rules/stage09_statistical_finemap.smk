@@ -125,6 +125,7 @@ rule s09_conditional_lmm:
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
         q_gemma = f"{S03_OUT}/covariates/q_gemma.txt",
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
+        gwas_gemma = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
     output:
         summary = f"{T_S09}/conditional/conditional_lmm_summary.tsv",
@@ -147,6 +148,7 @@ rule s09_conditional_lmm:
             --config {input.config_file} --master-qtl {input.master} \
             --bfile {S01_OUT}/{PRE}.final_clean --kin {input.kin} \
             --q-gemma {input.q_gemma} --trait-file {input.trait_file} \
+            --gwas-gemma {input.gwas_gemma} \
             --raw-vcf {input.raw_vcf} --sif {SIF} --bind {BIND} \
             --out {output.summary} > {log} 2>&1
         """
