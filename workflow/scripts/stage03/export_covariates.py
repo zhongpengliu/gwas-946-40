@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 
@@ -24,17 +25,25 @@ def main():
             if len(parts) >= 2:
                 fam_order.append((parts[0], parts[1]))
 
+    if args.num_pcs < 1 or not fam_order or len({iid for _, iid in fam_order}) != len(fam_order):
+        raise ValueError("Positive PC count and unique nonempty FAM IIDs required")
     pcs_by_iid = {}
     with open(args.eigenvec, encoding="utf-8") as fh:
         for line in fh:
             parts = line.split()
-            if len(parts) < 2 + args.num_pcs:
+            if not parts:
                 continue
-            pcs_by_iid[parts[1]] = parts[2 : 2 + args.num_pcs]
+            if len(parts) < 2 + args.num_pcs:
+                raise ValueError(f"Too few PCs in {args.eigenvec}")
+            fid, iid = parts[:2]
+            pcs = parts[2 : 2 + args.num_pcs]
+            if iid in pcs_by_iid or not all(math.isfinite(float(x)) for x in pcs):
+                raise ValueError(f"Duplicate IID or non-finite PC in {args.eigenvec}: {iid}")
+            pcs_by_iid[iid] = (fid, pcs)
 
-    missing = [iid for _, iid in fam_order if iid not in pcs_by_iid]
-    if missing:
-        raise SystemExit(f"ERROR: {len(missing)} samples missing from PCA eigenvec: {missing[:5]}")
+    if {(fid, iid) for iid, (fid, _) in pcs_by_iid.items()} != set(fam_order):
+        raise ValueError("PCA and clean FAM sample IDs differ")
+    pcs_by_iid = {iid: pcs for iid, (_, pcs) in pcs_by_iid.items()}
 
     pc_cols = [f"PC{i}" for i in range(1, args.num_pcs + 1)]
 

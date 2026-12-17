@@ -88,6 +88,7 @@ rule s09_lead_depth_and_complete_case:
     input:
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
         impl = f"{SCRIPTS}/stage09/audit_lead_peaks.py",
+        depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
         raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
@@ -125,6 +126,8 @@ rule s09_lead_depth_and_complete_case:
 
 rule s09_conditional_lmm:
     input:
+        impl = f"{SCRIPTS}/stage09/run_conditional_lmm.py",
+        raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
         config_file = "config/config.yaml",
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
@@ -134,6 +137,7 @@ rule s09_conditional_lmm:
         q_gemma = f"{S03_OUT}/covariates/q_gemma.txt",
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         gwas_gemma = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
+        depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
     output:
         summary = f"{T_S09}/conditional/conditional_lmm_summary.tsv",

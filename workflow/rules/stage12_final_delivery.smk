@@ -2,13 +2,24 @@
 # Stage 12: Per-{trait} Final Delivery + All-40 Cross-Trait Summary
 # ============================================================================
 
-ENV_VER_OPT = f"{OUT}/Stage00_Env/env_versions.json"
+import hashlib
+import json
+
+# The controller attaches an immutable Stage 00 snapshot. Direct runs do not
+# inherit a previous controller's environment. Ignore its path in the run hash.
+ENV_VER_OPT = config.get("env_versions_file")
+S12_EFFECTIVE_CONFIG = dict(config, downstream_tag=DOWNSTREAM_TAG, use_bpea=USE_BPEA)
+S12_EFFECTIVE_CONFIG.pop("env_versions_file", None)
+S12_CONFIG_SHA = hashlib.sha256(
+    json.dumps(S12_EFFECTIVE_CONFIG, sort_keys=True, separators=(",", ":")).encode()
+).hexdigest()
 
 
 rule s12_backfill_and_manifest:
     input:
         impl = f"{SCRIPTS}/stage12/finalize_master_and_manifest.py",
         config_file = "config/config.yaml",
+        env_json = [ENV_VER_OPT] if ENV_VER_OPT else [],
         master_qtl = f"{T_S08}/Master_QTL_Consensus.tsv",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
@@ -22,6 +33,10 @@ rule s12_backfill_and_manifest:
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S12}/Top_Gene_Haplotypes_Stratified.tsv",
         manifest = f"{T_S12}/run_manifest.json",
+    params:
+        downstream_tag = DOWNSTREAM_TAG,
+        use_bpea = str(USE_BPEA).lower(),
+        effective_sha = S12_CONFIG_SHA,
     wildcard_constraints:
         trait = TRAIT_REGEX,
     log:
@@ -41,7 +56,9 @@ rule s12_backfill_and_manifest:
             --config {input.config_file} --master-qtl {input.master_qtl} \
             --top-genes {input.top_genes} --strat-haps {input.strat_haps} \
             --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
-            --lambda-qc {input.lambda_qc} --env-json "{ENV_VER_OPT}" \
+            --lambda-qc {input.lambda_qc} --env-json {input.env_json:q} \
+            --trait {wildcards.trait:q} --downstream-tag {params.downstream_tag:q} \
+            --use-bpea {params.use_bpea} --effective-config-sha256 {params.effective_sha} \
             --out-master {output.master} --out-top {output.top_genes} \
             --out-strat {output.strat_haps} --out-manifest {output.manifest} > {log} 2>&1
         """

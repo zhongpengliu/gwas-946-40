@@ -25,23 +25,33 @@ class ConsensusTests(unittest.TestCase):
         self.tmp = Path(temp.name)
         self.config = yaml.safe_load((ROOT / "config/config.yaml").read_text())
         self.config["runtime"]["host_plink"] = str(self.tmp / "missing_plink")
-        (self.tmp / "qc").write_text('{"bonf_p":5e-8,"p_eff":1e-7,"n_snps_M":1000000}')
+        (self.tmp / "qc").write_text('{"bonf_p":5e-8,"p_eff":1e-7,"n_snps_M":1000000,"panel30k_snps":30000,"sugg_p":1e-6}')
         (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\n"
-                                        "x\t10\t0.01\t0.1\ny\t20\t0.02\t0.2\n")
+                                        "x\t10\t0\t0.25\ny\t20\t0\t0.5\n")
         (self.tmp / "geno.bim").write_text("1 x 0 200000 A T\n1 y 0 590000 A G\n")
 
-    def run_case(self, a=GEMMA, b=BLINK):
+        (self.tmp / "geno.fam").write_text("".join(f"F{i} I{i} 0 0 0 -9\n" for i in range(40)))
+        (self.tmp / "geno.bed").write_bytes(b"\x6c\x1b\x01" + bytes(2) + b"\xf0" + b"\xff"*7
+                                            + bytes(5) + b"\xff"*5)
+        self.phenotypes()
+
+    def phenotypes(self, n_missing=0):
+        (self.tmp / "phe").write_text("Taxa\tT\n" + "".join(
+            f"I{i}\t{'NA' if i < n_missing else i}\n" for i in range(40)))
+
+    def run_case(self, a=GEMMA, b=BLINK, n_qtl=1):
         (self.tmp / "a").write_text(HDR + a)
         (self.tmp / "b").write_text(HDR + b)
         (self.tmp / "cfg").write_text(yaml.safe_dump(self.config))
         subprocess.run([sys.executable, str(SCRIPT), "--config", "cfg", "--qc-json", "qc",
+                        "--trait", "T", "--pheno-tsv", "phe", "--out-hit-qc", "hit.tsv",
                         "--var-stats", "stats", "--bfile", "geno", "--camp-a-sigs", "a",
                         "--camp-b-sigs", "b", "--out-master", "master", "--out-windows", "win",
                         "--out-bed", "intervals", "--out-epi-pairs", "epi", "--out-env-peaks", "env"],
-                       cwd=self.tmp, stdout=subprocess.PIPE, check=True)
+                       cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         with (self.tmp / "master").open() as fh:
             rows = list(csv.DictReader(fh, delimiter="\t"))
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), n_qtl)
         return rows[0]
 
     def test_390kb_and_failed_ld_cannot_promote(self):
@@ -107,7 +117,90 @@ class ConsensusTests(unittest.TestCase):
             (self.tmp / "tiny.ped").write_text("".join(rows))
             subprocess.run([PLINK, "--file", "tiny", "--make-bed", "--out", "geno"],
                            check=True, cwd=self.tmp, stdout=subprocess.PIPE)
+            (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\n"
+                                            "x\t20\t0\t0.5\ny\t20\t0\t0.5\n")
             q = self.run_case()
             self.assertEqual(q["Evidence_Tier"], tier)
             self.assertEqual(q["N_Linked_CampB"], str(int(linked)))
             self.assertNotIn("NA", q["Model_Lead_r2"])
+
+    def test_only_two_observed_homozygotes_cannot_enter_windows(self):
+        self.phenotypes(8)
+        q = self.run_case(b="")
+        self.assertEqual(q["QC_Flag"], "WARN_LowHomMinorPheno")
+        self.assertEqual(q["Evidence_Tier"], "Tier 3")
+        self.assertEqual((q["N_Pheno"], q["N_Hom_Minor"], q["N_Hom_Minor_Pheno"]), ("32", "10", "2"))
+        self.assertEqual(len((self.tmp / "win").read_text().splitlines()), 1)
+        self.phenotypes(7)
+        self.assertEqual(self.run_case(b="")["Evidence_Tier"], "Tier 2")
+
+    def test_sparse_secondary_marker_cannot_support_or_extend(self):
+        self.phenotypes(8)
+        a = GEMMA.replace("x\t1\t200000", "y\t1\t590000")
+        q = self.run_case(a=a, n_qtl=2, b="x\t1\t200000\tNA\tfast3_qtn\t6\n")
+        self.assertEqual(q["Evidence_Tier"], "Tier 2")
+        self.assertEqual((q["Start"], q["N_CampB"]), ("490000", "0"))
+        self.assertIn("WARN_LowHomMinorPheno", (self.tmp / "hit.tsv").read_text())
+
+    def test_ineligible_multilocus_evidence_is_audited(self):
+        for model, p, stat, flag in (
+            ("fast3_qtn", "0.999", "0.1", "LOW_OR_MISSING_LOD"),
+            ("blupmrllm", "NA", "0.2", "LOW_OR_MISSING_LOD"),
+            ("fast3_qtn", "200000", "6", "INVALID_P"),
+            ("blink", "0.01", "NA", "P_ABOVE_THRESHOLD"),
+            ("rmvp_farmcpu", "-1", "NA", "INVALID_P")
+        ):
+            with self.subTest(model=model, p=p):
+                q = self.run_case(b=f"x\t1\t200000\t{p}\t{model}\t{stat}\n")
+                self.assertEqual(q["Evidence_Tier"], "Tier 2")
+                self.assertEqual(q["N_CampB"], "0")
+                self.assertIn(flag, (self.tmp / "hit.tsv").read_text())
+
+    def test_stage01_counts_and_sample_alignment_are_mandatory(self):
+        (self.tmp / "phe").write_text("Taxa\tT\nI1\t1\nI0\t0\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_case()
+        self.phenotypes()
+        stats = self.tmp / "stats"
+        stats.write_text(stats.read_text().replace("x\t10", "x\t11"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_case()
+
+    @unittest.skipUnless(shutil.which("snakemake"), "needs Snakemake")
+    def test_rule_with_real_inputs_and_trait_restricted_qei(self):
+        cfg = self.config
+        cfg["project_dir"] = str(ROOT)
+        cfg["runtime"]["host_python"] = sys.executable
+        cfg["traits"].update(gwas_traits=["T"], primary_trait="T", qei_traits=["E1","E2"], qei_target_trait="T")
+        for name in cfg["models"]:
+            cfg["models"][name] = name in ("gemma_lmm", "fast3_qtn", "fast3_qei")
+        for name in ("output_dir", "log_dir", "benchmark_dir", "tmpdir"):
+            cfg[name] = str(self.tmp / name)
+        cfg["prefix"] = "p"
+        (self.tmp / "config").mkdir()
+        (self.tmp / "config/config.yaml").write_text(yaml.safe_dump(cfg))
+        out = Path(cfg["output_dir"])
+        v = out / "Stage01_GenotypeQC"
+        sig = out / "Stage04_SingleLocus_LMM/std"
+        qei = out / "Stage06_QEI"
+        fast3 = out / "traits/T/Stage05_MultiLocus_GWAS/fast3_qtn"
+        for folder in (v / "03.variant_qc", sig, qei, fast3, out / "Stage02_Phenotype"):
+            folder.mkdir(parents=True)
+        for ext in ("bed", "bim", "fam"):
+            shutil.copy(self.tmp / ("geno." + ext), v / ("p.final_clean." + ext))
+        shutil.copy(self.tmp / "stats", v / "03.variant_qc/variant_qc_stats.tsv")
+        shutil.copy(self.tmp / "qc", v / "qc_metrics.json")
+        shutil.copy(self.tmp / "phe", out / "Stage02_Phenotype/traits.clean.tsv")
+        (sig / "gemma_lmm.T.sig.tsv").write_text(HDR)
+        (fast3 / "fast3_qtn.sig.tsv").write_text(HDR + "x\t1\t200000\tNA\tfast3_qtn\t4\n")
+        (qei / "qei_hits.tsv").write_text("SNP\tCHR\tBP\tCLASS\tTarget_Trait\tQEI_Supported\tP\tSTAT\tSIGNIFICANCE\n"
+                                           "x\t1\t200000\tQEI_Sheet\tT\tYes\t0.001\t8\t**\n")
+        folder = out / "traits/T/no_bpea/Stage08_Consensus"
+        cmd = ["snakemake", "-s", str(ROOT / "Snakefile"), str(folder / "Master_QTL_Consensus.tsv"),
+               "--cores", "1", "--allowed-rules", "s08_build_qtl_consensus"]
+        res = subprocess.run(cmd, cwd=self.tmp, text=True, capture_output=True, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        with (folder / "Master_QTL_Consensus.tsv").open() as fh:
+            row, = list(csv.DictReader(fh, delimiter="\t"))
+        self.assertEqual((row["QEI_Hit"], row["Evidence_Tier"]), ("Yes", "Tier 3"))
+        self.assertTrue((folder / "Candidate_Hit_QC.tsv").is_file())

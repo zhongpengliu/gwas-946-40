@@ -6,6 +6,8 @@
 if USE_BPEA:
     rule s06_bpea:
         input:
+            prep = f"{SCRIPTS}/stage06/prep_bpea_gwas.py",
+            runner = f"{SCRIPTS}/stage06/run_bpea.py",
             bed = f"{S01_OUT}/{PRE}.final_clean.bed",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -33,27 +35,21 @@ if USE_BPEA:
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
-            rm -f {params.outdir}/*intervals*.tsv
-            {HOST_PY} {SCRIPTS}/stage06/prep_bpea_gwas.py {input.gwas} {params.outdir}/bpea_gwas.tsv > {log} 2>&1
+            {HOST_PY} {input.prep:q} {input.gwas:q} {params.outdir:q}/bpea_gwas.tsv > {log} 2>&1
             export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS={threads}
-            {params.bpea_bin} qtl --bfile {S01_OUT}/{PRE}.final_clean \
-                --gwas {params.outdir}/bpea_gwas.tsv --p1 {params.p1} \
-                --gff {input.gff} -p {params.outdir}/bpea -t {threads} >> {log} 2>&1 || true
-            SRC=$(ls -t {params.outdir}/*intervals*.tsv 2>/dev/null | head -n1 || true)
-            if [ -n "$SRC" ] && [ -s "$SRC" ]; then
-                if [ "$(readlink -f "$SRC")" != "$(readlink -f {output.intervals})" ]; then
-                    cp -f "$SRC" {output.intervals}.tmp && mv -f {output.intervals}.tmp {output.intervals}
-                fi
-            else
-                printf "QTL\tCHR\tSTART\tEND\tNSNPS\tLEAD_SNP\tMIN_P\n" > {output.intervals}
-            fi
-            {HOST_PY} -c "import json, pathlib; p=pathlib.Path('{output.intervals}'); n=max(0, sum(1 for l in p.open() if l.strip())-1); pathlib.Path('{output.audit}').write_text(json.dumps({{'model':'bpea','n_intervals':n}}, indent=2)+'\n')"
+            {HOST_PY} {input.runner:q} --bin {params.bpea_bin:q} --bfile {S01_OUT}/{PRE}.final_clean \
+                --gwas {params.outdir:q}/bpea_gwas.tsv --p1 {params.p1} --gff {input.gff:q} \
+                --threads {threads} --intervals {output.intervals:q} --audit {output.audit:q} >> {log} 2>&1
             """
 
 
-if M_SW.get("fast3_qei", False) and len(QEI_TRAITS) >= 2:
+if QEI_TARGET_TRAIT:
     rule s06_fast3_qei:
         input:
+            prep = f"{SCRIPTS}/stage06/prep_fast3_qei.py",
+            wrapper = f"{SCRIPTS}/stage05/run_with_fast3_env.sh",
+            runner = f"{SCRIPTS}/stage06/run_fast3_qei.R",
+            std = f"{SCRIPTS}/stage06/standardize_fast3_qei.py",
             bed = f"{S01_OUT}/{PRE}.final_clean.bed",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -62,6 +58,7 @@ if M_SW.get("fast3_qei", False) and len(QEI_TRAITS) >= 2:
             hits = f"{OUT}/Stage06_QEI/qei_hits.tsv",
             audit = f"{OUT}/Stage06_QEI/qei_audit.json",
         params:
+            target = QEI_TARGET_TRAIT,
             qei_traits = ",".join(QEI_TRAITS),
             n_env = len(QEI_TRAITS),
             outdir = f"{OUT}/Stage06_QEI",
@@ -83,23 +80,29 @@ if M_SW.get("fast3_qei", False) and len(QEI_TRAITS) >= 2:
             r"""
             set -euo pipefail
             mkdir -p {params.outdir}/raw $(dirname {log})
-            {HOST_PY} {SCRIPTS}/stage06/prep_fast3_qei.py {input.fam} {input.phe} "{params.qei_traits}" {params.outdir}/phe_qei.csv
+            raw=$(mktemp -d {params.outdir:q}/raw/run.XXXXXXXX)
+            {HOST_PY} {input.prep:q} {input.fam} {input.phe} "{params.qei_traits}" {params.outdir}/phe_qei.csv
             set +u
             source {CONDA_SH}
             conda activate {params.env}
             set -u
             export OMP_NUM_THREADS={threads}
-            bash {SCRIPTS}/stage05/run_with_fast3_env.sh {SCRIPTS}/stage06/run_fast3_qei.R \
-                {S01_OUT}/{PRE}.final_clean {params.outdir}/phe_qei.csv {params.outdir}/raw \
+            bash {input.wrapper:q} {input.runner:q} \
+                {S01_OUT}/{PRE}.final_clean {params.outdir}/phe_qei.csv "$raw" \
                 {threads} {params.n_env} {params.svpal} {params.svrad} {params.svmlod} {params.seed} > {log} 2>&1
-            {HOST_PY} {SCRIPTS}/stage06/standardize_fast3_qei.py \
-                --outdir {params.outdir}/raw --out-hits {output.hits} --out-audit {output.audit} >> {log} 2>&1
+            {HOST_PY} {input.std:q} \
+                --outdir "$raw" --bim {input.bim:q} --min-lod {params.svmlod} \
+                --target-trait {params.target:q} --out-hits {output.hits} --out-audit {output.audit} >> {log} 2>&1
             """
 
 
 if M_SW.get("remmax", True):
     rule s06_remmax:
         input:
+            prep = f"{SCRIPTS}/stage06/prep_remmax_pheno.py",
+            runner = f"{SCRIPTS}/stage06/run_remmax_epiAA.py",
+            sampler = f"{SCRIPTS}/stage06/random_pair.py",
+            std = f"{SCRIPTS}/stage06/standardize_remmax.py",
             bed = f"{S01_OUT}/{PRE}.ldprune_30k.bed",
             bim = f"{S01_OUT}/{PRE}.ldprune_30k.bim",
             fam = f"{S01_OUT}/{PRE}.ldprune_30k.fam",
@@ -129,19 +132,18 @@ if M_SW.get("remmax", True):
             r"""
             set -euo pipefail
             mkdir -p {params.outdir}/raw $(dirname {log})
-            {HOST_PY} {SCRIPTS}/stage06/prep_remmax_pheno.py {input.fam} {input.phe} {wildcards.trait} {params.outdir}/pheno.txt
+            {HOST_PY} {input.prep:q} {input.fam:q} {input.phe:q} {wildcards.trait} \
+                {params.outdir:q}/pheno.txt --keep {params.outdir:q}/keep.txt > {log} 2>&1
             set +u
             source {CONDA_SH}
             conda activate {params.env}
             set -u
             export OMP_NUM_THREADS={threads}
-            ln -sf {input.bed} {params.outdir}/geno_30k.bed
-            ln -sf {input.bim} {params.outdir}/geno_30k.bim
-            ln -sf {input.fam} {params.outdir}/geno_30k.fam
-            python {SCRIPTS}/stage06/run_remmax_epiAA.py \
-                {params.outdir}/geno_30k {params.outdir}/pheno.txt {params.outdir}/raw/epiAA {params.p_cut} {params.seed} > {log} 2>&1
-            {HOST_PY} {SCRIPTS}/stage06/standardize_remmax.py \
-                --raw-dir {params.outdir}/raw --bim-30k {input.bim} \
+            python {input.runner:q} {S01_OUT}/{PRE}.ldprune_30k {params.outdir:q}/pheno.txt \
+                {params.outdir:q}/raw/epiAA {params.p_cut} {params.seed} \
+                --keep {params.outdir:q}/keep.txt --plink {HOST_PLINK:q} >> {log} 2>&1
+            {HOST_PY} {input.std:q} --annotated {params.outdir:q}/raw/epiAA.anno \
+                --bim-30k {input.bim:q} --pheno {params.outdir:q}/pheno.txt \
                 --fdr-alpha {params.fdr_a} --exploratory-p {params.exp_p} \
                 --out-tsv {output.epi} --out-audit {output.audit} >> {log} 2>&1
             """

@@ -6,6 +6,7 @@ Writes keep_variants.snplist, variant_qc_stats.tsv (including exact F_MISS), and
 from __future__ import annotations
 
 import argparse
+from itertools import zip_longest
 from pathlib import Path
 
 
@@ -24,14 +25,6 @@ def parse_args():
 
 def main():
     args = parse_args()
-    lmiss_map = {}
-    with open(args.lmiss, encoding="utf-8") as fh:
-        fh.readline()
-        for line in fh:
-            parts = line.split()
-            if len(parts) >= 5:
-                lmiss_map[parts[1]] = float(parts[4])
-
     bins = {"<0": 0, "[0,0.2)": 0, "[0.2,0.5)": 0, "[0.5,0.8)": 0, "[0.8,1.0]": 0}
     n_total = 0
     n_pass = 0
@@ -41,30 +34,34 @@ def main():
     tmp_st = Path(args.out_stats + ".tmp")
 
     with open(args.frqx, encoding="utf-8") as fh, \
+         open(args.lmiss, encoding="utf-8") as missing, \
          tmp_snp.open("w", encoding="utf-8") as fsnp, \
          tmp_st.open("w", encoding="utf-8") as fst:
-        hdr = fh.readline().rstrip("\n").split("\t")
-        # CHR SNP A1 A2 C(HOM A1) C(HET) C(HOM A2) C(HAP A1) C(HAP A2) C(MISSING)
+        if (fh.readline().split()[:4] != ["CHR", "SNP", "A1", "A2"]
+                or missing.readline().split() != ["CHR", "SNP", "N_MISS", "N_GENO", "F_MISS"]):
+            raise ValueError("Unexpected PLINK --freqx or --missing header")
         fst.write("SNP\tCHR\tA1\tA2\tN_HOM_A1\tN_HET\tN_HOM_A2\tN_HOM_MINOR\tMAF\tF_MISS\tO_HET\tH_EXP\tF_INBRED\tSTATUS\n")
-        for line in fh:
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) < 7:
-                continue
+        # Both files come from the same autosomal founder panel in BIM order.
+        # Stream them together, checking the call counts before computing F_MISS.
+        for line, miss_line in zip_longest(fh, missing, fillvalue=""):
+            parts, miss = line.split(), miss_line.split()
+            if len(parts) != 10 or len(miss) != 5 or parts[:2] != miss[:2]:
+                raise ValueError(f"Inconsistent PLINK reports at variant {n_total + 1}")
             n_total += 1
-            chrom, snp, a1, a2 = parts[0], parts[1], parts[2], parts[3]
-            h1 = int(parts[4])
-            het = int(parts[5])
-            h2 = int(parts[6])
+            chrom, snp, a1, a2 = parts[:4]
+            h1, het, h2 = map(int, parts[4:7])
             n_nm = h1 + het + h2
-            if n_nm <= 0:
-                continue
+            n_miss, n_geno = map(int, miss[2:4])
+            if (min(h1, het, h2, n_miss) < 0 or n_nm == 0 or n_nm + n_miss != n_geno
+                    or int(parts[9]) != n_miss):
+                raise ValueError(f"Inconsistent PLINK genotype counts at {snp}")
+            f_miss = n_miss / n_geno
             p_a1 = (2.0 * h1 + het) / (2.0 * n_nm)
             maf = min(p_a1, 1.0 - p_a1)
             o_het = het / float(n_nm)
             h_exp = 2.0 * p_a1 * (1.0 - p_a1)
             f_val = 1.0 - (o_het / h_exp) if h_exp > 0 else 1.0
             n_hom_minor = min(h1, h2)
-            f_miss = lmiss_map.get(snp, 0.0)
 
             if f_val < 0:
                 bins["<0"] += 1
@@ -97,6 +94,8 @@ def main():
                     f"{maf:.5f}\t{f_miss:.5f}\t{o_het:.5f}\t{h_exp:.5f}\t{f_val:.5f}\t{status}\n"
                 )
 
+    if not n_pass:
+        raise ValueError("No markers passed variant QC")
     tmp_snp.replace(args.out_snplist)
     tmp_st.replace(args.out_stats)
 

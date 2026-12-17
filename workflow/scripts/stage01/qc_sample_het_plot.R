@@ -7,7 +7,7 @@ args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 3) stop("Usage: qc_sample_het_plot.R <sample_qc_summary.tsv> <het_cutoff> <out.pdf>")
 dt <- fread(args[1]); cutoff <- as.numeric(args[2]); out_pdf <- args[3]
 hlabel <- sprintf("Total: %d   Mean: %.3f   Median: %.3f\nCutoff: %.3f   Removed(HET): %d",
-                  nrow(dt), mean(dt$HET), median(dt$HET), cutoff, sum(dt$FAIL_HET == 1))
+                  nrow(dt), mean(dt$HET, na.rm = TRUE), median(dt$HET, na.rm = TRUE), cutoff, sum(dt$FAIL_HET == 1))
 p <- ggplot(dt, aes(x = HET)) +
   geom_histogram(bins = 40, color = "black", fill = "#F0AD4E", boundary = 0) +
   geom_vline(xintercept = cutoff, linetype = "dashed", color = "#D9534F", linewidth = 0.9) +

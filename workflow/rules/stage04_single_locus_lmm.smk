@@ -39,6 +39,7 @@ rule s04_emmax_prep:
 
 rule s04_emmax_trait:
     input:
+        standardizer = f"{SCRIPTS}/stage04/standardize_gwas.py",
         tped = f"{S04_OUT}/emmax/emmax_input.tped",
         tfam = f"{S04_OUT}/emmax/emmax_input.tfam",
         kin = f"{S04_OUT}/emmax/kinship.BN.kinf",
@@ -74,7 +75,7 @@ rule s04_emmax_trait:
 
         {SING} emmax-intel64 -v -d 10 -t {S04_OUT}/emmax/emmax_input -p "$pheno_sort" -k {input.kin} \
             -o {S04_OUT}/emmax/emmax.{wildcards.trait} > {log} 2>&1
-        {HOST_PY} {SCRIPTS}/stage04/standardize_gwas.py \
+        {HOST_PY} {input.standardizer:q} \
             --model emmax --trait {wildcards.trait} \
             --raw-file {S04_OUT}/emmax/emmax.{wildcards.trait}.ps \
             --bim {input.bim} --qc-json {input.qc_json} \
@@ -82,7 +83,7 @@ rule s04_emmax_trait:
 
         {SING} emmax-intel64 -v -d 10 -t {S04_OUT}/emmax/emmax_input -p "$pheno_sort" -c {input.q_emmax} -k {input.kin} \
             -o {S04_OUT}/emmax/emmax_cov.{wildcards.trait} >> {log} 2>&1
-        {HOST_PY} {SCRIPTS}/stage04/standardize_gwas.py \
+        {HOST_PY} {input.standardizer:q} \
             --model emmax_cov --trait {wildcards.trait} \
             --raw-file {S04_OUT}/emmax/emmax_cov.{wildcards.trait}.ps \
             --bim {input.bim} --qc-json {input.qc_json} \
@@ -92,6 +93,7 @@ rule s04_emmax_trait:
 
 rule s04_gemma_trait:
     input:
+        standardizer = f"{SCRIPTS}/stage04/standardize_gwas.py",
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
         bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -100,6 +102,7 @@ rule s04_gemma_trait:
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         qc_json = f"{S01_OUT}/qc_metrics.json",
     output:
+        gemma_log = f"{S04_OUT}/gemma/gemma_lmm.{{trait}}.log.txt",
         assoc = f"{S04_OUT}/gemma/gemma_lmm.{{trait}}.assoc.txt",
         gwas = f"{S04_STD}/gemma_lmm.{{trait}}.gwas.tsv",
         sig = f"{S04_STD}/gemma_lmm.{{trait}}.sig.tsv",
@@ -133,8 +136,9 @@ rule s04_gemma_trait:
             -outdir {S04_OUT}/gemma -o gemma_lmm.{wildcards.trait} > {log} 2>&1
         rm -rf "$tdir"
 
-        {HOST_PY} {SCRIPTS}/stage04/standardize_gwas.py \
+        {HOST_PY} {input.standardizer:q} \
             --model gemma_lmm --trait {wildcards.trait} \
+            --gemma-log {output.gemma_log} --trait-file {input.trait_file} \
             --raw-file {output.assoc} --bim {input.bim} --qc-json {input.qc_json} \
             --out-gwas {output.gwas} --out-sig {output.sig} --out-lambda {output.lam} >> {log} 2>&1
         """
@@ -142,6 +146,8 @@ rule s04_gemma_trait:
 
 rule s04_rmvp_mlm_all_traits:
     input:
+        impl = f"{SCRIPTS}/stage04/run_rmvp_mlm.R",
+        standardizer = f"{SCRIPTS}/stage04/standardize_gwas.py",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
         bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         phe = f"{S02_OUT}/traits.clean.tsv",
@@ -175,13 +181,13 @@ rule s04_rmvp_mlm_all_traits:
         export OMP_NUM_THREADS={threads}
         export OPENBLAS_NUM_THREADS=1
         {SING} bcftools view -O v -o {S04_OUT}/rmvp_mlm/clean_num.vcf {input.vcf_gz}
-        {SING} Rscript {SCRIPTS}/stage04/run_rmvp_mlm.R \
+        {SING} Rscript {input.impl:q} \
             {S04_OUT}/rmvp_mlm/clean_num.vcf {input.phe} {input.cmap} \
             {input.q_rmvp} "{params.traits_csv}" {S04_OUT}/rmvp_mlm {params.seed} > {log} 2>&1
         rm -f {S04_OUT}/rmvp_mlm/clean_num.vcf
 
         for tr in {GWAS_TRAITS}; do
-            {HOST_PY} {SCRIPTS}/stage04/standardize_gwas.py \
+            {HOST_PY} {input.standardizer:q} \
                 --model rmvp_mlm --trait "$tr" \
                 --raw-file {S04_OUT}/rmvp_mlm/"$tr".MLM.csv \
                 --bim {input.bim} --qc-json {input.qc_json} \
@@ -194,6 +200,8 @@ rule s04_rmvp_mlm_all_traits:
 
 rule s04_lambda_qc:
     input:
+        overview = f"{SCRIPTS}/stage04/summarize_all_traits_overview.py",
+        aggregate = f"{SCRIPTS}/stage04/aggregate_lambda_qc.py",
         lams = expand(f"{S04_STD}/{{model}}.{{trait}}.lambda.json", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
         sigs = expand(f"{S04_STD}/{{model}}.{{trait}}.sig.tsv", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
     output:
@@ -215,8 +223,8 @@ rule s04_lambda_qc:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage04/aggregate_lambda_qc.py --inputs {input.lams} --out {output.qc_tsv} > {log} 2>&1
-        {HOST_PY} {SCRIPTS}/stage04/summarize_all_traits_overview.py \
+        {HOST_PY} {input.aggregate:q} --inputs {input.lams} --out {output.qc_tsv} > {log} 2>&1
+        {HOST_PY} {input.overview:q} \
             --lambda-qc {output.qc_tsv} --std-dir {S04_STD} \
             --traits-csv "{params.traits_csv}" --models-csv "{params.models_csv}" \
             --out {output.overview} >> {log} 2>&1
@@ -225,9 +233,11 @@ rule s04_lambda_qc:
 
 rule s04_plot_trait:
     input:
+        impl = f"{SCRIPTS}/stage04/gwas_plot_and_sig.R",
         gwas = [f"{S04_STD}/{m}.{{trait}}.gwas.tsv" for m in CAMP_A_ENABLED],
         qc_json = f"{S01_OUT}/qc_metrics.json",
     output:
+        qq_png = [f"{S04_FIG}/{m}.{{trait}}_qq.png" for m in CAMP_A_ENABLED],
         manht_png = [f"{S04_FIG}/{m}.{{trait}}_manhattan.png" for m in CAMP_A_ENABLED],
     wildcard_constraints:
         trait = TRAIT_REGEX,
@@ -248,7 +258,7 @@ rule s04_plot_trait:
         SUGG=$({HOST_PY} -c "import json; print(json.load(open('{input.qc_json}'))['sugg_p'])")
         : > {log}
         for m in {CAMP_A_ENABLED}; do
-            {SING} Rscript {SCRIPTS}/stage04/gwas_plot_and_sig.R \
+            {SING} Rscript {input.impl:q} \
                 {S04_STD}/"$m".{wildcards.trait}.gwas.tsv \
                 {S04_FIG}/"$m".{wildcards.trait} "$BONF" "$SUGG" >> {log} 2>&1
         done

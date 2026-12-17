@@ -1,5 +1,5 @@
 # ============================================================================
-# Rice 946 Multi-Trait End-to-End GWAS Pipeline (v3.4, Stages 00-12 and 14, publication Stage 13 via Slurm)
+# Rice 946 Multi-Trait End-to-End GWAS Pipeline (v3.5.0, Stages 00-12 and 14, publication Stage 13 via Slurm)
 # Shared Stage 01-04 & DBs | Per-Trait Isolated Stage 05-12
 # ============================================================================
 
@@ -25,9 +25,11 @@ localrules: all, target_qc, target_stage04, target_gwas, target_consensus
 
 rule all:
     input:
+        expand(f"{T_S08}/Candidate_Hit_QC.tsv", trait=GWAS_TRAITS),
         f"{S04_OUT}/gwas_lambda_qc.tsv",
         f"{S04_OUT}/AllTraits_CampA_Overview.tsv",
         expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_manhattan.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
+        expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_qq.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
         f"{OUT}/ALL40_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
         f"{OUT}/ALL40_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
         f"{OUT}/ALL40_Tier_Robustness.{DOWNSTREAM_TAG}.tsv",
@@ -51,6 +53,7 @@ rule target_stage04:
         f"{S04_OUT}/gwas_lambda_qc.tsv",
         f"{S04_OUT}/AllTraits_CampA_Overview.tsv",
         expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_manhattan.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
+        expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_qq.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
 
 
 rule target_gwas:
@@ -58,6 +61,7 @@ rule target_gwas:
         f"{S04_OUT}/gwas_lambda_qc.tsv",
         f"{S04_OUT}/AllTraits_CampA_Overview.tsv",
         expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_manhattan.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
+        expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_qq.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS),
         expand(f"{OUT}/traits/{{trait}}/Stage05_MultiLocus_GWAS/{{m}}/done", trait=GWAS_TRAITS, m=CAMP_B_ENABLED) if CAMP_B_ENABLED else [],
         expand(f"{OUT}/traits/{{trait}}/Stage06_Haplotype_Interaction/bpea/qtl.intervals.tsv", trait=GWAS_TRAITS) if USE_BPEA else [],
         expand(f"{OUT}/traits/{{trait}}/Stage06_Haplotype_Interaction/remmax/epiAA_standardized.tsv", trait=GWAS_TRAITS) if M_SW.get("remmax", True) else [],
@@ -66,5 +70,6 @@ rule target_gwas:
 
 rule target_consensus:
     input:
+        expand(f"{T_S08}/Candidate_Hit_QC.tsv", trait=GWAS_TRAITS),
         expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage08_Consensus/Master_QTL_Consensus.tsv", trait=GWAS_TRAITS),
         expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage08_Consensus/tier12_windows.tsv", trait=GWAS_TRAITS),

@@ -105,6 +105,21 @@ class ContrastTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hap.aligned_pcs(p, ["b", "b"])
 
+    def test_exact_sequence_groups_and_missing_depth(self):
+        # Both strings shared the former six-character MD5 prefix ead83e.
+        a, b = "0000000020202202", "0002002222002000"
+        sequences = {"a": a, "b": b, "c": a}
+        calls = {i: list(s) for i, s in sequences.items()}
+        depths = {i: [2] * 16 for i in calls}
+        groups = hap.haplotype_groups(calls, depths, 0.2, 2)
+        self.assertNotEqual(groups["a"], groups["b"])
+        self.assertEqual(groups["a"], groups["c"])
+        depths["a"] = [20] * 15
+        depths["b"] = [1] * 16
+        self.assertEqual(hap.haplotype_groups(calls, depths, 0.2, 2),
+                         {"a": "Depth_Missing", "b": "Untyped", "c": "Hap_L001"})
+        self.assertEqual(hap.haplotype_groups(calls, depths, 0.2, 0), groups)
+
     def test_cli_status_and_fdr(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -123,7 +138,9 @@ class ContrastTests(unittest.TestCase):
                 cells = [f"s{i}={gt}:8" for i, gt in enumerate(groups)]
                 return subprocess.CompletedProcess([], 0, stdout="1\tA\tG\t" + "\t".join(cells) + "\n")
 
+            header = "##FORMAT=<ID=GT,Number=1>\n"
             responses = [
+                subprocess.CompletedProcess([], 0, stdout=header + "##FORMAT=<ID=DP,Number=1>\n"),
                 query(["0/0"] * 20 + ["1/1"] * 20),
                 query(["0/0", "1/1"] * 20),
                 query(["0/0"] * 20 + ["./."] * 20),
@@ -132,7 +149,7 @@ class ContrastTests(unittest.TestCase):
             for key in ("config", "top-genes", "raw-vcf", "clean-fam", "pheno-tsv", "subpop-tsv",
                         "q-uni", "kin", "sif", "out-strat", "out-contrasts"):
                 args.extend(["--" + key, str(root / key)])
-            with patch.object(sys, "argv", args), patch.object(hap.subprocess, "run", side_effect=responses):
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=responses):
                 hap.main()
             with (root / "out-contrasts").open() as f:
                 alias, valid, missing = csv.DictReader(f, delimiter="\t")
@@ -144,6 +161,19 @@ class ContrastTests(unittest.TestCase):
             self.assertEqual(valid["QK_FDR_Trait"], valid["QK_Net_Contrast_P"])
             self.assertEqual(missing["Untyped_Test_Status"], "NOT_ESTIMABLE")
             self.assertEqual(missing["Untyped_Sensitivity_QK_P"], "NA")
+            self.assertEqual(valid["Depth_Status"], "OK")
+
+            # A site INFO tag cannot substitute for sample-specific depth.
+            responses[0].stdout = header + "##INFO=<ID=DP,Number=1>\n"
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=responses):
+                hap.main()
+            with (root / "out-contrasts").open() as f:
+                _, absent, _ = csv.DictReader(f, delimiter="\t")
+            self.assertEqual(absent["Hap_Test_Status"], "FORMAT_DP_ABSENT")
+            self.assertEqual(absent["N_Depth_Missing_Pheno"], str(n))
+            self.assertEqual(absent["N_Untyped_Pheno"], "0")
+            self.assertEqual(absent["QK_Net_Contrast_P"], "NA")
+            self.assertEqual(absent["Untyped_Sensitivity_QK_P"], "NA")
 
 
 if __name__ == "__main__":

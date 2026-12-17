@@ -1,38 +1,46 @@
 #!/usr/bin/env bash
 # ============================================================================
 # Stage 00: Read-Only Pre-Flight Gate & Version Provenance Capture
-# Usage: bash env/check_env.sh config/config.yaml [--out-json path.json]
+# Usage: bash env/check_env.sh config/config.yaml [--out-json path.json] [--use-bpea true|false]
 # ============================================================================
 set -euo pipefail
 
-CFG="${1:-config/config.yaml}"
-OUT_JSON=""
-if [ "${2:-}" = "--out-json" ] && [ -n "${3:-}" ]; then
-  OUT_JSON="$3"
-fi
-
-HOST_PY="/public/home/liuzhongpeng/miniconda3/bin/python3"
-if [ ! -x "$HOST_PY" ]; then
-  echo "[FAIL] Missing host python3: $HOST_PY" >&2
-  exit 1
-fi
-
-"$HOST_PY" - "$CFG" "$OUT_JSON" << 'PY'
+bootstrap="${GWAS_BOOTSTRAP_PYTHON:-/public/home/liuzhongpeng/miniconda3/bin/python3}"
+if [ ! -x "$bootstrap" ]; then bootstrap=python3; fi
+"$bootstrap" - "$@" << 'PY'
+import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+
 import yaml
 
-cfg_path = Path(sys.argv[1]).resolve()
-out_json = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 and sys.argv[2] else None
+parser = argparse.ArgumentParser()
+parser.add_argument("config", nargs="?", default="config/config.yaml", type=Path)
+parser.add_argument("--out-json", type=Path)
+parser.add_argument("--use-bpea", choices=["true", "false"])
+args = parser.parse_args()
+cfg_path = args.config.resolve()
+out_json = args.out_json
 cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-
+mode = args.use_bpea or cfg.get("use_bpea", cfg["models"].get("bpea", False))
+use_bpea = str(mode).lower() in {"true", "yes", "1"}
 errors = []
 checks = []
-versions = {"checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "config": str(cfg_path), "inputs": {}, "host_tools": {}, "container_tools": {}, "conda_envs": {}}
+versions = {
+    "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    "config": str(cfg_path),
+    "config_sha256": hashlib.sha256(cfg_path.read_bytes()).hexdigest(),
+    "slurm_controller": os.environ.get("SLURM_JOB_ID"),
+    "use_bpea": use_bpea,
+    "inputs": {}, "host_tools": {}, "container_tools": {}, "conda_envs": {},
+}
 
 def record(group, name, ok, detail):
     tag = "[OK]" if ok else "[FAIL]"
@@ -41,11 +49,30 @@ def record(group, name, ok, detail):
     if not ok:
         errors.append(f"{group}.{name}: {detail}")
 
-def run_cmd(cmd, allow_nonzero=False):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    if p.returncode != 0 and not allow_nonzero:
-        return False, p.stdout.strip()
-    return True, p.stdout.strip()
+def run_cmd(cmd, help_tool=None):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, errors="replace", timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    text = p.stdout.strip()
+    if p.returncode == 0:
+        return True, text
+    # Some CLIs return a usage error even for version/help. Require a
+    # recognizable tool banner and reject launch, loader and container errors.
+    if (help_tool and p.returncode in (1, 2, 255)
+            and help_tool.lower() in text.lower()
+            and re.search(r"usage|version|options|--help", text, re.I)
+            and not re.search(r"fatal:|not found|no such file|permission denied|shared libraries|traceback", text, re.I)):
+        return True, text
+    return False, f"exit {p.returncode}: {text}"
+
+
+ok, head = run_cmd(["git", "-C", cfg["project_dir"], "rev-parse", "HEAD"])
+versions["git_commit"] = head if ok else None
+if ok:
+    ok, dirty = run_cmd(["git", "-C", cfg["project_dir"], "status", "--porcelain", "--untracked-files=no"])
+    versions["git_modified"] = bool(dirty) if ok else None
 
 # 1. Raw inputs
 inp = cfg.get("input", {})
@@ -62,8 +89,10 @@ if "vcf" in inp:
 # 2. Runtime binaries & repos
 rt = cfg.get("runtime", {})
 for k in ("sif", "snakemake_bin", "host_python", "host_plink", "host_rscript", "blink_rscript", "conda_sh", "bpea_bin", "ricepilaf_dir"):
-    p = Path(rt[k])
-    ok = p.exists()
+    if k == "bpea_bin" and not use_bpea:
+        continue
+    p = Path(rt.get(k, ''))
+    ok = p.is_dir() if k == "ricepilaf_dir" else p.is_file()
     record("runtime", k, ok, str(p))
 susie_py = Path(rt["susie_inf_dir"]) / "susieinf" / "susieinf.py"
 record("runtime", "susieinf_py", susie_py.is_file(), str(susie_py))
@@ -76,9 +105,13 @@ for label, cmd in [
     ("host_python", [rt["host_python"], "--version"]),
     ("host_statistics", [rt["host_python"], "-c", "import numpy, scipy.stats, yaml; print(numpy.__version__, scipy.__version__)"]),
     ("host_plink", [rt["host_plink"], "--version"]),
-    ("bpea", [rt["bpea_bin"], "--version"]),
+    ("bpea", [rt.get("bpea_bin", ""), "--version"]),
 ]:
-    ok, out = run_cmd(cmd, allow_nonzero=(label == "bpea"))
+    if label == "bpea" and not use_bpea:
+        continue
+    ok, out = run_cmd(cmd, "bpea" if label == "bpea" else None)
+    if label == "bpea" and not ok:
+        ok, out = run_cmd([cmd[0], "--help"], "bpea")
     line = out.splitlines()[0] if out else ""
     record("host", label, ok and bool(line), line)
     versions["host_tools"][label] = line
@@ -100,11 +133,11 @@ for tool, cmd in [
     ("snpEff", sing_prefix + ["java", "-jar", "/opt/snpEff/snpEff.jar", "-version"]),
     ("R_container", sing_prefix + ["Rscript", "-e", 'pkgs=c("rMVP","lme4","emmeans","data.table","ggplot2","CMplot","pophelper","car","RColorBrewer","scatterplot3d","gridExtra"); ok=all(sapply(pkgs, requireNamespace, quietly=TRUE)); cat("R=", R.version.string, "PKGS_OK=", ok, "\n"); quit(status=ifelse(ok,0,1))']),
 ]:
-    allow_nz = tool in ("gcta", "admixture", "gemma", "emmax", "emmax_kin", "PopLDdecay", "LDBlockShow")
-    ok, out = run_cmd(cmd, allow_nonzero=allow_nz)
+    help_tool = tool.split("_")[0] if tool in ("admixture", "gemma", "emmax", "emmax_kin", "PopLDdecay", "LDBlockShow") else None
+    ok, out = run_cmd(cmd, help_tool)
     first = " | ".join(l.strip() for l in out.splitlines()[:2] if l.strip()) if out else ""
     has_ok = bool(first) if tool != "R_container" else ("PKGS_OK= TRUE" in out)
-    record("container", tool, has_ok and (ok or allow_nz), first[:160])
+    record("container", tool, has_ok and ok, first[:160])
     versions["container_tools"][tool] = first[:160]
 
 # 5. Conda environments & R/Python imports
@@ -112,9 +145,9 @@ conda_sh = rt["conda_sh"]
 env_checks = [
     ("blink_gapit", f'{rt["blink_rscript"]} -e \'.libPaths(c("{rt["r_libs_dir"]}", .libPaths())); ok=requireNamespace("GAPIT", quietly=TRUE) && requireNamespace("BEDMatrix", quietly=TRUE); cat("GAPIT_OK=", ok, "\n"); quit(status=ifelse(ok,0,1))\''),
     ("Fast3VmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && export LD_LIBRARY_PATH="${{CONDA_PREFIX}}/lib/R/lib:${{CONDA_PREFIX}}/lib:${{LD_LIBRARY_PATH:-}}" && export LD_PRELOAD="${{CONDA_PREFIX}}/lib/libtbb.so.2" && Rscript -e \'library(Fast3VmrMLM); library(mrMLM); library(gaston); library(abess); cat("FAST3_MRMLM_OK=TRUE\n")\''),
-    ("remmax_gmat", f'source "{conda_sh}" && conda activate {rt["remmax_conda_env"]} && python -c "import gmat, numpy; print(\x27GMAT_OK=\x27, numpy.__version__)"'),
+    ("remmax_gmat", f'source "{conda_sh}" && conda activate {rt["remmax_conda_env"]} && python -c "import gmat, numpy; print(\x27GMAT_OK=\x27, getattr(gmat, \x27__version__\x27, \x27unreported\x27), \x27numpy=\x27, numpy.__version__)"'),
     ("ricepilaf", f'source "{conda_sh}" && conda activate {rt["ricepilaf_conda_env"]} && python -c "import pandas; print(\x27RICEPILAF_PY_OK=\x27, pandas.__version__)"'),
-    ("HiTE_plotting", '/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python -c "import matplotlib, openpyxl, scipy, yaml, pandas; print(\x27HITE_PLOT_OK=\x27, matplotlib.__version__)"'),
+    ("HiTE_plotting", f'"{rt.get("hite_python", "/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python")}" -c "import matplotlib, openpyxl, scipy, yaml, pandas; print(\x27HITE_PLOT_OK=\x27, matplotlib.__version__)"'),
 ]
 for ename, sh_cmd in env_checks:
     ok, out = run_cmd(["bash", "-c", sh_cmd])
@@ -125,9 +158,12 @@ for ename, sh_cmd in env_checks:
 
 if out_json is not None:
     out_json.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_json.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(versions, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(out_json)
+    versions["status"] = "FAIL" if errors else "PASS"
+    versions["checks"] = [{"group": group, "tool": name, "ok": ok} for group, name, ok, _ in checks]
+    with tempfile.NamedTemporaryFile("w", dir=out_json.parent, encoding="utf-8", delete=False) as tmp:
+        json.dump(versions, tmp, indent=2, ensure_ascii=False)
+        tmp.write("\n")
+    Path(tmp.name).replace(out_json)
     print(f"[INFO] Wrote version provenance -> {out_json}")
 
 if errors:

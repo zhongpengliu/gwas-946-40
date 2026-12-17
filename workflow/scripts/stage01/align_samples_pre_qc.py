@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 from pathlib import Path
 
 
@@ -11,6 +12,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--keep-samples", required=True)
     p.add_argument("--traits-table", required=True)
+    p.add_argument("--traits-csv", help="Only count the configured discovery traits for sample inclusion")
     p.add_argument("--out-samples", required=True)
     p.add_argument("--out-completeness", required=True)
     p.add_argument("--out-audit", required=True)
@@ -21,11 +23,9 @@ def is_valid_num(val: str) -> bool:
     s = str(val or "").strip()
     if not s or s.upper() in ("NA", "NAN", "NULL", "."):
         return False
-    try:
-        float(s)
-        return True
-    except ValueError:
-        return False
+    if not math.isfinite(float(s)):
+        raise ValueError(f"Nonfinite phenotype: {s!r}")
+    return True
 
 
 def main():
@@ -35,25 +35,34 @@ def main():
     with open(args.keep_samples, encoding="utf-8") as fh:
         for line in fh:
             sid = line.strip().split()[0] if line.strip() else ""
-            if sid and sid not in seen:
+            if sid in seen:
+                raise SystemExit(f"Duplicate keep-list sample: {sid!r}")
+            if sid:
                 seen.add(sid)
                 keep_raw.append(sid)
 
     pheno_counts = {}
     total_cols = 0
-    with open(args.traits_table, newline="", encoding="utf-8") as fh:
+    with open(args.traits_table, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh, delimiter="\t")
         if not reader.fieldnames:
             raise SystemExit(f"Empty traits table: {args.traits_table}")
         id_col = reader.fieldnames[0]
-        val_cols = reader.fieldnames[1:]
+        if len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise SystemExit("Duplicate phenotype table header")
+        available = reader.fieldnames[1:]
+        val_cols = [t.strip() for t in args.traits_csv.split(",")] if args.traits_csv else available
+        if not val_cols or len(set(val_cols)) != len(val_cols) or not set(val_cols) <= set(available):
+            raise SystemExit("Missing or duplicate discovery trait in Stage 01")
         total_cols = len(val_cols)
         for row in reader:
-            sid = str(row.get(id_col, "")).strip()
-            if not sid:
-                continue
-            cnt = sum(1 for c in val_cols if is_valid_num(row.get(c, "")))
-            pheno_counts[sid] = cnt
+            sid = (row[id_col] or "").strip()
+            if not sid or sid in pheno_counts or None in row or None in row.values():
+                raise SystemExit(f"Malformed, empty or duplicate phenotype record at line {reader.line_num}: {sid!r}")
+            try:
+                pheno_counts[sid] = sum(is_valid_num(row[c]) for c in val_cols)
+            except ValueError as err:
+                raise SystemExit(f"Invalid phenotype for {sid}: {err}") from err
 
     aligned = []
     audit_rows = []
@@ -66,6 +75,8 @@ def main():
             aligned.append(sid)
             audit_rows.append((sid, pheno_counts[sid], total_cols, "KEEP"))
 
+    if not aligned:
+        raise SystemExit("No retained samples have valid phenotypes")
     extra_pheno = sorted(set(pheno_counts.keys()) - seen)
     for sid in extra_pheno:
         audit_rows.append((sid, pheno_counts[sid], total_cols, "DROP_NOT_IN_KEEP_LIST"))

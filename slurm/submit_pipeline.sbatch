@@ -11,20 +11,8 @@
 #SBATCH --error=log/ctrl-%j.err
 
 set -euo pipefail
-cd /public/home/liuzhongpeng/population_snp/rice_gwas_946
-mkdir -p log output/Stage00_Env benchmarks
-
-TARGET="${1:-all}"
-EXTRA_ARGS="${2:-}"
-
-echo "[Stage 00] Pre-flight check..."
-bash env/check_env.sh config/config.yaml --out-json output/Stage00_Env/env_versions.json
-
-SNAKEMAKE_BIN="/public/home/liuzhongpeng/miniconda3/envs/braker4_env/bin/snakemake"
-echo "[Snakemake] Running target=${TARGET} ${EXTRA_ARGS}"
-exec "$SNAKEMAKE_BIN" \
-  --profile profiles/cluster_generic \
-  --configfile config/config.yaml \
-  --rerun-incomplete \
-  $EXTRA_ARGS \
-  -- "$TARGET"
+cd "${SLURM_SUBMIT_DIR:-$PWD}"
+mkdir -p log benchmarks
+bootstrap="${GWAS_BOOTSTRAP_PYTHON:-/public/home/liuzhongpeng/miniconda3/bin/python3}"
+if [ ! -x "$bootstrap" ]; then bootstrap=python3; fi
+exec "$bootstrap" profiles/cluster_generic/launch.py default "$@"

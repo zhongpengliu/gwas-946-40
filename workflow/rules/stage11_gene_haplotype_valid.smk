@@ -50,6 +50,7 @@ rule s11_haplotype_validation:
         config_file = "config/config.yaml",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
+        depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
         phe = f"{S02_OUT}/traits.clean.tsv",

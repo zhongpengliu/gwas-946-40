@@ -4,7 +4,7 @@ suppressPackageStartupMessages({
   library(rMVP)
 })
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 6) stop("Usage: run_rmvp_farmcpu.R <vcf_or_precomp_dir> <traits.clean.tsv> <chrom.mapid> <q_rmvp.tsv> <trait> <out_dir> [seed=2026] [precomp_mvp_dir]")
+if (length(args) < 6) stop("Usage: run_rmvp_farmcpu.R <vcf_or_precomp_dir> <traits.clean.tsv> <chrom.mapid> <pca_covariates.tsv> <trait> <out_dir> [seed=2026] [precomp_mvp_dir]")
 vcf_or_dir <- args[1]
 phe_file   <- normalizePath(args[2], mustWork = TRUE)
 cmap_file  <- normalizePath(args[3], mustWork = TRUE)
@@ -19,7 +19,8 @@ ncpus <- max(1L, as.integer(Sys.getenv("OMP_NUM_THREADS", unset = "8")), na.rm =
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 setwd(out_dir)
 
-phe_raw <- fread(phe_file, header = TRUE)
+phe_raw <- fread(phe_file, header = TRUE, colClasses = list(character = "Taxa"))
+if (anyNA(phe_raw$Taxa) || anyDuplicated(phe_raw$Taxa)) stop("Invalid FarmCPU phenotype IDs")
 if (!(tr %in% colnames(phe_raw))) stop("Trait missing from traits.clean.tsv: ", tr)
 
 if (nzchar(precomp) && file.exists(file.path(precomp, "mvp.geno.desc"))) {
@@ -28,7 +29,7 @@ if (nzchar(precomp) && file.exists(file.path(precomp, "mvp.geno.desc"))) {
   map      <- read.table(file.path(precomp, "mvp.geno.map"), header = TRUE, stringsAsFactors = FALSE)
   ind_vec  <- trimws(readLines(file.path(precomp, "mvp.geno.ind")))
   idx <- match(ind_vec, as.character(phe_raw$Taxa))
-  if (any(is.na(idx))) stop("Sample order mismatch between precomp mvp.geno.ind and traits.clean.tsv!")
+  if (anyNA(idx) || anyDuplicated(ind_vec) || length(ind_vec) != nrow(phe_raw)) stop("Sample order mismatch between precomp mvp.geno.ind and traits.clean.tsv!")
   phenotype <- data.frame(Taxa = ind_vec, Val = as.numeric(phe_raw[[tr]][idx]), stringsAsFactors = FALSE)
   colnames(phenotype) <- c("Taxa", tr)
 } else {
@@ -46,11 +47,16 @@ if (nzchar(precomp) && file.exists(file.path(precomp, "mvp.geno.desc"))) {
   }
 }
 
-CV_mat <- as.matrix(fread(q_file, header = TRUE))
-storage.mode(CV_mat) <- "double"
-if (nrow(CV_mat) != nrow(phenotype)) {
-  stop(sprintf("Row mismatch between CV (%d) and phenotype (%d)", nrow(CV_mat), nrow(phenotype)))
+# Align by IID even when a precomputed rMVP matrix has a different sample order.
+pc <- fread(q_file, header = TRUE, colClasses = list(character = "IID"))
+idx_pc <- match(ind_vec, pc$IID)
+pc_names <- grep("^PC[0-9]+$", names(pc), value = TRUE)
+if (anyNA(idx_pc) || anyDuplicated(pc$IID) || nrow(pc) != length(ind_vec) || !length(pc_names)) {
+  stop("FarmCPU covariate IDs or PC columns do not match genotypes")
 }
+CV_mat <- as.matrix(pc[idx_pc, ..pc_names])
+storage.mode(CV_mat) <- "double"
+if (any(!is.finite(CV_mat))) stop("Invalid FarmCPU covariates")
 
 MVP(phe = phenotype[, 1:2, drop = FALSE], geno = genotype, map = map,
     CV.FarmCPU = CV_mat, nPC.FarmCPU = 0,

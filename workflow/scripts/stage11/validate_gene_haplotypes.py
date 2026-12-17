@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import math
 import statistics
-import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
@@ -15,6 +14,21 @@ from typing import NamedTuple
 import numpy as np
 from scipy import stats
 import yaml
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from vcf_depth import has_format_dp, region_calls, call_group
+else:
+    from ..vcf_depth import has_format_dp, region_calls, call_group
+
+
+def haplotype_groups(calls, depths, miss_cut, dp_cut):
+    # Distinct full sequences remain distinct. Short labels for long haplotypes
+    # are within-gene lexical ranks over exact sequences, never hash prefixes.
+    groups = {s: call_group(seq, depths[s], miss_cut, dp_cut) for s, seq in calls.items()}
+    long = sorted({g for g in groups.values() if g.startswith("Hap_") and len(g) > 16})
+    names = {seq: f"Hap_L{rank:03d}" for rank, seq in enumerate(long, 1)}
+    return {s: names.get(g, g) for s, g in groups.items()}
 
 
 class HapTest(NamedTuple):
@@ -189,76 +203,33 @@ def main():
         "QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tN_Typed_Pheno\tHap_List\tOverall_Raw_P\t"
         "QK_Net_Contrast_P\tQK_FDR_Trait\tN_Untyped_Pheno\tUntyped_Sensitivity_QK_P\t"
         "Extraction_Region\tWithin_Subpop_Notes\tHap_Test_Status\tEffective_Hap_DF\t"
-        "Design_Condition_Number\tUntyped_Test_Status\n"
+        "Design_Condition_Number\tUntyped_Test_Status\tDepth_Status\tN_Depth_Missing_Pheno\n"
     )
     con_records = []
 
     pheno_sids = [s for s in fam_iids if s in phe and math.isfinite(phe[s])]
-    EXCLUDED_FROM_TEST = {"Untyped", "Partial_Missing", "Other_Rare", "Heterozygous"}
-
-    s_csv = ",".join(fam_iids)
+    prefix = ["singularity", "exec", "-B", args.bind, args.sif]
+    has_dp = has_format_dp(prefix, args.raw_vcf) if targets else False
     for t in targets:
         reg = f"{t['Chrom']}:{t['Start']}-{t['End']}"
         extract_region = "GeneBody"
-        cmd = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
-               "-s", s_csv, "-r", reg, "-f", "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:%DP]\n", args.raw_vcf]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True)
-        # Fallback to strand-aware [up 2kb, down 1kb] promoter+gene window when gene body has 0 raw SNPs
-        if not res.stdout.strip() and "Prom_Start" in t:
+        calls, depths, sites = region_calls(prefix, args.raw_vcf, reg, fam_iids, has_dp)
+        if not sites and "Prom_Start" in t:
             extract_region = "PromoterFallback"
             reg_p = f"{t['Chrom']}:{t['Prom_Start']}-{t['Prom_End']}"
-            cmd_p = ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
-                     "-s", s_csv, "-r", reg_p, "-f", "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:%DP]\n", args.raw_vcf]
-            res = subprocess.run(cmd_p, stdout=subprocess.PIPE, text=True, check=True)
-
-        samp_calls = defaultdict(list)
-        samp_miss = defaultdict(int)
-        samp_tot = defaultdict(int)
-        samp_dps = defaultdict(list)
-        for line in res.stdout.splitlines():
-            ps = line.split("\t")
-            if len(ps) != 3 + len(fam_iids):
-                raise ValueError(f"Incomplete bcftools sample list for {reg}")
-            seen = set()
-            for cell in ps[3:]:
-                sid, rest = cell.split("=", 1)
-                if sid not in idx_map or sid in seen:
-                    raise ValueError(f"Unknown or duplicate bcftools sample {sid!r} for {reg}")
-                seen.add(sid)
-                gt, dp_s = rest.split(":", 1)
-                samp_tot[sid] += 1
-                try:
-                    dp_v = float(dp_s)
-                    if math.isfinite(dp_v):
-                        samp_dps[sid].append(dp_v)
-                except ValueError:
-                    pass
-                if gt in ("0/0", "0|0"):
-                    samp_calls[sid].append("0")
-                elif gt in ("0/1", "1/0", "0|1", "1|0"):
-                    samp_calls[sid].append("H")
-                elif gt in ("1/1", "1|1"):
-                    samp_calls[sid].append("2")
-                else:
-                    samp_miss[sid] += 1
-                    samp_calls[sid].append(".")
-
-        # Assign haplotype group: keep Untyped / Partial_Missing / Heterozygous strictly separate
-        # from exact homozygous haplotypes, and threshold >= min_hap on phenotyped samples for this trait.
-        raw_hap = {}
-        for sid in fam_iids:
-            tot = samp_tot[sid]
-            mr = samp_miss[sid] / max(1, tot)
-            mdp = sum(samp_dps[sid]) / len(samp_dps[sid]) if samp_dps[sid] else 0.0
-            if tot == 0 or mr > miss_cut or mdp < dp_cut:
-                raw_hap[sid] = "Untyped"
-            elif "H" in samp_calls[sid]:
-                raw_hap[sid] = "Heterozygous"
-            elif "." in samp_calls[sid]:
-                raw_hap[sid] = "Partial_Missing"
-            else:
-                seq = "".join(samp_calls[sid])
-                raw_hap[sid] = f"Hap_{hashlib.md5(seq.encode('utf-8')).hexdigest()[:6]}" if len(seq) > 12 else f"Hap_{seq}"
+            calls, depths, sites = region_calls(prefix, args.raw_vcf, reg_p, fam_iids, has_dp)
+        raw_hap = haplotype_groups(calls, depths, miss_cut, dp_cut)
+        n_depth_missing = sum(raw_hap[s] == "Depth_Missing" for s in pheno_sids)
+        if not sites:
+            depth_status = "NO_VARIANTS"
+        elif dp_cut == 0:
+            depth_status = "DP_FILTER_DISABLED"
+        elif not has_dp:
+            depth_status = "FORMAT_DP_ABSENT"
+        elif not any(depths[s] for s in pheno_sids):
+            depth_status = "NO_OBSERVED_DP"
+        else:
+            depth_status = "PARTIAL_DP" if n_depth_missing else "OK"
 
         pheno_counts = defaultdict(int)
         for sid in pheno_sids:
@@ -267,7 +238,7 @@ def main():
         hap_grp = {
             sid: (
                 raw_hap[sid]
-                if (raw_hap[sid] in EXCLUDED_FROM_TEST or pheno_counts[raw_hap[sid]] >= min_hap)
+                if (not raw_hap[sid].startswith("Hap_") or pheno_counts[raw_hap[sid]] >= min_hap)
                 else "Other_Rare"
             )
             for sid in fam_iids
@@ -281,10 +252,8 @@ def main():
             for sid in sub_ids:
                 by_h[hap_grp[sid]].append(sid)
             for hg, sids in sorted(by_h.items(), key=lambda x: (-len(x[1]), x[0])):
-                if st != "All" and len(sids) < min_hap:
-                    continue
                 vals_blup = [phe[s] for s in sids if s in phe and math.isfinite(phe[s])]
-                if not vals_blup:
+                if not vals_blup or (st != "All" and len(vals_blup) < min_hap):
                     continue
                 m_b = statistics.mean(vals_blup)
                 sd_b = statistics.stdev(vals_blup) if len(vals_blup) > 1 else 0.0
@@ -293,7 +262,7 @@ def main():
         # Formal Q+K contrast STRICTLY among fully-typed homozygous common haplotypes (NEVER including Untyped/Partial_Missing!)
         major_groups = [
             g for g in sorted({hap_grp[s] for s in pheno_sids})
-            if g not in EXCLUDED_FROM_TEST and pheno_counts[g] >= min_hap
+            if g.startswith("Hap_") and pheno_counts[g] >= min_hap
         ]
         hap_test = HapTest("INSUFFICIENT_GROUPS" if len(major_groups) < 2 else "INSUFFICIENT_DATA")
         raw_p = float("nan")
@@ -319,10 +288,12 @@ def main():
 
         # Separate missingness sensitivity test: Untyped vs Typed under Q+K (never mixed into formal haplotype P)
         n_untyped_pheno = sum(1 for s in pheno_sids if hap_grp[s] == "Untyped")
-        n_typed_pheno = len(pheno_sids) - n_untyped_pheno
+        u_idx = [idx_map[s] for s in pheno_sids if hap_grp[s] not in ("Depth_Missing", "No_Variants")]
+        n_typed_pheno = len(u_idx) - n_untyped_pheno
         ut_test = HapTest("INSUFFICIENT_DATA")
-        if n_untyped_pheno >= min_hap and n_typed_pheno >= min_hap and len(pheno_sids) >= 15:
-            u_idx = [idx_map[s] for s in pheno_sids]
+        if depth_status in ("NO_VARIANTS", "FORMAT_DP_ABSENT", "NO_OBSERVED_DP"):
+            hap_test = ut_test = HapTest(depth_status)
+        elif n_untyped_pheno >= min_hap and n_typed_pheno >= min_hap and len(u_idx) >= 15:
             y_u = np.asarray([phe[fam_iids[i]] for i in u_idx], dtype=np.float64)
             X_cov_u = np.hstack([np.ones((len(u_idx), 1)), Q_mat[u_idx, :]])
             X_ut = np.asarray([[1.0 if hap_grp[fam_iids[i]] == "Untyped" else 0.0] for i in u_idx], dtype=np.float64)
@@ -336,6 +307,7 @@ def main():
             "N_Untyped_Pheno": n_untyped_pheno, "Untyped_Sensitivity_QK_P": ut_test.p,
             "hap_test": hap_test, "Untyped_Test_Status": ut_test.status,
             "Extraction_Region": extract_region,
+            "Depth_Status": depth_status, "N_Depth_Missing_Pheno": n_depth_missing,
         })
 
     # Benjamini-Hochberg FDR across all valid Q+K haplotype contrasts within this trait
@@ -364,7 +336,7 @@ def main():
             f"{r['QTL_ID']}\t{r['Gene_ID']}\t{r['Symbol']}\t{r['N_Typed_Haps']}\t{r['N_Typed_Pheno']}\t{r['Hap_List']}\t"
             f"{raw_p_s}\t{qk_p_s}\t{fdr_s}\t{r['N_Untyped_Pheno']}\t{ut_p_s}\t{r['Extraction_Region']}\t"
             f"Typed_Hom_Only_Untyped_and_PartialMissing_Excluded\t{test.status}\t{df_s}\t"
-            f"{condition_s}\t{r['Untyped_Test_Status']}\n"
+            f"{condition_s}\t{r['Untyped_Test_Status']}\t{r['Depth_Status']}\t{r['N_Depth_Missing_Pheno']}\n"
         )
 
     for path, content in ((args.out_strat, strat_lines), (args.out_contrasts, con_lines)):

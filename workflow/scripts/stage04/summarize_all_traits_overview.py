@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-from collections import defaultdict
 from pathlib import Path
 
 
@@ -24,59 +23,42 @@ def main():
     models = [m.strip() for m in args.models_csv.split(",") if m.strip()]
     std_dir = Path(args.std_dir)
 
-    lam_map = defaultdict(dict)
-    bonf_map = defaultdict(dict)
-    sugg_map = defaultdict(dict)
+    qc = {}
     with open(args.lambda_qc, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            tr = r["Trait"]
-            md = r["Model"]
-            lam_map[tr][md] = r["Lambda_GC"]
-            bonf_map[tr][md] = int(r["N_Bonf"])
-            sugg_map[tr][md] = int(r["N_Sugg_Total"])
+        for row in csv.DictReader(fh, delimiter="\t"):
+            key = row["Trait"], row["Model"]
+            if key in qc:
+                raise ValueError(f"Duplicate Stage 04 QC record: {key}")
+            qc[key] = row
 
     rows = []
     for tr in traits:
-        best_p = None
-        best_snp = "NA"
-        best_chr = "NA"
-        best_bp = "NA"
-        best_model = "NA"
-        total_bonf = 0
-        models_with_bonf = []
-        for md in models:
-            nb = bonf_map.get(tr, {}).get(md, 0)
-            total_bonf += nb
-            if nb > 0:
-                models_with_bonf.append(md)
-            sig_f = std_dir / f"{md}.{tr}.sig.tsv"
-            if sig_f.is_file():
-                with sig_f.open(newline="", encoding="utf-8") as sfh:
-                    for sr in csv.DictReader(sfh, delimiter="\t"):
-                        try:
-                            pv = float(sr["P"])
-                        except (KeyError, ValueError):
-                            continue
-                        if best_p is None or pv < best_p:
-                            best_p = pv
-                            best_snp = sr.get("SNP", "NA")
-                            best_chr = sr.get("CHR", "NA")
-                            best_bp = sr.get("BP", "NA")
-                            best_model = md
-        lam_str = ";".join(f"{m}:{lam_map.get(tr, {}).get(m, 'NA')}" for m in models)
-        bonf_str = ";".join(f"{m}:{bonf_map.get(tr, {}).get(m, 0)}" for m in models)
+        by_model = {md: qc[tr, md] for md in models}
+        top = min(by_model.values(), key=lambda r: float(r["Min_P"]))
+        unique_bonf = set()
+        hit_counts = {}
+        for md, record in by_model.items():
+            path = std_dir / f"{md}.{tr}.sig.tsv"
+            with path.open(newline="", encoding="utf-8") as fh:
+                ids = {r["SNP"] for r in csv.DictReader(fh, delimiter="\t") if r["TIER"] == "Bonferroni"}
+            if len(ids) != int(record["N_Bonf"]):
+                raise ValueError(f"{path}: Bonferroni count differs from model QC")
+            hit_counts[md] = len(ids)
+            unique_bonf.update(ids)
+        models_with_bonf = [md for md, count in hit_counts.items() if count]
         rows.append({
             "Trait": tr,
             "Models_With_Bonf": ",".join(models_with_bonf) or "None",
             "N_Models_Bonf": len(models_with_bonf),
-            "Total_Bonf_SNPs": total_bonf,
-            "Best_Model": best_model,
-            "Top_SNP": best_snp,
-            "Top_CHR": best_chr,
-            "Top_BP": best_bp,
-            "Min_P": f"{best_p:.3e}" if best_p is not None else "NA",
-            "Lambda_By_Model": lam_str,
-            "N_Bonf_By_Model": bonf_str,
+            "Total_Bonf_SNPs": len(unique_bonf),
+            "Best_Model": top["Model"],
+            "Top_SNP": top["Top_SNP"],
+            "Top_CHR": top["Top_CHR"],
+            "Top_BP": top["Top_BP"],
+            "Min_P": top["Min_P"],
+            "Lambda_By_Model": ";".join(f"{m}:{r['Lambda_GC']}" for m, r in by_model.items()),
+            "N_Bonf_By_Model": ";".join(f"{m}:{n}" for m, n in hit_counts.items()),
+            "N_Bonf_Model_Hits": sum(hit_counts.values()),
         })
 
     out = Path(args.out)

@@ -10,12 +10,15 @@ S01_VAR = f"{S01_OUT}/03.variant_qc"
 
 rule s01_align_samples_pre_qc:
     input:
+        impl = f"{SCRIPTS}/stage01/align_samples_pre_qc.py",
         keep_list = config["input"]["keep_samples_list"],
         traits = config["input"]["traits_table"],
     output:
         aligned = f"{S01_RAW}/aligned_samples.list",
         completeness = f"{S01_RAW}/sample_pheno_completeness.tsv",
         audit = f"{S01_RAW}/sample_alignment_audit.tsv",
+    params:
+        traits_csv = ",".join(GWAS_TRAITS),
     log:
         f"{LOG_DIR}/stage01/s01_align_samples_pre_qc.log",
     benchmark:
@@ -29,9 +32,9 @@ rule s01_align_samples_pre_qc:
         r"""
         set -euo pipefail
         mkdir -p {S01_RAW} $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage01/align_samples_pre_qc.py \
+        {HOST_PY} {input.impl:q} \
             --keep-samples {input.keep_list} \
-            --traits-table {input.traits} \
+            --traits-table {input.traits} --traits-csv {params.traits_csv:q} \
             --out-samples {output.aligned} \
             --out-completeness {output.completeness} \
             --out-audit {output.audit} > {log} 2>&1
@@ -41,9 +44,11 @@ rule s01_align_samples_pre_qc:
 rule s01_extract_raw_vcf:
     input:
         vcf = config["input"]["vcf"],
+        vcf_index = config["input"]["vcf"] + (".csi" if os.path.isfile(config["input"]["vcf"] + ".csi") else ".tbi"),
         aligned = f"{S01_RAW}/aligned_samples.list",
         chrom_map = config["input"]["chrom_map"],
     output:
+        filter_counts = f"{S01_RAW}/vcf_filter_counts.tsv",
         keep_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
         keep_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
         raw_bed = f"{S01_RAW}/{PRE}.raw.bed",
@@ -64,17 +69,31 @@ rule s01_extract_raw_vcf:
         mkdir -p {S01_OUT} {S01_RAW} $(dirname {log})
         CHROMS=$(cut -f1 {input.chrom_map} | paste -sd, -)
 
-        # Preserve raw unimputed subset permanently with standardized unique ChrX__Pos IDs
+        # Keep PASS and unfiltered (.) records only. Number all input alleles before
+        # filtering to keep duplicate-position IDs stable. Preserve the unimputed GTs.
         {SING} bcftools view --threads {threads} \
             -S {input.aligned} -r "$CHROMS" -m2 -M2 -v snps -O v {input.vcf} \
-            | awk 'BEGIN{{OFS="\t"}} /^#/{{print; next}} {{id=$1"__"$2; c[id]++; if(c[id]>1) id=id"_"c[id]; $3=id; print}}' \
+            | awk -v audit={output.filter_counts:q} 'BEGIN{{FS=OFS="\t"}}
+                 /^#/ {{print; next}}
+                 {{
+                     id=$1"__"$2; c[id]++; if(c[id]>1) id=id"_"c[id]
+                     if ($7=="PASS") pass++
+                     else if ($7==".") unfiltered++
+                     else {{rejected++; next}}
+                     $3=id; print
+                 }}
+                 END {{
+                     print "PASS", "Unfiltered", "Rejected" > audit
+                     print pass+0, unfiltered+0, rejected+0 > audit
+                     if (pass+unfiltered == 0) exit 1
+                 }}' \
             | {SING} bgzip -@ {threads} -c > {output.keep_vcf}.tmp
         mv -f {output.keep_vcf}.tmp {output.keep_vcf}
         {SING} bcftools index --threads {threads} --tbi --force {output.keep_vcf}
 
         # Numeric-chrom PLINK binary for Stage 01 QC
-        awk 'BEGIN{{OFS="\t"}} NR==FNR{{m[$1]=$2; next}} /^##contig=<ID=/{{for(k in m){{sub("##contig=<ID="k",","##contig=<ID="m[k]","); sub("##contig=<ID="k">","##contig=<ID="m[k]">")}} print; next}} /^#/{{print; next}} {{if($1 in m) $1=m[$1]; print}}' \
-            {input.chrom_map} <({SING} bcftools view -O v {output.keep_vcf}) > {S01_RAW}/{PRE}.num.vcf
+        {SING} bcftools view -O v {output.keep_vcf} | awk 'BEGIN{{OFS="\t"}} NR==FNR{{m[$1]=$2; next}} /^##contig=<ID=/{{for(k in m){{sub("##contig=<ID="k",","##contig=<ID="m[k]","); sub("##contig=<ID="k">","##contig=<ID="m[k]">")}} print; next}} /^#/{{print; next}} {{if($1 in m) $1=m[$1]; print}}' \
+            {input.chrom_map} - > {S01_RAW}/{PRE}.num.vcf
         {SING} plink --vcf {S01_RAW}/{PRE}.num.vcf \
             --double-id --keep-allele-order --allow-extra-chr --threads {threads} \
             --make-bed --out {S01_RAW}/{PRE}.raw.tmp
@@ -88,6 +107,9 @@ rule s01_extract_raw_vcf:
 
 rule s01_sample_qc_decoupled:
     input:
+        impl = f"{SCRIPTS}/stage01/qc_sample_filter.py",
+        missing_plot = f"{SCRIPTS}/stage01/qc_missing_plot.R",
+        het_plot = f"{SCRIPTS}/stage01/qc_sample_het_plot.R",
         raw_bed = f"{S01_RAW}/{PRE}.raw.bed",
         raw_bim = f"{S01_RAW}/{PRE}.raw.bim",
         raw_fam = f"{S01_RAW}/{PRE}.raw.fam",
@@ -144,7 +166,7 @@ rule s01_sample_qc_decoupled:
             --genome --keep-allele-order --allow-extra-chr --threads {threads} \
             --out {S01_SMP}/core_ibd
 
-        {HOST_PY} {SCRIPTS}/stage01/qc_sample_filter.py \
+        {HOST_PY} {input.impl:q} \
             --imiss {S01_SMP}/core_stats.imiss \
             --het {S01_SMP}/core_stats.het \
             --genome {S01_SMP}/core_ibd.genome \
@@ -157,15 +179,17 @@ rule s01_sample_qc_decoupled:
             --enable-filter {params.enable} > {log} 2>&1
 
         het_cut=$(cat {S01_SMP}/{PRE}.het_cutoff.txt)
-        {SING} Rscript {SCRIPTS}/stage01/qc_missing_plot.R \
-            {S01_SMP}/core_stats.lmiss {S01_SMP}/core_stats.imiss {S01_SMP}/{PRE}
-        {SING} Rscript {SCRIPTS}/stage01/qc_sample_het_plot.R \
+        {SING} Rscript {input.missing_plot:q} \
+            {S01_SMP}/core_stats.lmiss {S01_SMP}/core_stats.imiss {S01_SMP}/{PRE} {params.max_miss} {params.core_geno}
+        {SING} Rscript {input.het_plot:q} \
             {output.summary} "$het_cut" {output.pdf_het}
         """
 
 
 rule s01_variant_qc_and_panels:
     input:
+        impl = f"{SCRIPTS}/stage01/filter_selfing_variants.py",
+        metrics = f"{SCRIPTS}/stage01/build_qc_metrics.py",
         raw_bed = f"{S01_RAW}/{PRE}.raw.bed",
         raw_bim = f"{S01_RAW}/{PRE}.raw.bim",
         raw_fam = f"{S01_RAW}/{PRE}.raw.fam",
@@ -224,14 +248,19 @@ rule s01_variant_qc_and_panels:
             --keep {input.clean_samples} \
             --geno {params.v_geno} --maf {params.v_maf} \
             --biallelic-only strict \
-            --freqx --missing \
             --keep-allele-order --allow-extra-chr --threads {threads} \
             --make-bed --out {S01_VAR}/step1
 
+        # PLINK 1.9 writes --freqx and --missing before --geno/--maf in one invocation.
+        # Read the filtered BED explicitly so the audit and the tested panel agree.
+        {SING} plink --bfile {S01_VAR}/step1 --freqx --missing \
+            --keep-allele-order --allow-extra-chr --threads {threads} \
+            --out {S01_VAR}/step1_qc
+
         # 2) Selfing-crop variant filter: O(HET)<=0.20, N_Hom_Minor>=3, F>=0.20
-        {HOST_PY} {SCRIPTS}/stage01/filter_selfing_variants.py \
-            --frqx {S01_VAR}/step1.frqx \
-            --lmiss {S01_VAR}/step1.lmiss \
+        {HOST_PY} {input.impl:q} \
+            --frqx {S01_VAR}/step1_qc.frqx \
+            --lmiss {S01_VAR}/step1_qc.lmiss \
             --max-ohet {params.max_ohet} \
             --min-hom-minor {params.min_hom} \
             --min-f {params.min_f} \
@@ -245,6 +274,8 @@ rule s01_variant_qc_and_panels:
             --keep-allele-order --allow-extra-chr --threads {threads} \
             --make-bed --recode vcf-iid --out {S01_VAR}/final_tmp
 
+        # The two files must describe exactly the same ordered marker set.
+        awk '{{print $2}}' {S01_VAR}/final_tmp.bim | cmp - {S01_VAR}/keep_variants.snplist
         mv -f {S01_VAR}/final_tmp.bed {output.clean_bed}
         mv -f {S01_VAR}/final_tmp.bim {output.clean_bim}
         mv -f {S01_VAR}/final_tmp.fam {output.clean_fam}
@@ -296,7 +327,7 @@ rule s01_variant_qc_and_panels:
             --out {S01_VAR}/meff_prune
 
         # 7) Atomic dynamic qc_metrics.json
-        {HOST_PY} {SCRIPTS}/stage01/build_qc_metrics.py \
+        {HOST_PY} {input.metrics:q} \
             --final-bim {output.clean_bim} \
             --final-fam {output.clean_fam} \
             --meff-prune-in {S01_VAR}/meff_prune.prune.in \

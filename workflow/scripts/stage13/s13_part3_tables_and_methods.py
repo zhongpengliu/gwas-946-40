@@ -14,12 +14,36 @@ import csv
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import yaml
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from stage14 import audit_robustness
+
+
+def verify_sensitivity(out, tag, sensitivity):
+    """Do not publish a same-length Stage 14 file left over from a different run."""
+    gates = audit_robustness.read_qc(out / "Stage04_SingleLocus_LMM/gwas_lambda_qc.tsv")
+    master = out / f"ALL40_Master_QTL_Summary.{tag}.tsv"
+    current = {}
+    for row in audit_robustness.read_table(master, audit_robustness.REQUIRED):
+        key = row["Trait"], row["QTL_ID"]
+        if key in current:
+            raise ValueError(f"Duplicate master QTL: {key}")
+        result = audit_robustness.audit(row, gates)
+        current[key] = {k: str(result.get(k, "NA")) for k in audit_robustness.AUDIT_COLUMNS}
+    for row in sensitivity:
+        key = row["Trait"], row["QTL_ID"]
+        if current.pop(key, None) != row:
+            raise ValueError(f"Stale or duplicate Stage 14 record: {key}")
+    if current:
+        raise ValueError("Missing Stage 14 records")
 
 
 def read_tsv(path):
@@ -89,8 +113,11 @@ def main():
     cfg = yaml.safe_load((pipe / "config/config.yaml").read_text(encoding="utf-8"))
     consensus = cfg["consensus"]
     robust_file = pipe / "output" / f"ALL40_Tier_Robustness.{tag}.tsv"
+    cols, sensitivity = read_tsv(robust_file)
+    if cols != audit_robustness.AUDIT_COLUMNS:
+        raise ValueError("Unexpected Stage 14 columns")
+    verify_sensitivity(pipe / "output", tag, sensitivity)
     shutil.copy2(robust_file, out_m5 / robust_file.name)
-    _, sensitivity = read_tsv(robust_file)
 
     # Table S1: 40 Curated Traits, H2, Lambda QC & QTL Summary
     s1_cols, s1_rows = read_tsv(out_m5 / "00_All40_Traits_Overview.tsv")
@@ -111,7 +138,7 @@ def main():
     bonf_p, sugg_p, p_eff = qc["bonf_p"], qc["sugg_p"], qc["p_eff"]
     m_eff, p30k = qc["m_eff"], qc["panel30k_snps"]
     study_bonf_p = bonf_p / consensus["study_wide_n_traits"]
-    if {r["Trait"] for r in s1_rows} != set(cfg["traits"]["gwas_traits"]):
+    if sorted(r["Trait"] for r in s1_rows) != sorted(cfg["traits"]["gwas_traits"]):
         raise ValueError("Trait summary differs from config")
     if len(sensitivity) != sum(int(r["Total_QTLs"]) for r in s1_rows):
         raise ValueError("Stage 14 region count differs from the trait summary")
@@ -140,6 +167,7 @@ def main():
         ("Table_S6_Top20_Elite_Parents", s6_cols, s6_rows),
     ])
 
+    n_review = sum(r["H2_status"] not in ("EXTERNAL_QC_REPORTED", "SINGLE_ENV_NA") for r in s1_rows)
     methods_md = """# Materials and Methods Draft (Auto-Populated from Provenance) — `{tag}`
 
 > **Provenance**: Automatically populated from `config/config.yaml`, `Stage01_GenotypeQC/qc_metrics.json`, and `Stage13_Publication_Synthesis/{tag}` on `rice_gwas_946`.
@@ -149,23 +177,23 @@ def main():
 ## 一、中文材料与方法（按实际运行日志核对后使用）
 
 ### 1. 植物材料与多环境表型整理
-本研究基于包含 946 份栽培稻自然种质（706 份籼稻与 240 份粳稻）的多样性群体，对多年多点田间与室内测定的农艺、粒型、穗部、株型、抽穗期、抗白叶枯病及苗期耐冷性状进行了系统质控。首先剔除非数值字符、连续性状中的伪零值及超出生物学合理区间的极端异常值；对具有多年多点观测的核心性状，采用 `lme4` 混合线性模型 `Val ~ (1|Taxa) + (1|Env)` 计算最佳线性无偏预测值（BLUP），并在单环境无区组重复（残差包含部分 G×E 方差）的假设下评估基于环境均数的广义遗传力（$H^2$），最终筛选出 **{n_traits} 个表型**（含 {n_blup} 个 BLUP 标签与 {n_other} 个其他标签）用于全基因组关联分析。
+将外部整理的水稻表型主表与通过基因型质控的材料逐一对齐，分析 **{n_traits} 个性状**，其中 {n_blup} 个带 BLUP 标签，另有 {n_other} 个其他性状。表 S1 使用表型整理阶段提供的广义遗传力，另列与元数据的核对结果。{n_review} 个性状的估计缺失、需要复核或缺少跨环境重复和拟合诊断。预计算的估计可来自基因型过滤前的材料。配套多环境脚本拟合 `Val ~ (1|Taxa) + (1|Env)`，单环境无重复时残差含部分基因型与环境互作方差。外部表的原始分析需结合来源记录核实。
 
 ### 2. 基因型质控与群体结构分析
-全基因组重测序 SNP 变异集参考水稻 MSU7（Nipponbare）参考基因组。为完整保留全部核心种质资源，样本层面仅过滤超高缺失与杂合度异常样本（关闭基于 IBD PI_HAT 的重复剔除，`sample_ibd_pihat_min = 1.01`）；变异层面结合水稻自交特性执行缺失率（`<= 0.25`）、MAF（`>= 0.05`）、观测杂合度（`<= 0.20`）、最小纯合次等位样本数（`>= 3`）及近交系数（`F >= 0.20`）过滤，最终保留 **`{n_samp}` 份高质量材料** 与 **`{n_snps:,}` 个全基因组 SNP** 作为全密度关联面板；同时经 LD 剪枝构建包含 **`{p30k:,}` 个代表性 SNP** 的降维面板用于群体结构与多基因座计算。显著性阈值区分三档用途：单性状严格 Bonferroni 阈值为 $P = 0.05 / {n_snps:,} = {bonf_p:.2e}$（{n_ref} 性状全研究参考 Bonferroni 为 $P = {study_bonf_p:.2e}$）；基于 LD 剪枝近似有效标记数（$M_{{\\text{{eff}}}} = {m_eff:,}$）计算的建议显著阈值为 $P_{{\\text{{eff}}}} = 0.05 / M_{{\\text{{eff}}}} = {p_eff:.2e}$（用于共识 QTL Tier 1 校准与曼哈顿图建议线）；Stage 04 候选种子提取采用 $1/M = {sugg_p:.2e}$。利用 PLINK v1.90 计算主成分协变量（$Q$）与 LD 剪枝，利用 GEMMA（`-gk 2`）计算标准化亲缘关系矩阵（$K$），并利用 ADMIXTURE v1.3.0 与 PopLDdecay 分别评估亚群归属及全基因组 LD 衰减距离。
+全基因组重测序 SNP 变异集参考水稻 MSU7（Nipponbare）参考基因组。为完整保留全部核心种质资源，样本层面仅过滤超高缺失与杂合度异常样本（关闭基于 IBD PI_HAT 的重复剔除，`sample_ibd_pihat_min = 1.01`）；变异层面结合水稻自交特性执行缺失率（`<= 0.25`）、MAF（`>= 0.05`）、观测杂合度（`<= 0.20`）、最小纯合次等位样本数（`>= 3`）及近交系数（`F >= 0.20`）过滤，最终保留 **`{n_samp}` 份高质量材料** 与 **`{n_snps:,}` 个全基因组 SNP** 作为全密度关联面板；同时经 LD 剪枝构建包含 **`{p30k:,}` 个代表性 SNP** 的降维面板用于 BLINK、BLUPmrMLM 与 REMMAX。PCA 与 ADMIXTURE 使用单独剪枝的 ld_core 面板。保留 VCF 中 FILTER 为 PASS 或点号的记录。LD 衰减在每 kb 内按位点对数加权。显著性阈值区分三档用途：单性状严格 Bonferroni 阈值为 $P = 0.05 / {n_snps:,} = {bonf_p:.2e}$（{n_ref} 性状全研究参考 Bonferroni 为 $P = {study_bonf_p:.2e}$）；基于 LD 剪枝近似有效标记数（$M_{{\\text{{eff}}}} = {m_eff:,}$）计算的建议显著阈值为 $P_{{\\text{{eff}}}} = 0.05 / M_{{\\text{{eff}}}} = {p_eff:.2e}$（用于共识 QTL Tier 1 校准与Stage 13 曼哈顿图建议线）；Stage 04 候选种子提取采用 $1/M = {sugg_p:.2e}$。利用 PLINK v1.90 计算主成分协变量（$Q$）与 LD 剪枝，利用 GEMMA（`-gk 2`）计算标准化亲缘关系矩阵（$K$），并利用 ADMIXTURE v1.3.0 与 PopLDdecay 分别评估亚群归属及全基因组 LD 衰减距离。
 
 ### 3. 多模型全基因组关联分析与基因水平聚合
-为兼顾假阳性控制与微效位点检出效能，本研究采用“单基因座 + 多基因座 + 上位性 + 基因水平”四维互补策略：
-- **单基因座混合线性模型（阵营 A）**：平行运行 EMMAX、EMMAX+Q、GEMMA LMM（v0.98.5）及 rMVP MLM，并以基因组膨胀系数 $\\lambda_{{GC}}$（$0.85\\text{{–}}1.15$）检验群体分层矫正效果（注：四款单点 LMM 共享输入数据，主要用于交叉稳健性验证而非独立重复）；
-- **多基因座联合模型（阵营 B）**：平行运行 rMVP FarmCPU、GAPIT BLINK、Fast3VmrMLM（QTN）及 BLUPmrMLM（对含缺失性状同步裁剪表型与 30k 基因型矩阵以严格消除缺失值）；
-- **上位性与基因水平验证**：采用 REMMAX（`gmat` v2.0.2）扫描全基因组加性×加性上位性互作对（仅作探索注释，不提升 QTL 等级），并利用 MAGMA v1.10 按各性状非缺失样本量将 SNP 统计量聚合成基因水平 $P$ 值与 BH-FDR。
+模型之间共享材料，跨模型一致性用于评估稳健性。
+- 单点模型包含 EMMAX、EMMAX+Q、GEMMA LMM 及 rMVP MLM，记录 λGC 和实际检验数。
+- 多位点模型包括 rMVP FarmCPU、GAPIT BLINK、Fast3VmrMLM 及 BLUPmrMLM。后两者分别要求 LOD ≥ {f3_lod} 和 ≥ {blup_lod}。BLINK 用降维面板的位点数确定 Bonferroni 阈值。
+- REMMAX 在表型非缺失的材料中探索加性互作。对筛出的配对按原面板全部可能配对数校正，未报告的 P 值按 1 处理。REMMAX 与可选的 QEI 仅作注释。MAGMA 报告基因水平 P 值和 BH 校正值。
 
 ### 4. 共识 QTL 分级、统计精细定位与候选基因优先级排序
-每个种子两侧各扩展 {pad} bp，按 {gap} bp 间隔合并，保留区域分级供对照。检查次等位纯合子数量及与其他染色体锚点的 LD。QC 警告或失败的区间归入 Tier 3，无可比较锚点时记录 LD_NOT_TESTED。Tier 1（{n_tier1} 个）只统计主峰与代表 SNP 相同或在质控群体中直接 r² ≥ {r2} 的模型。至少一个单点模型达到 Bonferroni 或至少两个达到 P_eff，且有多点模型支持或至少三个单点模型达到 Bonferroni。Tier 2（{n_tier2} 个）保留其余符合区域筛选规则的区间。全研究阈值 {study_bonf_p:.2e} 仅供 {primary} 参考。模型共享样本，Tier 是优先级。固定区间与代表 SNP 后另评估提高 LD 阈值、移除单个模型和排除单点模型 QC 异常的影响。
+每个种子两侧各扩展 {pad} bp，按 {gap} bp 间隔合并，保留区域分级供对照。在有表型的材料中按原始分型复算基因型人数，两类纯合子均至少有 {min_hom} 份才能贡献模型支持。另检查跨染色体 LD。QC 警告或失败的区间归入 Tier 3，无可比较锚点时记录 LD_NOT_TESTED。Tier 1（{n_tier1} 个）只统计主峰与代表 SNP 相同或在质控群体中直接 r² ≥ {r2} 的模型。至少一个单点模型达到 Bonferroni 或至少两个达到 P_eff，且有多点模型支持或至少三个单点模型达到 Bonferroni。Tier 2（{n_tier2} 个）保留其余符合区域筛选规则的区间。全研究阈值 {study_bonf_p:.2e} 仅供 {primary} 参考。模型共享样本，Tier 是优先级。固定区间与代表 SNP 后另评估提高 LD 阈值、移除单个模型和排除单点模型 QC 异常的影响。
 
 共 {n_t12} 个 Tier 1/2 区间进入后续分析。局部条件 GEMMA 在 ±1 Mb 扫描并在 ±500 kb 内比较。高缺失主峰使用完整病例、相同协变量及亲缘矩阵重新拟合，效应对齐原始 ALT。SuSiE-inf 核对样本及双等位基因，用性状非缺失样本的标准化剂量相关矩阵近似 LD。该矩阵未进行混合模型变换。仅明确收敛窗口的 PIP 和可信集进入正式汇总。结合 LDBlockShow、snpEff 及 RicePilaf 作注释。SuSiE、MAGMA、功能变异与 RicePilaf 四个维度用于排序，可能共享信息。
 
-每区间优先检验首个非转座子候选，另含配置的锚点。采用基因本体变异，无变异时按链向回退到扩展窗口。仅纳入有表型、完整纯合且达到频数门槛的单倍型。采用方差比网格估计和 Q+K 近似 F 检验，秩不足时不报告 P 值。对可估计检验分别进行性状内和跨性状 BH 校正。未分型状态另作敏感性检验。参考库未匹配的 A 级候选要求全局校正值 < 0.05、至少两个证据维度和 HIGH/MODERATE 变异。校正限于已选择的检验，仍需独立验证。
+单样本深度仅取 FORMAT/DP。深度门槛为 {min_dp}，启用时深度未知的已分型材料不参加单倍型对比。每区间优先检验首个非转座子候选，另含配置的锚点。采用基因本体变异，无变异时按链向回退到扩展窗口。仅纳入有表型、完整纯合且达到频数门槛的单倍型。采用方差比网格估计和 Q+K 近似 F 检验，秩不足时不报告 P 值。对可估计检验分别进行性状内和跨性状 BH 校正。未分型状态另作敏感性检验。参考库未匹配的 A 级候选要求全局校正值 < 0.05、至少两个证据维度和 HIGH/MODERATE 变异。校正限于已选择的检验，仍需独立验证。
 
 ### 5. 参考库比对、共享区域和育种描述
 性状类别匹配记录 {n_known_match} 条，参考库未匹配的 A 级候选 {n_novel_a} 条，其中所在区间也未匹配参考库的有 {n_novel_a_pure} 条。相邻 ≤100 kb 的跨性状区间合并得到 {n_hotspots} 个共享区域。以 BIM A1 对齐 rMVP MLM 效应，按全部计划锚点与性状组合做 Bonferroni 筛选。仅当所有标签均通过且涉及至少两个性状家族时描述符号，其余列为未定。连锁和共享原始观测均可能产生重叠。另报告 {n_fst} 条亚群分化记录。聚合分析要求至少 70% 位点有分型。因全群体参与选点，五折交叉验证仅评估方向和斜率稳定性。
@@ -175,24 +203,27 @@ def main():
 ## 二、English Methods Draft (verify against run logs)
 
 ### Plant Materials and Multi-Environment Phenotyping
-A diverse panel of 946 *Oryza sativa* accessions (706 *indica* and 240 *japonica*) was phenotyped across multiple years and field/controlled environments covering heading date, plant architecture, grain shape and weight, panicle yield components, bacterial blight resistance, and seedling cold tolerance. Raw records were curated to remove non-numeric entries, spurious zeros in continuous traits, and biologically implausible outliers. For multi-environment traits, best linear unbiased predictions (BLUPs) were estimated using `lme4` in R (`Val ~ (1|Taxa) + (1|Env)`), and line-mean broad-sense heritability ($H^2$) was estimated under the single-record-per-environment assumption (where residual variance absorbs genotype-by-environment variance). In total, **{n_traits} curated traits** ({n_blup} BLUP labels and {n_other} other labels) were retained for GWAS.
+We aligned an externally curated rice phenotype table to genotyped accessions and analyzed **{n_traits} traits** ({n_blup} BLUP labels and {n_other} other traits). Table S1 uses the supplied pre-QC heritability estimates and records discrepancies with the trait catalog. For {n_review} traits, estimates were missing, under review or lacked documented overlap and fit diagnostics. The companion multi-environment script fits `Val ~ (1|Taxa) + (1|Env)`. With one observation per genotype and environment, residual variation includes genotype-by-environment interactions. The original provenance of external estimates must be verified.
 
 ### Genotyping Quality Control and Population Structure
-Whole-genome resequencing SNPs called against the rice MSU7 (Nipponbare) reference genome were filtered using selfing-crop-aware variant QC (variant missingness ≤ 0.25, MAF ≥ 0.05, observed heterozygosity ≤ 0.20, minor homozygote count ≥ 3, inbreeding coefficient $F \\ge 0.20$), while intentionally retaining all QC-passing germplasm accessions (`sample_ibd_pihat_min = 1.01`). This yielded **`{n_samp}` accessions** and **`{n_snps:,}` high-confidence SNPs** for full-density scans, alongside an LD-pruned **`{p30k:,}`-SNP panel** for population structure and multi-locus models. Three explicit threshold tiers were distinguished: single-trait strict Bonferroni ($P = 0.05/{n_snps:,} = {bonf_p:.2e}$; {n_ref}-trait study-wide reference $P = {study_bonf_p:.2e}$), LD-pruned effective-marker suggestive significance ($M_{{\\text{{eff}}}} = {m_eff:,}$, $P_{{\\text{{eff}}}} = {p_eff:.2e}$, used for Tier 1 calibration and Manhattan suggestive lines), and Stage 04 seed extraction ($1/M = {sugg_p:.2e}$). Principal component covariates ($Q$) and LD pruning were computed with PLINK v1.90, standardized kinship ($K$) with GEMMA (`-gk 2`), ancestry strata with ADMIXTURE v1.3.0, and LD decay with PopLDdecay.
+Whole-genome resequencing SNPs called against the rice MSU7 (Nipponbare) reference genome were filtered using selfing-crop-aware variant QC (variant missingness ≤ 0.25, MAF ≥ 0.05, observed heterozygosity ≤ 0.20, minor homozygote count ≥ 3, inbreeding coefficient $F \\ge 0.20$), while intentionally retaining all QC-passing germplasm accessions (`sample_ibd_pihat_min = 1.01`). This yielded **`{n_samp}` accessions** and **`{n_snps:,}` high-confidence SNPs** for full-density scans, alongside an LD-pruned **`{p30k:,}`-SNP panel** for BLINK, BLUPmrMLM and REMMAX. PCA and ADMIXTURE used the separately pruned ld_core panel. We retained VCF FILTER values PASS and dot. LD decay used pair-count weighting within each kb bin. Three explicit threshold tiers were distinguished: single-trait strict Bonferroni ($P = 0.05/{n_snps:,} = {bonf_p:.2e}$; {n_ref}-trait study-wide reference $P = {study_bonf_p:.2e}$), LD-pruned effective-marker suggestive significance ($M_{{\\text{{eff}}}} = {m_eff:,}$, $P_{{\\text{{eff}}}} = {p_eff:.2e}$, used for Tier 1 calibration and Stage 13 Manhattan suggestive lines), and Stage 04 seed extraction ($1/M = {sugg_p:.2e}$). Principal component covariates ($Q$) and LD pruning were computed with PLINK v1.90, standardized kinship ($K$) with GEMMA (`-gk 2`), ancestry strata with ADMIXTURE v1.3.0, and LD decay with PopLDdecay.
 
 ### Multi-Model GWAS, Epistasis, and Gene-Based Association
-A four-pronged association framework was executed via Snakemake (v8.18.2): (i) single-locus LMMs (`EMMAX`, `EMMAX+Q`, `GEMMA v0.98.5`, `rMVP MLM`) audited by genomic inflation factor $\\lambda_{{GC}}$ (`0.85–1.15`) to assess cross-implementation robustness; (ii) multi-locus models (`rMVP FarmCPU`, `GAPIT BLINK`, `Fast3VmrMLM`, `BLUPmrMLM`); (iii) exploratory additive-by-additive epistasis scans (`REMMAX`/`gmat v2.0.2`, never used to promote QTL tiers); and (iv) trait-specific non-missing-sample gene-based association (`MAGMA v1.10`) reporting both raw $P$ and Benjamini–Hochberg FDR.
+Single-locus scans used EMMAX, EMMAX+Q, GEMMA LMM and rMVP MLM with genomic inflation and marker counts recorded per scan. Multi-locus methods included FarmCPU, BLINK, Fast3VmrMLM and BLUPmrMLM. The two latter methods required LOD ≥ {f3_lod} and ≥ {blup_lod}, respectively. BLINK used the reduced panel size for Bonferroni correction. Exploratory REMMAX scans used phenotyped accessions, adjusting retained pairs against all possible pairs on the original reduced panel with unreported P values treated as 1. REMMAX and optional QEI were used only for annotation. MAGMA results include raw and BH-adjusted gene-level P values.
 
 ### Consensus QTL Delimitation, Fine-Mapping, and Candidate Prioritization
-Seeds were padded by {pad} bp on either side and merged at a gap of {gap} bp. We retained regional tiers for comparison. Minor homozygote counts and interchromosomal LD to anchors were audited. QC flags prevented promotion, and unavailable comparisons were labeled LD_NOT_TESTED. Tier 1 (n = {n_tier1}) counted only model leads identical to the representative or directly linked at r² ≥ {r2} in the QC panel. It required Bonferroni support in at least one LMM or P_eff support in at least two, plus a multi-locus hit or Bonferroni support in at least three LMMs. Tier 2 (n = {n_tier2}) retained remaining regions passing the regional screen. The study-wide reference was restricted to {primary}. Models used the same panel. Sensitivity checks fixed the interval and representative while tightening LD, dropping one model at a time or excluding single-locus models without passing QC.
+Seeds were padded by {pad} bp on either side and merged at a gap of {gap} bp. We retained regional tiers for comparison. We required at least {min_hom} observed genotypes in each homozygote class among phenotyped accessions for model support and audited interchromosomal LD to anchors. QC flags prevented promotion, and unavailable comparisons were labeled LD_NOT_TESTED. Tier 1 (n = {n_tier1}) counted only model leads identical to the representative or directly linked at r² ≥ {r2} in the QC panel. It required Bonferroni support in at least one LMM or P_eff support in at least two, plus a multi-locus hit or Bonferroni support in at least three LMMs. Tier 2 (n = {n_tier2}) retained remaining regions passing the regional screen. The study-wide reference was restricted to {primary}. Models used the same panel. Sensitivity checks fixed the interval and representative while tightening LD, dropping one model at a time or excluding single-locus models without passing QC.
 
 The {n_t12} selected regions were targeted for local conditional GEMMA scans (±1 Mb, comparison within ±500 kb). High-missingness leads were refit on complete cases with the same Q and K and aligned to raw ALT. SuSiE-inf used sample and biallelic checks and a standardized dosage correlation matrix from phenotyped samples as an approximation to LD without mixed-model transformation. Only explicitly converged fits contributed formal PIPs and credible sets. Local annotation used LDBlockShow, snpEff and RicePilaf. Four potentially dependent dimensions (SuSiE, MAGMA, functional variants and RicePilaf) informed prioritization.
 
-We targeted the first non-TE candidate per region and configured anchors. Gene-body variants were used with strand-aware extended flanks when empty. We restricted tests to common, fully typed homozygous haplotypes in phenotyped samples. Approximate Q+K F tests used a variance-component grid and rank checks. We reported within-trait and pooled BH adjustments across estimable contrasts and a separate untyped-status sensitivity test. Catalog-unmatched Tier A required pooled adjusted P < 0.05, at least two dimensions and a HIGH/MODERATE variant. Adjustments describe selected contrasts and cannot remove discovery selection bias.
+Only FORMAT/DP supplied sample depths. With the mean depth threshold enabled (setting {min_dp}), incomplete depths for called genotypes excluded accessions from haplotype contrasts. We targeted the first non-TE candidate per region and configured anchors. Gene-body variants were used with strand-aware extended flanks when empty. We restricted tests to common, fully typed homozygous haplotypes in phenotyped samples. Approximate Q+K F tests used a variance-component grid and rank checks. We reported within-trait and pooled BH adjustments across estimable contrasts and a separate untyped-status sensitivity test. Catalog-unmatched Tier A required pooled adjusted P < 0.05, at least two dimensions and a HIGH/MODERATE variant. Adjustments describe selected contrasts and cannot remove discovery selection bias.
 
 ### Catalog overlap, shared intervals and descriptive allele scores
 We observed {n_known_match} trait-category matches and {n_novel_a} catalog-unmatched Tier A records, including {n_novel_a_pure} in regions without catalog matches. Clustering intervals within 100 kb gave {n_hotspots} shared regions. We aligned rMVP MLM effects to BIM A1 and screened all planned anchor–trait pairs using Bonferroni adjustment. Signs were summarized only if all listed traits were supported and at least two families were represented. Linkage and overlapping observations may explain sharing. We reported {n_fst} differentiation records. Allele scores required ≥70% called loci. Five-fold cross-validation evaluated direction and slope stability conditional on full-panel locus selection. Independent prediction accuracy remains untested.
 """.format(
+        min_hom=consensus["qc_min_hom_minor"], n_review=n_review,
+        f3_lod=cfg["fast3"]["svmlod"], blup_lod=cfg["blupmrllm"]["cri_lod"],
+        min_dp=cfg["gene_prioritization"]["untyped_dp_cut"],
         n_traits=n_traits, n_blup=n_blup, n_other=n_traits - n_blup, n_ref=consensus["study_wide_n_traits"],
         pad=consensus["seed_pad_bp"], gap=consensus["merge_gap_bp"],
         r2=consensus["tier1_min_lead_r2"], primary=consensus["study_wide_primary_model"],

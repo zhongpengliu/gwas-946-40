@@ -3,19 +3,22 @@ suppressPackageStartupMessages({
   library(data.table)
   library(ggplot2)
   library(RColorBrewer)
-  library(scatterplot3d)
 })
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 4) stop("Usage: plot_pca.R <eigenvec> <eigenval> <sample.pop> <out_prefix>")
-vec <- as.data.frame(fread(args[1], header = FALSE))
+if (length(args) != 5) stop("Usage: plot_pca.R <eigenvec> <eigenval> <sample.pop> <out_prefix> <n_shown>")
+vec <- as.data.frame(fread(args[1], header = FALSE, select = 1:4, colClasses = list(character = 1:2)))
 val <- as.data.frame(fread(args[2], header = FALSE))
-pop <- as.data.frame(fread(args[3], header = FALSE))
+pop <- as.data.frame(fread(args[3], header = FALSE, colClasses = "character"))
 out_pre <- args[4]
 
 rownames(vec) <- as.character(vec$V2)
 pop_map <- setNames(as.character(pop$V2), as.character(pop$V1))
-grp <- factor(ifelse(is.na(pop_map[rownames(vec)]), "Unknown", pop_map[rownames(vec)]))
-pct <- round(val$V1 * 100 / sum(val$V1), 2)
+if (anyDuplicated(pop$V1) || !setequal(pop$V1, vec$V2)) stop("PCA and ancestry sample IDs differ")
+grp <- factor(pop_map[rownames(vec)])
+n_shown <- min(as.integer(args[5]), nrow(val))
+if (n_shown < 2L || nrow(val) != nrow(vec) || !all(is.finite(val$V1)) || sum(val$V1) <= 0)
+  stop("PCA requires a full finite eigenvalue spectrum and at least two displayed PCs")
+pct <- 100 * val$V1[seq_len(n_shown)] / sum(val$V1)
 
 p12 <- ggplot(data.frame(X = vec[[3]], Y = vec[[4]], Group = grp), aes(X, Y, color = Group)) +
   geom_point(size = 2.1, alpha = 0.85) + scale_color_brewer(palette = "Set1") +

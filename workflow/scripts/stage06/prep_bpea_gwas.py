@@ -17,13 +17,19 @@ def main():
     n = 0
     with open(inp, newline="", encoding="utf-8") as fh, tmp.open("w", newline="", encoding="utf-8") as gh:
         r = csv.DictReader(fh, delimiter="\t")
-        w = csv.writer(gh, delimiter="\t")
+        if not {"SNP", "P"}.issubset(r.fieldnames or []):
+            raise ValueError("invalid Stage 04 GWAS schema")
+        w = csv.writer(gh, delimiter="\t", lineterminator="\n")
         w.writerow(["marker_id", "pvalue"])
         for row in r:
             snp, pv = row.get("SNP", ""), row.get("P", "")
             if snp and pv not in ("", "NA", "nan", None):
+                if not 0 <= float(pv) <= 1:
+                    raise ValueError(f"invalid GWAS P for {snp}")
                 w.writerow([snp, pv])
                 n += 1
+    if not n:
+        raise ValueError("no valid BPEA GWAS markers")
     tmp.replace(out)
     print(f"[Stage06 BPEA prep] wrote {n} markers -> {out}")
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import math
 import json
 import re
 import zipfile
@@ -61,75 +63,120 @@ def read_all_sheets(xlsx: Path):
         return sheets
 
 
+def normalize(value):
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def extract(sheets, min_lod):
+    """Do not substitute main-effect statistics for a missing interaction."""
+    stats, records = {}, []
+    recognized = False
+    for sheet, rows in sheets.items():
+        if not rows:
+            continue
+        header = [str(x).strip() for x in rows[0]]
+        stats[sheet] = {"header": header, "n_rows": len(rows) - 1}
+        columns = [normalize(v) for v in header]
+
+        def col(*aliases):
+            for alias in aliases:
+                if alias in columns:
+                    if columns.count(alias) > 1:
+                        raise ValueError(f"ambiguous {alias} in {sheet}")
+                    return columns.index(alias)
+            return None
+
+        # Dedicated QEI sheets may use plain LOD and Significance headings.
+        # Joint sheets must identify both statistics explicitly as QEI.
+        dedicated = bool(re.search(r"(?:^|[^a-z])qei?s?(?:$|[^a-z])", sheet, re.I))
+        lod = col("lodqei", "qeilod", "lodscoreqei", "qeilodscore")
+        sig = col("significanceqei", "qeisignificance", "sigqei", "qeisig")
+        pv = col("pvalueqei", "qeipvalue", "pqei", "qeip")
+        if dedicated:
+            if lod is None:
+                lod = col("lod", "lodscore")
+            if sig is None:
+                sig = col("significance", "sig")
+            if pv is None:
+                pv = col("pvalue", "pval", "p")
+        if not dedicated and lod is None:
+            continue
+        snp, chrom, bp = col("marker", "rs", "snp", "markerid"), col("chromosome", "chr"), col("positionbp", "position", "pos", "bp")
+        if None in (snp, chrom, bp, lod, sig):
+            raise ValueError(f"{sheet}: require marker, chromosome, position, QEI LOD and explicit significance")
+        recognized = True
+        for line, row in enumerate(rows[1:], 2):
+            if not any(str(x).strip() for x in row):
+                continue
+            marker = row[snp].strip()
+            chromosome = int(re.sub("^chr", "", row[chrom].strip().lower()))
+            pos = float(row[bp])
+            if not marker or not 1 <= chromosome <= 12 or pos < 1 or not pos.is_integer():
+                raise ValueError(f"{sheet}:{line}: invalid marker or position")
+            significance = row[sig].strip()
+            score = float(row[lod])
+            if not math.isfinite(score):
+                raise ValueError(f"{sheet}:{line}: invalid LOD")
+            p = row[pv].strip() if pv is not None else "NA"
+            if p.lower() in ("", "na", "nan"):
+                p = "NA"
+            elif not 0 <= float(p) <= 1:
+                raise ValueError(f"{sheet}:{line}: invalid P")
+            supported = (significance.lower() in {"yes", "true", "significant", "sig", "*", "**", "***"}
+                         and score >= min_lod and (p == "NA" or float(p) < 0.05))
+            records.append((marker, chromosome, int(pos), p, score, sheet, significance, supported))
+    if not recognized:
+        raise ValueError("no recognizable QEI result sheet")
+    return stats, records
+
+
+def validate_markers(records, bim):
+    wanted = {r[0] for r in records}
+    found = {}
+    with bim.open(encoding="utf-8") as fh:
+        for line in fh:
+            chrom, snp, _, bp, _, _ = line.split()
+            if snp in wanted:
+                if snp in found:
+                    raise ValueError(f"duplicate BIM marker {snp}")
+                found[snp] = (int(re.sub("^chr", "", chrom.lower())), int(bp))
+    for marker, chrom, bp, *_ in records:
+        if found.get(marker) != (chrom, bp):
+            raise ValueError(f"QEI marker mismatch {marker}")
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--outdir", required=True)
+    p.add_argument("--outdir", type=Path, required=True)
+    p.add_argument("--bim", type=Path, required=True)
+    p.add_argument("--target-trait", required=True)
+    p.add_argument("--min-lod", type=float, required=True)
     p.add_argument("--out-hits", required=True)
     p.add_argument("--out-audit", required=True)
     args = p.parse_args()
-
-    outdir = Path(args.outdir)
-    xlsxs = sorted(outdir.glob("*result*.xlsx")) + sorted(outdir.glob("*Result*.xlsx"))
-    if not xlsxs:
-        raise SystemExit(f"FAST3_QEI_FAIL: no *result*.xlsx in {outdir}")
-
-    sheets = read_all_sheets(xlsxs[0])
-    sheet_stats = {}
-    records = []
-
-    for sname, rows in sheets.items():
-        n_rows = max(0, len(rows) - 1) if rows else 0
-        hdr = [str(h).strip() for h in rows[0]] if rows else []
-        sheet_stats[sname] = {"n_rows": n_rows, "header": hdr}
-        if n_rows == 0:
-            continue
-        lower = {h.lower(): i for i, h in enumerate(hdr)}
-
-        def find(*cands):
-            for c in cands:
-                if c.lower() in lower:
-                    return lower[c.lower()]
-            for h, i in lower.items():
-                for c in cands:
-                    if c.lower() in h:
-                        return i
-            return None
-
-        i_snp = find("Marker", "RS#", "SNP", "MarkerID")
-        i_chr = find("Chromosome", "CHR")
-        i_bp = find("Position (bp)", "Position", "POS", "BP")
-        i_eff = find("add", "Effect", "QEI")
-        i_lod = find("LOD")
-        i_p = find("P-value", "P.value", "pval", "P")
-        i_sig = find("significance", "Sig")
-        i_a1 = find("A allele", "Allele")
-        for row in rows[1:]:
-            if i_snp is None or i_snp >= len(row) or not str(row[i_snp]).strip():
-                continue
-            snp = str(row[i_snp]).strip()
-            chrom = str(row[i_chr]).strip().replace("Chr", "").replace("chr", "") if i_chr is not None else ""
-            bp = str(row[i_bp]).strip() if i_bp is not None else ""
-            eff = str(row[i_eff]).strip() if i_eff is not None else "NA"
-            lod = str(row[i_lod]).strip() if i_lod is not None else "NA"
-            pv = str(row[i_p]).strip() if i_p is not None else "NA"
-            sig = str(row[i_sig]).strip() if i_sig is not None else "NA"
-            a1 = str(row[i_a1]).strip() if i_a1 is not None else "NA"
-            is_qei_sheet = "qei" in sname.lower() or "qe" in sname.lower() or "lod (qei)" in " ".join(hdr).lower()
-            records.append((snp, chrom, bp, a1, "NA", eff, "NA", pv, lod, f"fast3_qei:{sname}", sname, sig, "QEI_Sheet" if is_qei_sheet else "Joint_Main_Sheet"))
-
+    if not math.isfinite(args.min_lod) or args.min_lod <= 0 or not args.target_trait.strip():
+        p.error("invalid QEI LOD threshold or target")
+    xlsxs = [path for path in args.outdir.glob("*.xlsx") if "result" in path.name.lower()]
+    if len(xlsxs) != 1:
+        p.error(f"expected one QEI result workbook, found {xlsxs}")
+    stats, records = extract(read_all_sheets(xlsxs[0]), args.min_lod)
+    validate_markers(records, args.bim)
     tmp_h = Path(args.out_hits + ".tmp")
     tmp_h.parent.mkdir(parents=True, exist_ok=True)
-    with tmp_h.open("w", encoding="utf-8") as fh:
-        fh.write("SNP\tCHR\tBP\tA1\tA2\tBETA\tSE\tP\tSTAT\tMODEL\tSHEET\tSIGNIFICANCE\tCLASS\n")
-        for r in records:
-            fh.write("\t".join(map(str, r)) + "\n")
+    with tmp_h.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        w.writerow("SNP CHR BP A1 A2 BETA SE P STAT MODEL SHEET SIGNIFICANCE CLASS Target_Trait QEI_Supported".split())
+        for marker, chrom, bp, pv, score, sheet, sig, ok in records:
+            w.writerow([marker, chrom, bp, "NA", "NA", "NA", "NA", pv, score, f"fast3_qei:{sheet}",
+                        sheet, sig or "NA", "QEI_Sheet", args.target_trait, "Yes" if ok else "No"])
     tmp_h.replace(args.out_hits)
-
-    audit = {"model": "fast3_qei", "xlsx": str(xlsxs[0]), "sheets": sheet_stats, "total_exported_rows": len(records)}
+    audit = {"model": "fast3_qei", "xlsx": str(xlsxs[0]), "sheets": stats,
+             "total_exported_rows": len(records), "n_supported": sum(r[-1] for r in records),
+             "min_lod": args.min_lod, "target_trait": args.target_trait}
     tmp_a = Path(args.out_audit + ".tmp")
     tmp_a.write_text(json.dumps(audit, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp_a.replace(args.out_audit)
-    print(f"[Stage06 fast3_qei] exported={len(records)} sheets={list(sheet_stats.keys())}")
+    print(f"[Stage06 fast3_qei] exported={len(records)} supported={audit['n_supported']}")
 
 
 if __name__ == "__main__":

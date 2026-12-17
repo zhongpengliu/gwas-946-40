@@ -51,6 +51,7 @@ rule s03_admixture_k:
 
 rule s03_infer_subpop:
     input:
+        impl = f"{SCRIPTS}/stage03/infer_subpop.R",
         qfiles = expand(f"{S03_ADM}/{PRE}.ld_core.{{k}}.Q", k=K_LIST),
         logs = expand(f"{S03_ADM}/admix.{{k}}.log", k=K_LIST),
         fam = f"{S01_OUT}/{PRE}.ld_core.fam",
@@ -58,6 +59,7 @@ rule s03_infer_subpop:
         subpop = f"{S03_ADM}/sample_subpop.tsv",
         bestk = f"{S03_ADM}/admixture_bestK.tsv",
         inferred_pop = f"{S03_ADM}/structure.inferred.pop",
+        cv_tsv = f"{S03_ADM}/admixture_cv_error.tsv",
         cv_pdf = f"{S03_ADM}/admixture_cv_error.pdf",
         grp_pdf = f"{S03_ADM}/admixture_orderedgroup.pdf",
     params:
@@ -75,13 +77,15 @@ rule s03_infer_subpop:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {log})
-        {SING} Rscript {SCRIPTS}/stage03/infer_subpop.R \
-            {S03_ADM} {input.fam} {params.min_q} {S03_ADM} > {log} 2>&1
+        {SING} Rscript {input.impl:q} {input.fam:q} {params.min_q} {S03_ADM:q} \
+            {input.qfiles:q} {input.logs:q} > {log} 2>&1
         """
 
 
 rule s03_kinship_and_pca:
     input:
+        export_cov = f"{SCRIPTS}/stage03/export_covariates.py",
+        plot_pca = f"{SCRIPTS}/stage03/plot_pca.R",
         clean_bed = f"{S01_OUT}/{PRE}.final_clean.bed",
         clean_bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         clean_fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -128,23 +132,26 @@ rule s03_kinship_and_pca:
             -outdir {S03_KIN} -o kinship > {log} 2>&1
         rm -rf "$gk_dir"
 
-        # PCA on LD-core panel
-        {SING} plink --bfile {S01_OUT}/{PRE}.ld_core --pca {params.n_pcs} \
+        # Request the full spectrum: PC percentages need a whole-panel denominator.
+        n_samples=$(awk 'NF {{n++}} END {{print n+0}}' {input.ld_fam:q})
+        {SING} plink --bfile {S01_OUT}/{PRE}.ld_core --pca "$n_samples" \
             --keep-allele-order --allow-extra-chr --threads {threads} \
             --out {S03_PCA}/plink_PCA >> {log} 2>&1
 
         # Export unified Q + exact tool adapters
-        {HOST_PY} {SCRIPTS}/stage03/export_covariates.py \
+        {HOST_PY} {input.export_cov:q} \
             --eigenvec {output.eigenvec} --fam {input.clean_fam} \
             --num-pcs {params.cov_pcs} --out-dir {S03_PCA} >> {log} 2>&1
 
-        {SING} Rscript {SCRIPTS}/stage03/plot_pca.R \
-            {output.eigenvec} {output.eigenval} {input.inferred_pop} {S03_PCA}/pca >> {log} 2>&1
+        {SING} Rscript {input.plot_pca:q} \
+            {output.eigenvec} {output.eigenval} {input.inferred_pop} {S03_PCA}/pca {params.n_pcs} >> {log} 2>&1
         """
 
 
 rule s03_poplddecay:
     input:
+        impl = f"{SCRIPTS}/stage03/run_poplddecay_parallel.py",
+        plot_ld = f"{SCRIPTS}/stage03/plot_ld_decay.R",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
         vcf_tbi = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
         chrom_map = config["input"]["chrom_map"],
@@ -169,11 +176,11 @@ rule s03_poplddecay:
         set -euo pipefail
         mkdir -p {S03_LD} $(dirname {log})
         CHROMS=$(cut -f1 {input.chrom_map} | tr '\n' ' ')
-        {HOST_PY} {SCRIPTS}/stage03/run_poplddecay_parallel.py \
+        {HOST_PY} {input.impl:q} \
             --vcf {input.vcf_gz} --out-stat-gz {output.stat_gz} \
             --max-dist {params.max_dist} --chroms $CHROMS \
             --threads {threads} --sif {SIF} --bind {BIND} --tmpdir {TMPDIR} > {log} 2>&1
-        {SING} Rscript {SCRIPTS}/stage03/plot_ld_decay.R \
+        {SING} Rscript {input.plot_ld:q} \
             {S03_LD}/ld_decay "All={output.stat_gz}" >> {log} 2>&1
         """
 

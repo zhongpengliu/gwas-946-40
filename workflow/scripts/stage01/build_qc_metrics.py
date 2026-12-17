@@ -30,15 +30,17 @@ def main():
     m_eff = count_lines(args.meff_prune_in)
     n_30k = count_lines(args.panel30k_bim)
 
+    if n_samples < 1 or not 0 < m_eff <= m_snps or not 0 < n_30k <= m_snps:
+        raise ValueError("Missing or inconsistent samples, LD-pruned panel or marker count")
     metrics = {
         "n_samples": n_samples,
         "n_snps_M": m_snps,
         "bonf_alpha": args.bonf_alpha,
         "sugg_alpha": args.sugg_alpha,
-        "bonf_p": args.bonf_alpha / m_snps if m_snps > 0 else 1.0,
-        "sugg_p": args.sugg_alpha / m_snps if m_snps > 0 else 1.0,
+        "bonf_p": args.bonf_alpha / m_snps,
+        "sugg_p": args.sugg_alpha / m_snps,
         "m_eff": m_eff,
-        "p_eff": args.bonf_alpha / m_eff if m_eff > 0 else 1.0,
+        "p_eff": args.bonf_alpha / m_eff,
         "panel30k_snps": n_30k,
         "variant_max_missing_geno": args.geno_cut,
         "random_seed": args.seed,

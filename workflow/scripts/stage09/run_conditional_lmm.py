@@ -7,9 +7,35 @@ import csv
 import math
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import yaml
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from vcf_depth import has_format_dp, region_calls, call_group
+else:
+    from ..vcf_depth import has_format_dp, region_calls, call_group
+
+
+def anchor_untyped(prefix, vcf, anc, fam_iids, pheno_ok_idx, has_dp, defaults):
+    """Require known indicator values for every phenotyped sample in the same model."""
+    miss_cut = float(anc.get("untyped_miss_cut", defaults.get("untyped_miss_cut", 0.2)))
+    dp_cut = float(anc.get("untyped_dp_cut", defaults.get("untyped_dp_cut", 2.0)))
+    if dp_cut > 0 and not has_dp:
+        return "FORMAT_DP_ABSENT", {}
+    reg = f"{anc['chrom']}:{anc['start']}-{anc['end']}"
+    calls, depths, sites = region_calls(prefix, vcf, reg, fam_iids, has_dp)
+    if not sites:
+        return "NO_VARIANTS", {}
+    groups = {s: call_group(calls[s], depths[s], miss_cut, dp_cut) for s in fam_iids}
+    if any(groups[fam_iids[i]] == "Depth_Missing" for i in pheno_ok_idx):
+        return "INCOMPLETE_ANCHOR_DP", {}
+    values = {s: float(groups[s] == "Untyped") for s in fam_iids}
+    if len({values[fam_iids[i]] for i in pheno_ok_idx}) < 2:
+        return "SKIPPED_INVARIANT_ANCHOR", {}
+    return "OK", values
 
 
 def safe_float(v):
@@ -182,6 +208,8 @@ def main():
     ]
 
     gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad)
+    prefix = ["singularity", "exec", "-B", args.bind, args.sif]
+    has_dp = has_format_dp(prefix, args.raw_vcf) if anchors else False
 
     chr_tmp_root = Path(tempfile.mkdtemp(prefix="cond_lmm_all_"))
     n_ok = n_fail = 0
@@ -312,41 +340,16 @@ def main():
                     )
 
                 # Anchor gene sensitivity check (raw Untyped indicator, only if polymorphic)
-                s_csv = ",".join(fam_iids)
                 for anc in anchors:
                     if anc.get("chrom") != f"Chr{ch}":
                         continue
-                    reg = f"{anc['chrom']}:{anc['start']}-{anc['end']}"
-                    qres = subprocess.run(
-                        ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
-                         "-s", s_csv, "-r", reg, "-f", "[%SAMPLE\t%GT\t%DP\n]", args.raw_vcf],
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
-                    )
-                    tot_s = {s: 0 for s in fam_iids}
-                    miss_s = {s: 0 for s in fam_iids}
-                    dps_s = {s: [] for s in fam_iids}
-                    for line in qres.stdout.splitlines():
-                        ps = line.split("\t")
-                        if len(ps) < 3 or ps[0] not in tot_s:
-                            continue
-                        tot_s[ps[0]] += 1
-                        if ps[1] in ("./.", ".|."):
-                            miss_s[ps[0]] += 1
-                        try:
-                            dps_s[ps[0]].append(float(ps[2]))
-                        except Exception:
-                            pass
-                    untyped_map = {}
-                    for iid in fam_iids:
-                        mr = miss_s[iid] / max(1, tot_s[iid])
-                        mdp = sum(dps_s[iid]) / len(dps_s[iid]) if dps_s[iid] else 0.0
-                        untyped_map[iid] = 1.0 if (
-                            tot_s[iid] == 0 or mr > float(anc.get("untyped_miss_cut", 0.2)) or mdp < float(anc.get("untyped_dp_cut", 2.0))
-                        ) else 0.0
-                    if len({untyped_map[fam_iids[i]] for i in pheno_ok_idx}) < 2:
+                    anchor_status, untyped_map = anchor_untyped(
+                        prefix, args.raw_vcf, anc, fam_iids, pheno_ok_idx, has_dp,
+                        cfg.get("gene_prioritization", {}))
+                    if anchor_status != "OK":
                         rows.append(
                             f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_ANCHOR\tAnchor_Untyped_Constant\n"
+                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\t{anchor_status}\tAnchor_Not_Tested\n"
                         )
                         continue
                     anc_cov_p = tmpd / f"cov_{anc['name']}.txt"

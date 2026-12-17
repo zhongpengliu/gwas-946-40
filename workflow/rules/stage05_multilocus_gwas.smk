@@ -8,10 +8,13 @@
 if M_SW.get("rmvp_farmcpu", True):
     rule s05_rmvp_farmcpu:
         input:
+            fit = f"{SCRIPTS}/stage05/run_rmvp_farmcpu.R",
+            standardize = f"{SCRIPTS}/stage05/standardize_farmcpu.py",
+            validation = f"{SCRIPTS}/stage05/stage05_io.py",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             phe = f"{S02_OUT}/traits.clean.tsv",
             cmap = config["input"]["chrom_map"],
-            q_rmvp = f"{S03_OUT}/covariates/q_rmvp.tsv",
+            q_uni = f"{S03_OUT}/covariates/pca_covariates.tsv",
             qc_json = f"{S01_OUT}/qc_metrics.json",
             geno_bin = f"{S04_OUT}/rmvp_mlm/mvp.geno.bin",
             geno_desc = f"{S04_OUT}/rmvp_mlm/mvp.geno.desc",
@@ -40,13 +43,14 @@ if M_SW.get("rmvp_farmcpu", True):
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
+            raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
             export OMP_NUM_THREADS={threads}
             export OPENBLAS_NUM_THREADS=1
-            {SING} Rscript {SCRIPTS}/stage05/run_rmvp_farmcpu.R \
+            {SING} Rscript {input.fit:q} \
                 {params.precomp_dir} {input.phe} {input.cmap} \
-                {input.q_rmvp} {wildcards.trait} {params.outdir} {params.seed} {params.precomp_dir} > {log} 2>&1
-            {HOST_PY} {SCRIPTS}/stage05/standardize_farmcpu.py \
-                {params.outdir}/{wildcards.trait}.FarmCPU.csv {input.bim} {input.qc_json} \
+                {input.q_uni} {wildcards.trait} "$raw" {params.seed} {params.precomp_dir} > {log} 2>&1
+            {HOST_PY} {input.standardize:q} \
+                "$raw/{wildcards.trait}.FarmCPU.csv" {input.bim} {input.qc_json} \
                 {output.sig} {output.audit} >> {log} 2>&1
             echo "FARMCPU_OK" > {output.done}
             """
@@ -55,6 +59,11 @@ if M_SW.get("rmvp_farmcpu", True):
 if M_SW.get("fast3_qtn", True):
     rule s05_fast3_qtn:
         input:
+            prep = f"{SCRIPTS}/stage05/prep_fast3_pheno.py",
+            wrapper = f"{SCRIPTS}/stage05/run_with_fast3_env.sh",
+            fit = f"{SCRIPTS}/stage05/run_fast3_qtn.R",
+            standardize = f"{SCRIPTS}/stage05/standardize_fast3_qtn.py",
+            validation = f"{SCRIPTS}/stage05/stage05_io.py",
             bed = f"{S01_OUT}/{PRE}.final_clean.bed",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -85,18 +94,20 @@ if M_SW.get("fast3_qtn", True):
         shell:
             r"""
             set -euo pipefail
-            mkdir -p {params.outdir}/raw $(dirname {log})
-            {HOST_PY} {SCRIPTS}/stage05/prep_fast3_pheno.py {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.csv
+            mkdir -p {params.outdir} $(dirname {log})
+            raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
+            {HOST_PY} {input.prep:q} {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.csv
             set +u
             source {CONDA_SH}
             conda activate {params.env}
             set -u
             export OMP_NUM_THREADS={threads}
-            bash {SCRIPTS}/stage05/run_with_fast3_env.sh {SCRIPTS}/stage05/run_fast3_qtn.R \
-                {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv {params.outdir}/raw \
+            bash {input.wrapper:q} {input.fit:q} \
+                {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv "$raw" \
                 {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} > {log} 2>&1
-            {HOST_PY} {SCRIPTS}/stage05/standardize_fast3_qtn.py \
-                --outdir {params.outdir}/raw --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
+            {HOST_PY} {input.standardize:q} \
+                --outdir "$raw" --bim {input.bim} --min-lod {params.svmlod} \
+                --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "FAST3_QTN_OK" > {output.done}
             """
 
@@ -104,6 +115,10 @@ if M_SW.get("fast3_qtn", True):
 if M_SW.get("blink", True):
     rule s05_blink:
         input:
+            fit = f"{SCRIPTS}/stage05/run_blink.R",
+            standardize = f"{SCRIPTS}/stage05/standardize_blink.py",
+            validation = f"{SCRIPTS}/stage05/stage05_io.py",
+            qc_json = f"{S01_OUT}/qc_metrics.json",
             bed = f"{S01_OUT}/{PRE}.ldprune_30k.bed",
             bim = f"{S01_OUT}/{PRE}.ldprune_30k.bim",
             fam = f"{S01_OUT}/{PRE}.ldprune_30k.fam",
@@ -133,11 +148,15 @@ if M_SW.get("blink", True):
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
+            raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
             export PROJECT_R_LIBS="{R_LIBS_DIR}"
             export OMP_NUM_THREADS={threads}
-            {BLINK_RSCRIPT} {SCRIPTS}/stage05/run_blink.R \
+            {BLINK_RSCRIPT} {input.fit:q} \
                 {S01_OUT}/{PRE}.ldprune_30k {input.phe} {input.cmap} \
-                {input.q_gapit} {wildcards.trait} {params.outdir} {params.seed} > {log} 2>&1
+                {input.q_gapit} {wildcards.trait} "$raw" {params.seed} > {log} 2>&1
+            {HOST_PY} {input.standardize:q} \
+                --raw "$raw" --bim {input.bim} --trait {wildcards.trait} --qc-json {input.qc_json} \
+                --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "BLINK_OK" > {output.done}
             """
 
@@ -145,6 +164,11 @@ if M_SW.get("blink", True):
 if M_SW.get("blupmrllm", True):
     rule s05_blupmrllm:
         input:
+            prep = f"{SCRIPTS}/stage05/prep_fast3_pheno.py",
+            numeric = f"{SCRIPTS}/stage05/prep_blup_num_geno.R",
+            fit = f"{SCRIPTS}/stage05/run_blupmrmlm.R",
+            standardize = f"{SCRIPTS}/stage05/standardize_blupmrllm.py",
+            validation = f"{SCRIPTS}/stage05/stage05_io.py",
             bed = f"{S01_OUT}/{PRE}.ldprune_30k.bed",
             bim = f"{S01_OUT}/{PRE}.ldprune_30k.bim",
             fam = f"{S01_OUT}/{PRE}.ldprune_30k.fam",
@@ -176,20 +200,22 @@ if M_SW.get("blupmrllm", True):
         shell:
             r"""
             set -euo pipefail
-            mkdir -p {params.outdir}/raw $(dirname {log})
-            {HOST_PY} {SCRIPTS}/stage05/prep_fast3_pheno.py {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.raw.csv
+            mkdir -p {params.outdir} $(dirname {log})
+            raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
+            {HOST_PY} {input.prep:q} {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.raw.csv
             tr -d '\r' < {params.outdir}/phe.raw.csv | awk -F, 'NR==1 || ($2!="" && $2!="NA" && $2!="NaN" && $2!="nan")' > {params.outdir}/phe.csv
             set +u
             source {CONDA_SH}
             conda activate {params.env}
             set -u
             export OMP_NUM_THREADS={threads}
-            Rscript {SCRIPTS}/stage05/prep_blup_num_geno.R \
+            Rscript {input.numeric:q} \
                 {S01_OUT}/{PRE}.ldprune_30k {params.outdir}/phe.csv {params.outdir}/geno_30k.num.csv {params.max_snps} > {log} 2>&1
-            Rscript {SCRIPTS}/stage05/run_blupmrmlm.R \
-                {params.outdir}/geno_30k.num.csv {params.outdir}/phe.csv {params.outdir}/raw \
+            Rscript {input.fit:q} \
+                {params.outdir}/geno_30k.num.csv {params.outdir}/phe.csv "$raw" \
                 {threads} {params.lod} {params.rad} {params.sel} {params.seed} >> {log} 2>&1
-            {HOST_PY} {SCRIPTS}/stage05/standardize_blupmrllm.py \
-                --search-root {params.outdir}/raw --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
+            {HOST_PY} {input.standardize:q} \
+                --search-root "$raw" --bim {input.bim} --min-lod {params.lod} \
+                --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "BLUPMRMLM_OK" > {output.done}
             """

@@ -40,6 +40,14 @@ class TestDelivery(unittest.TestCase):
         subprocess.run([sys.executable, SCRIPTS / script, *args], cwd=self.d,
                        stdout=subprocess.PIPE, check=True)
 
+    def test_heritability_disagreement_preserves_audited_source(self):
+        audit = dict(heritability_by_trait={"t": .6}, phenotype_qc_by_trait={
+            "t": {"H2_status": "LEGACY_UNVERIFIED", "n_valid": 200}})
+        summary = integration.phenotype_summary(audit, "t", "0.91")
+        self.assertEqual(summary["H2_Comparison"], "MISMATCH")
+        self.assertEqual(summary["广义遗传力H2"], .6)
+        self.assertEqual(summary["N_Pheno"], 200)
+
     def test_gene_evidence_stays_with_its_qtl(self):
         d = self.d
         (d / "windows").write_text("name\tQTL_ID\tchrom\tstart\tend\n"
@@ -74,19 +82,28 @@ class TestDelivery(unittest.TestCase):
         qc.write_text(json.dumps(dict(n_samples=100, n_snps_M=1000000, m_eff=500000,
             variant_max_missing_geno=.25, random_seed=2026, panel30k_snps=30000,
             bonf_p=5e-8, p_eff=1e-7, sugg_p=1e-6)))
-        (d / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\nx\t10\t0.01\t0.1\n")
+        (d / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\nx\t10\t0\t0.1\n")
         (d / "geno.bim").write_text("1 x 0 200000 A T\n")
+        (d / "geno.fam").write_text("".join(f"0 I{i} 0 0 0 -9\n" for i in range(100)))
+        (d / "geno.bed").write_bytes(b"\x6c\x1b\x01" + bytes(2) + b"\xf0" + b"\xff"*22)
+        (d / "phe").write_text(f"Taxa\t{self.traits[0]}\n" + "".join(f"I{i}\t{i}\n" for i in range(100)))
         hdr = "SNP\tCHR\tBP\tP\tMODEL\tSTAT\n"
         for key, model in (("a", "gemma_lmm"), ("b", "blink")):
             (d / key).write_text(hdr + f"x\t1\t200000\t1e-10\t{model}\t6\n")
         self.call("stage08/build_qtl_consensus.py", "--config", self.cfg, "--qc-json", qc,
+                  "--pheno-tsv", "phe", "--trait", self.traits[0], "--out-hit-qc", "hits",
                   "--var-stats", "stats", "--bfile", "geno", "--camp-a-sigs", "a",
                   "--camp-b-sigs", "b", "--out-master", "master", "--out-windows", "win",
                   "--out-bed", "intervals", "--out-epi-pairs", "epi", "--out-env-peaks", "env")
         qid = table(d / "master")[0]["QTL_ID"]
-        (d / "ph").write_text("{}")
+        (d / "ph").write_text(json.dumps({
+            "heritability_by_trait": {t: 0.6 for t in self.traits},
+            "phenotype_qc_by_trait": {t: {"n_valid": 100, "H2_status": "LEGACY_UNVERIFIED"}
+                                      for t in self.traits}}))
         (d / "lambda").write_text("Trait\tModel\tCount_Match\tLambda_Gate(0.85-1.15)\n" +
                                  "".join(f"{t}\tgemma_lmm\tPASS\tPASS\n" for t in self.traits))
+        (out / "Stage04_SingleLocus_LMM").mkdir()
+        shutil.copy(d / "lambda", out / "Stage04_SingleLocus_LMM/gwas_lambda_qc.tsv")
         (d / "strat").write_text("QTL_ID\tGene_ID\tSubpop_Stratum\n")
         (d / "cc").write_text("CompleteCase_Status\n")
         (d / "cond").write_text("Status\nFAILED_GEMMA\n")
@@ -101,7 +118,8 @@ class TestDelivery(unittest.TestCase):
             con.write_text("QTL_ID\tGene_ID\tHap_Test_Status\tQK_Net_Contrast_P\n"
                            f"{qid}\tG\tOK\t0.04\nAnchor\tother\tOK\t0.8\n")
             master = s12 / "Master_QTL_Consensus_with_Genes.tsv"
-            self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg, "--master-qtl",
+            self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg,
+                      "--trait", t, "--downstream-tag", "no_bpea", "--use-bpea", "false", "--master-qtl",
                       "master", "--top-genes", "genes", "--strat-haps", "strat", "--qc-json", qc,
                       "--pheno-json", "ph", "--lambda-qc", "lambda", "--out-master", master,
                       "--out-top", s12 / "Top_Candidate_Genes_Per_QTL.tsv", "--out-strat",
@@ -126,7 +144,11 @@ class TestDelivery(unittest.TestCase):
         self.call("downstream/integrate_known_genes_and_candidates.py", "--pipeline-dir", d,
                   "--known-xlsx", "test.xlsx", "--trait-meta", "meta.csv")
         integ = out / "Downstream_Integration/no_bpea"
+        overview = table(integ / "00_All40_Traits_Overview.tsv")
+        self.assertEqual(overview[0]["广义遗传力H2"], "0.6")
+        self.assertEqual(overview[0]["H2_status"], "LEGACY_UNVERIFIED")
         top = table(integ / "02_TopCandidates_Annotated_Full.tsv")
+        self.assertEqual(top[0]["N_Hom_Minor_Pheno"], "10")
         self.assertEqual([float(r["QK_FDR_Global"]) for r in top], [.08, .08])
         self.assertTrue(all(r["Priority_Class"] == "Novel_Strong_TierB" for r in top))
         self.assertEqual(table(integ / "04_Pleiotropic_QTL_Hotspots.tsv")[0]["N_Trait_Families"], "1")
@@ -150,3 +172,8 @@ class TestDelivery(unittest.TestCase):
         self.assertEqual(len(book.sheetnames), 6)
         self.assertEqual(book.worksheets[2].max_row, 3)
         book.close()
+        from workflow.scripts.stage13.s13_part3_tables_and_methods import verify_sensitivity
+        stale = table(robust)
+        stale[0]["Rep_SNP"] = "other"
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            verify_sensitivity(out, "no_bpea", stale)

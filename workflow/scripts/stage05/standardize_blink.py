@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Read one fresh trait-specific GAPIT BLINK output. Always use the BIM denominator."""
+import argparse
+import csv
+import json
+import re
+from pathlib import Path
+
+from stage05_io import check_panel, column, coordinate, marker_columns, number, one_file, write_audit
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--raw", type=Path, required=True)
+    parser.add_argument("--trait", required=True)
+    parser.add_argument("--bim", required=True)
+    parser.add_argument("--qc-json", type=Path, required=True)
+    parser.add_argument("--out-sig", required=True)
+    parser.add_argument("--out-manht", required=True)
+    parser.add_argument("--out-audit", required=True)
+    args = parser.parse_args()
+    trait = re.compile(r"(?<![A-Za-z0-9])" + re.escape(args.trait) + r"(?![A-Za-z0-9])")
+    candidates = (p for p in args.raw.glob("*.csv")
+                  if re.search(r"GWAS[._]Results", p.name, re.I)
+                  and "blink" in p.name.lower() and trait.search(p.name)
+                  and not re.search(r"Filter[._]GWAS|StdErr", p.name, re.I))
+    raw = one_file(candidates, f"BLINK result for {args.trait}")
+    positions = {}
+    scores = []
+    with raw.open(encoding="utf-8-sig", newline="") as fh:
+        reader = csv.reader(fh)
+        header = next(reader, [])
+        sid, ch, bp = marker_columns(header)
+        p = column(header, "P.value", "P", "pval")
+        beta = column(header, "Effect", "BETA", required=False)
+        for row in reader:
+            if not row:
+                continue
+            marker = row[sid].strip()
+            if not marker or marker in positions:
+                raise ValueError(f"Missing or duplicate BLINK marker: {marker!r}")
+            positions[marker] = coordinate(row[ch], row[bp])
+            pv = number(row[p], optional=True)
+            if pv is None:
+                continue
+            if not 0 <= pv <= 1:
+                raise ValueError(f"Invalid BLINK P on line {reader.line_num}: {pv}")
+            scores.append((marker, row[beta] if beta is not None else "NA", max(pv, 1e-300)))
+
+    n_panel, refs = check_panel(args.bim, positions)
+    qc = json.loads(args.qc_json.read_text(encoding="utf-8"))
+    if not scores or n_panel != int(qc["panel30k_snps"]):
+        raise ValueError("Empty BLINK output or panel size inconsistent with Stage 01")
+    alpha = float(qc["bonf_alpha"])
+    if not 0 < alpha <= 1:
+        raise ValueError("Invalid Bonferroni alpha")
+    threshold = alpha / n_panel
+    tmp_s, tmp_m = Path(args.out_sig + ".tmp"), Path(args.out_manht + ".tmp")
+    tmp_s.parent.mkdir(parents=True, exist_ok=True)
+    n_sig = 0
+    with tmp_s.open("w", encoding="utf-8") as sig, tmp_m.open("w", encoding="utf-8") as manht:
+        for fh in (sig, manht):
+            fh.write("SNP\tCHR\tBP\tA1\tA2\tBETA\tSE\tP\tSTAT\tMODEL\n")
+        for snp, eff, pv in scores:
+            chrom, pos = positions[snp]
+            a1, a2 = refs[snp]
+            line = f"{snp}\t{chrom}\t{pos}\t{a1}\t{a2}\t{eff}\tNA\t{pv:.16g}\tNA\tblink\n"
+            manht.write(line)
+            if pv < threshold:
+                sig.write(line)
+                n_sig += 1
+    tmp_m.replace(args.out_manht)
+    tmp_s.replace(args.out_sig)
+    write_audit(args.out_audit, {"model": "blink", "raw_csv": str(raw), "trait": args.trait,
+                                "n_snps_30k": n_panel, "n_reported": len(positions),
+                                "n_valid": len(scores), "bonf_30k": threshold,
+                                "n_sig": n_sig, "pca_external_cv": True})
+
+
+if __name__ == "__main__":
+    main()

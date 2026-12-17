@@ -2,7 +2,7 @@ executor: cluster-generic
 jobs: 40
 cores: 198
 latency-wait: 60
-rerun-triggers: mtime
+rerun-triggers: [mtime, input, params, code, software-env]
 rerun-incomplete: true
 keep-going: true
 printshellcmds: true
@@ -14,6 +14,6 @@ default-resources:
   runtime: 720
   cpus_per_task: 8
 
-cluster-generic-submit-cmd: "/public/home/liuzhongpeng/population_snp/rice_gwas_946/profiles/cluster_generic/submit.sh {resources.mem_mb} {resources.cpus_per_task} {resources.runtime} {rule}"
-cluster-generic-status-cmd: "/public/home/liuzhongpeng/population_snp/rice_gwas_946/profiles/cluster_generic/status.sh"
+cluster-generic-submit-cmd: "bash profiles/cluster_generic/submit.sh {resources.mem_mb} {resources.cpus_per_task} {resources.runtime} {rule}"
+cluster-generic-status-cmd: "bash profiles/cluster_generic/status.sh"
 cluster-generic-cancel-cmd: "/opt/gridview/slurm/bin/scancel"

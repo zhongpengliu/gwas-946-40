@@ -3,7 +3,7 @@ import re
 import numpy as np
 import pandas as pd
 
-BASE = "/public/home/liuzhongpeng/population_snp/Phenotype_curation"
+BASE = os.environ.get("PHENOTYPE_CURATION_DIR", "/public/home/liuzhongpeng/population_snp/Phenotype_curation")
 RAW = os.path.join(BASE, "raw", "all-表型.xlsx")
 VCF = os.path.join(BASE, "raw", "vcf_samples_946.txt")
 OUT = os.path.join(BASE, "output")
@@ -12,7 +12,10 @@ MB = os.path.join(OUT, "multienv_blup")
 for d in [SE, MB, os.path.join(MB, "by_trait"), os.path.join(OUT, "gwas_ready")]:
     os.makedirs(d, exist_ok=True)
 
-vcf = [l.strip() for l in open(VCF, encoding="utf-8") if l.strip()]
+with open(VCF, encoding="utf-8") as fh:
+    vcf = [line.strip() for line in fh if line.strip()]
+if not vcf or len(vcf) != len(set(vcf)):
+    raise ValueError("VCF sample list is empty or contains duplicate IDs")
 df = pd.read_excel(RAW, sheet_name="Sheet1", header=1)
 df = df.rename(columns={"Unnamed: 3": "亚种"})
 df["Taxa"] = df["vcf名"].astype(str).str.strip()
@@ -23,7 +26,8 @@ traits = [str(c) for c in traits]
 df.columns = [str(c) for c in df.columns]
 sub = df[df["Taxa"].isin(set(vcf))].copy().set_index("Taxa").reindex(vcf)
 sub.index.name = "Taxa"
-assert sub["编号"].notna().all(), "alignment failed"
+if sub["编号"].isna().any():
+    raise ValueError("VCF samples unmatched to phenotype metadata")
 print("aligned samples:", len(sub))
 
 # dictionary from Sheet2
@@ -46,7 +50,7 @@ def add_log(taxa_idx, col, rawv, newv, rule):
 
 for c in traits:
     s_raw = sub[c]
-    s = pd.to_numeric(s_raw, errors="coerce")
+    s = pd.to_numeric(s_raw, errors="coerce").replace([np.inf, -np.inf], np.nan)
     bad = s_raw.notna() & s.isna()
     if bad.any():
         add_log(s.index[bad], c, s_raw[bad].astype(str).tolist(), "NA", "A_non_numeric_to_NA")
@@ -158,9 +162,12 @@ for c in traits:
     kurt_v = round(float(s.kurt()), 3) if nv > 3 else np.nan
     r2 = np.nan
     if nv > 2 and std_v > 0:
-        grp = subpop[s.index]
-        gm = s.groupby(grp).transform("mean")
-        r2 = round(float(((gm - s.mean()) ** 2).sum() / ((s - s.mean()) ** 2).sum()), 4)
+        # Use the same complete cases in both sums of squares.
+        grp = subpop[s.index].dropna()
+        paired = s.loc[grp.index]
+        if len(paired) >= 3 and grp.nunique() >= 2 and paired.std() > 0:
+            gm = paired.groupby(grp).transform("mean")
+            r2 = round(float(((gm - paired.mean()) ** 2).sum() / ((paired - paired.mean()) ** 2).sum()), 4)
     if n_uniq <= 10:
         nadv = "Discrete_or_Ordinal"
     elif nv > 3 and (abs(skew_v) > 0.7 or abs(kurt_v) > 1.5):

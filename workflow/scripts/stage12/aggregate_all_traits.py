@@ -41,7 +41,7 @@ def main():
         if m_file.is_file():
             with m_file.open(newline="", encoding="utf-8") as fh:
                 rd = csv.DictReader(fh, delimiter="\t")
-                if not {"Regional_Tier", "Model_Lead_r2", "Evidence_Tier"}.issubset(rd.fieldnames or []):
+                if not {"Regional_Tier", "Model_Lead_r2", "Evidence_Tier", "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"}.issubset(rd.fieldnames or []):
                     raise ValueError(f"Outdated QTL summary: {m_file}")
                 if qtl_hdr is not None and qtl_hdr[1:] != rd.fieldnames:
                     raise ValueError(f"Inconsistent QTL schema: {m_file}")
@@ -53,8 +53,10 @@ def main():
                         t1 += 1
                     elif tier == "Tier 2":
                         t2 += 1
-                    else:
+                    elif tier == "Tier 3":
                         t3 += 1
+                    else:
+                        raise ValueError(f"Unknown QTL tier {tier!r} in {m_file}")
                     row_out = {"Trait": tr}
                     row_out.update(row)
                     all_qtl_rows.append(row_out)

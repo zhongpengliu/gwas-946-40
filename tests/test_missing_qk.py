@@ -9,6 +9,8 @@ from unittest.mock import patch
 import numpy as np
 
 from workflow.scripts.stage09 import audit_lead_peaks as audit
+from workflow.scripts.stage09 import run_conditional_lmm as cond
+from workflow.scripts import vcf_depth
 
 
 class CompleteCaseTest(unittest.TestCase):
@@ -56,7 +58,7 @@ class CompleteCaseTest(unittest.TestCase):
 
     @patch.object(audit.subprocess, "run")
     def test_vcf_exact_id_order_and_failures(self, run):
-        args = ([], "input.vcf.gz", "Chr1__1", "Chr1", "1", ["a", "b"])
+        args = ([], "input.vcf.gz", "Chr1__1", "Chr1", "1", ["a", "b"], True)
         run.return_value.stdout = ("Chr1__1_2\tA\tG\ta\t1/1\t9\n"
                                    "Chr1__1\tA\tT\tb\t1|0\t6\n"
                                    "Chr1__1\tA\tT\ta\t0/0\t.\n")
@@ -68,6 +70,38 @@ class CompleteCaseTest(unittest.TestCase):
         run.side_effect = subprocess.CalledProcessError(1, "bcftools")
         with self.assertRaises(subprocess.CalledProcessError):
             audit.query_lead(*args)
+
+    @patch.object(audit.subprocess, "run")
+    def test_anchor_requires_depth_for_all_phenotyped(self, run):
+        anc = {"chrom": "Chr1", "start": 1, "end": 10}
+        args = ([], "in.vcf", anc, ["a", "b", "c"], [0, 1, 2])
+        self.assertEqual(cond.anchor_untyped(*args, False, {}), ("FORMAT_DP_ABSENT", {}))
+        run.assert_not_called()
+        run.return_value.stdout = "1\tA\tT\ta=0/0:.\tb=1/1:8\tc=0/0:1\n"
+        self.assertEqual(cond.anchor_untyped(*args, True, {}), ("INCOMPLETE_ANCHOR_DP", {}))
+        run.return_value.stdout = "1\tA\tT\ta=0/0:9\tb=1/1:8\tc=0/0:1\n"
+        self.assertEqual(cond.anchor_untyped(*args, True, {}), ("OK", dict(a=0., b=0., c=1.)))
+        run.return_value.stdout = ""
+        self.assertEqual(cond.anchor_untyped(*args, True, {}), ("NO_VARIANTS", {}))
+
+    @unittest.skipUnless(shutil.which("bcftools"), "requires bcftools")
+    def test_site_depth_never_substitutes_for_sample_depth(self):
+        path = self.tmp / "test.vcf"
+        vcf = self.tmp / "test.vcf.gz"
+        path.write_text(
+            '##fileformat=VCFv4.2\n##contig=<ID=Chr1>\n'
+            '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+            '##INFO=<ID=DP,Number=1,Type=Integer,Description="Site depth">\n'
+            '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n'
+            'Chr1\t1\tChr1__1\tA\tT\t.\t.\tDP=99\tGT\t0/0\t1/1\n')
+        subprocess.run(["bcftools", "view", "-Oz", "-o", vcf, path], check=True)
+        subprocess.run(["bcftools", "index", vcf], check=True)
+        has_dp = vcf_depth.has_format_dp([], vcf)
+        self.assertFalse(has_dp)
+        _, _, x, dp = audit.query_lead([], vcf, "Chr1__1", "Chr1", "1", ["b", "a"], has_dp)
+        self.assertEqual((x.tolist(), dp), ([2., 0.], []))
+        calls, depths, n = vcf_depth.region_calls([], vcf, "Chr1:1-1", ["b", "a"], has_dp)
+        self.assertEqual((calls, depths, n), ({"a": ["0"], "b": ["2"]}, {"a": [], "b": []}, 1))
 
     @unittest.skipUnless(shutil.which("gemma"), "requires GEMMA on PATH")
     def test_real_gemma_structure_and_true_effect(self):

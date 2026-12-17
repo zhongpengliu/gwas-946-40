@@ -14,10 +14,19 @@ from collections import defaultdict
 from pathlib import Path
 import yaml
 
+if __package__:
+    from .trait_hit_qc import COUNT_FIELDS, count_variants, screen_hits
+else:
+    from trait_hit_qc import COUNT_FIELDS, count_variants, screen_hits
+
 
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
+    p.add_argument("--trait", required=True)
+    p.add_argument("--pheno-tsv", required=True)
+    p.add_argument("--out-hit-qc", required=True)
+    p.add_argument("--settings", help="Resolved Snakemake settings as JSON")
     p.add_argument("--qc-json", required=True)
     p.add_argument("--var-stats", required=True)
     p.add_argument("--bfile", required=True)
@@ -38,8 +47,8 @@ def parse_args():
 def norm_chr(c: str) -> int | None:
     s = str(c or "").strip().replace("Chr", "").replace("chr", "")
     try:
-        v = int(float(s))
-        return v if 1 <= v <= 12 else None
+        v = float(s)
+        return int(v) if v.is_integer() and 1 <= v <= 12 else None
     except ValueError:
         return None
 
@@ -60,81 +69,102 @@ def load_std_sig(path: str, allowed_models: set[str]):
     rows = []
     with open(path, newline="", encoding="utf-8") as fh:
         r = csv.DictReader(fh, delimiter="\t")
+        needed = {"SNP", "CHR", "BP", "MODEL", "P", "STAT"}
+        if not needed.issubset(r.fieldnames or []):
+            raise ValueError(f"{path}: missing standardized signal columns")
         for row in r:
-            ch = norm_chr(row.get("CHR", ""))
-            bp = safe_float(row.get("BP", ""))
-            if ch is None or bp is None:
-                continue
-            mod = (row.get("MODEL") or "").strip()
-            if mod not in allowed_models:
-                raise ValueError(f"{path}:{r.line_num}: invalid model {mod!r}")
-            snp = (row.get("SNP") or "").strip()
-            pv = safe_float(row.get("P"))
-            stat = safe_float(row.get("STAT"))
-            if pv is not None and not 0 <= pv <= 1:
-                pv = None
-            # Final QTN files may only report a LOD score. Never invent a P or a Bonferroni tag.
-            if pv is None and not (mod in {"blupmrllm", "fast3_qtn"} and stat is not None):
-                continue
-            if snp and bp > 0 and bp.is_integer():
-                rows.append({"SNP": snp, "CHR": ch, "BP": int(bp), "P": pv, "STAT": stat, "MODEL": mod})
+            ch, bp = norm_chr(row["CHR"]), safe_float(row["BP"])
+            mod, snp = row["MODEL"].strip(), row["SNP"].strip()
+            if mod not in allowed_models or not snp or not ch or not bp or bp <= 0 or not bp.is_integer():
+                raise ValueError(f"{path}:{r.line_num}: invalid model or coordinates")
+            pv = safe_float(row["P"])
+            missing_p = row["P"].strip().upper() in ("", "NA", ".")
+            invalid = not missing_p and (pv is None or not 0 <= pv <= 1)
+            rows.append({"SNP": snp, "CHR": ch, "BP": int(bp), "P": pv, "STAT": safe_float(row["STAT"]),
+                         "MODEL": mod, "INVALID_P": invalid})
     return rows
 
 
+def _stage06_rows(path, required):
+    """Only an omitted input or a valid header-only table means no observations."""
+    if not path:
+        return
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        columns = reader.fieldnames or []
+        if len(set(columns)) != len(columns) or not set(required) <= set(columns):
+            raise ValueError(f"{path}: invalid Stage 06 schema, expected {required}")
+        for row in reader:
+            if None in row or any(not (row[col] or "").strip() for col in required):
+                raise ValueError(f"{path}:{reader.line_num} incomplete Stage 06 record")
+            for key in required:
+                if key in ("CHR", "CHR1", "CHR2"):
+                    value = row[key].strip().lower()
+                    row[key] = int(value[3:] if value.startswith("chr") else value)
+                    if not 1 <= row[key] <= 12:
+                        raise ValueError(f"{path}:{reader.line_num} invalid chromosome")
+                elif key in ("BP", "BP1", "BP2", "START", "END"):
+                    row[key] = int(row[key])
+                    if row[key] < 1:
+                        raise ValueError(f"{path}:{reader.line_num} invalid position")
+                elif key in ("SNP", "SNP1", "SNP2") and row[key] in (".", "NA"):
+                    raise ValueError(f"{path}:{reader.line_num} missing marker ID")
+            yield row
+
+
 def load_bpea(path: str):
-    ivs = []
-    if not path or not Path(path).is_file():
-        return ivs
-    with open(path, newline="", encoding="utf-8") as fh:
-        r = csv.DictReader(fh, delimiter="\t")
-        if not r.fieldnames:
-            return ivs
-        fmap = {k.lower(): k for k in r.fieldnames}
-        c_chr = fmap.get("chr", fmap.get("chrom", fmap.get("chromosome")))
-        c_st = fmap.get("start", fmap.get("qtl_start", fmap.get("start_bp")))
-        c_en = fmap.get("end", fmap.get("qtl_end", fmap.get("end_bp")))
-        if not all([c_chr, c_st, c_en]):
-            return ivs
-        for row in r:
-            ch = norm_chr(row[c_chr])
-            st = safe_float(row[c_st])
-            en = safe_float(row[c_en])
-            if ch and st is not None and en is not None:
-                ivs.append((ch, min(int(st), int(en)), max(int(st), int(en))))
-    return ivs
+    """Take transitive unions of directly overlapping intervals, independent of file order."""
+    rows = _stage06_rows(path, ("CHR", "START", "END"))
+    merged = []
+    for ch, start, end in sorted((r["CHR"], r["START"], r["END"]) for r in rows):
+        if start > end:
+            raise ValueError(f"{path}: reversed BPEA interval {ch}:{start}-{end}")
+        if merged and ch == merged[-1][0] and start <= merged[-1][2]:
+            merged[-1] = (ch, merged[-1][1], max(merged[-1][2], end))
+        else:
+            merged.append((ch, start, end))
+    return merged
 
 
-def load_qei(path: str):
+def load_qei(path: str, trait: str):
+    if path and not trait:
+        raise ValueError("A target trait is required to use QEI annotations")
     hits = []
-    if not path or not Path(path).is_file():
-        return hits
-    with open(path, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            ch = norm_chr(row.get("CHR", ""))
-            bp = safe_float(row.get("BP", ""))
-            if ch and bp is not None:
-                hits.append({"SNP": row["SNP"], "CHR": ch, "BP": int(bp), "P": safe_float(row.get("P", ""), None), "SIGNIFICANCE": row.get("SIGNIFICANCE", "")})
+    cols = ("SNP", "CHR", "BP", "CLASS", "Target_Trait", "QEI_Supported", "P", "STAT", "SIGNIFICANCE")
+    for row in _stage06_rows(path, cols):
+        if row["QEI_Supported"] not in ("Yes", "No"):
+            raise ValueError(f"{path}: invalid QEI support schema")
+        if (row["Target_Trait"] != trait or row["CLASS"] != "QEI_Sheet"
+                or row["QEI_Supported"] != "Yes"):
+            continue
+        sig = (row["SIGNIFICANCE"] or "").strip().lower()
+        lod = safe_float(row["STAT"])
+        pv = None if row["P"] == "NA" else float(row["P"])
+        if (sig not in {"yes", "true", "significant", "sig", "*", "**", "***"}
+                or lod is None or lod <= 0 or (pv is not None and not 0 <= pv < 0.05)):
+            raise ValueError(f"{path}: contradictory QEI support for {row['SNP']}")
+        hits.append({"SNP": row["SNP"], "CHR": row["CHR"], "BP": row["BP"],
+                     "P": pv, "SIGNIFICANCE": row["SIGNIFICANCE"]})
     return hits
 
 
 def load_remmax(path: str):
-    pairs = []
-    if not path or not Path(path).is_file():
-        return pairs
-    with open(path, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            c1, b1 = norm_chr(row.get("CHR1", "")), safe_float(row.get("BP1", ""))
-            c2, b2 = norm_chr(row.get("CHR2", "")), safe_float(row.get("BP2", ""))
-            pv = safe_float(row.get("P", ""), 1.0)
-            if c1 and c2 and b1 is not None and b2 is not None:
-                pairs.append({
-                    "SNP1": row.get("SNP1", ""), "CHR1": c1, "BP1": int(b1),
-                    "SNP2": row.get("SNP2", ""), "CHR2": c2, "BP2": int(b2),
-                    "P": pv, "FDR": safe_float(row.get("BH_FDR_FullSet", ""), 1.0),
-                    "SIG_BONF": row.get("SIG_BONF", "No"),
-                    "SIG_BH_FDR": row.get("SIG_BH_FDR", "No"),
-                    "EXP_1E8": row.get("EXPLORATORY_1E8", "No"),
-                })
+    pairs, seen = [], set()
+    flags = ("SIG_BONF", "SIG_BH_FDR", "EXPLORATORY_1E8")
+    cols = ("SNP1", "CHR1", "BP1", "SNP2", "CHR2", "BP2", "P", "BH_FDR_FullSet", *flags)
+    for row in _stage06_rows(path, cols):
+        pair = frozenset((row["SNP1"], row["SNP2"]))
+        pv, fdr = float(row["P"]), float(row["BH_FDR_FullSet"])
+        if (len(pair) != 2 or pair in seen or not 0 <= pv <= fdr <= 1
+                or any(row[key] not in ("Yes", "No") for key in flags)):
+            raise ValueError(f"{path}: invalid or duplicate REMMAX pair {sorted(pair)}")
+        seen.add(pair)
+        pairs.append({
+            "SNP1": row["SNP1"], "CHR1": row["CHR1"], "BP1": row["BP1"],
+            "SNP2": row["SNP2"], "CHR2": row["CHR2"], "BP2": row["BP2"],
+            "P": pv, "FDR": fdr, "SIG_BONF": row["SIG_BONF"],
+            "SIG_BH_FDR": row["SIG_BH_FDR"], "EXP_1E8": row["EXPLORATORY_1E8"],
+        })
     return pairs
 
 
@@ -236,6 +266,8 @@ def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff):
 def main():
     args = parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    if args.settings:
+        cfg.update(json.loads(args.settings))
     ccfg = cfg["consensus"]
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])
@@ -274,6 +306,8 @@ def main():
         for row in csv.DictReader(fh, delimiter="\t"):
             if row["SNP"] not in wanted:
                 continue
+            if row["SNP"] in vstats:
+                raise ValueError(f"Duplicate variant QC: {row['SNP']}")
             vstats[row["SNP"]] = {
                 "N_HOM_MINOR": int(float(row["N_HOM_MINOR"])),
                 "F_MISS": float(row["F_MISS"]),
@@ -281,10 +315,11 @@ def main():
             }
 
     # Load bim SNP coordinates for SNP count caps inside fine-mapping windows
-    bim_coords = {}
+    bim_coords, offsets = {}, {}
+    m_total = 0
     bim_pos_by_chr = defaultdict(list)
     with open(args.bfile + ".bim", encoding="utf-8") as fh:
-        for line in fh:
+        for m_total, line in enumerate(fh, start=1):
             ps = line.split()
             ch = norm_chr(ps[0])
             if ch:
@@ -293,8 +328,15 @@ def main():
                     if ps[1] in bim_coords:
                         raise ValueError(f"Ambiguous SNP id in .bim: {ps[1]}")
                     bim_coords[ps[1]] = (ch, int(ps[3]))
+                    offsets[ps[1]] = m_total - 1
     for ch in bim_pos_by_chr:
         bim_pos_by_chr[ch].sort()
+
+    gt = count_variants(args, offsets, m_total, vstats, min_hom)
+    hits = screen_hits(args, cfg, qc, camp_a_raw + camp_b_raw, bim_coords, gt)
+    # Only eligible markers may form or enlarge a region or support another lead.
+    camp_a_raw = [h for h in hits if h["GT_QC"] == "PASS" and h["MODEL"] in CAMP_A_MODELS]
+    camp_b_raw = [h for h in hits if h["GT_QC"] == "PASS" and h["MODEL"] in CAMP_B_MODELS]
 
     # Filter Camp A seeds: all Bonferroni OR Suggestive co-detected by >=2 Camp A models within +-100kb
     camp_a_bonf = [r for r in camp_a_raw if r["P"] < bonf_p]
@@ -307,7 +349,7 @@ def main():
 
     all_hits = camp_a_bonf + camp_a_sugg_keep + camp_b_raw
     bpea_ivs = load_bpea(args.bpea)
-    qei_hits = load_qei(args.qei)
+    qei_hits = load_qei(args.qei, args.trait)
     remmax_pairs = load_remmax(args.remmax)
 
     # Step 1a & 1b: seed +-100kb, union ONLY overlapping BPEA intervals
@@ -342,6 +384,17 @@ def main():
             ov = next((o for o in ov_by_chr[ch] if not (en < int(o["start"]) or st > int(o["end"]))), None)
             merged.append({"CHR": ch, "Start": st, "End": en, "Override": ov})
 
+    # Keep isolated significant QC failures visible as Tier 3. Rejected
+    # rows inside a region are recorded separately, never bridging regions.
+    rejected = defaultdict(list)
+    for h in hits:
+        if h["GT_QC"] != "PASS" and (h["MODEL"] in CAMP_B_MODELS or h["P"] < bonf_p):
+            rejected[h["SNP"]].append(h)
+    for snp, rows in rejected.items():
+        ch, bp = bim_coords[snp]
+        if not any(r["CHR"] == ch and r["Start"] <= bp <= r["End"] for r in merged):
+            merged.append(dict(CHR=ch, Start=bp, End=bp, Override=None, Rejected=rows))
+
     # Attach Camp A/B hits to intervals
     qtls = []
     seen_qids: dict[str, int] = defaultdict(int)
@@ -350,6 +403,9 @@ def main():
         in_a = [h for h in camp_a_raw if h["CHR"] == ch and st <= h["BP"] <= en]
         in_a_seed = [h for h in (camp_a_bonf + camp_a_sugg_keep) if h["CHR"] == ch and st <= h["BP"] <= en]
         in_b = [h for h in camp_b_raw if h["CHR"] == ch and st <= h["BP"] <= en]
+        if "Rejected" in m:
+            in_a = in_a_seed = [h for h in m["Rejected"] if h["MODEL"] in CAMP_A_MODELS]
+            in_b = [h for h in m["Rejected"] if h["MODEL"] in CAMP_B_MODELS]
         if not in_a_seed and not in_b:
             continue
         m_a = sorted({h["MODEL"] for h in in_a})
@@ -389,7 +445,9 @@ def main():
         )]
 
         vs = vstats.get(rep_snp, {"N_HOM_MINOR": -1, "F_MISS": None})
+        counts = gt.get(rep_snp, {})
         qtls.append({
+            **{key: counts.get(key, "NA") for key in COUNT_FIELDS},
             "QTL_ID": qtl_id, "CHR": ch, "Start": st, "End": en, "Length_kb": round((en - st) / 1000.0, 1),
             "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": rep["P"], "CampA_Min_P": camp_a_min_p,
             "StudyWide_Model": primary_model,
@@ -398,7 +456,7 @@ def main():
                                     "Yes" if primary_min_p < study_bonf_p else "No"),
             "N_Hom_Minor": vs["N_HOM_MINOR"], "Lead_F_MISS": vs["F_MISS"],
             "Miss_Audit_Note": ("NA" if vs["F_MISS"] is None else
-                                "NOTE_MISS_10_25" if vs["F_MISS"] > miss_note_cut else "OK"),
+                                "NOTE_MISS_10_25" if max(vs["F_MISS"], counts.get("F_MISS_Pheno", 0)) > miss_note_cut else "OK"),
             "N_CampA": len(m_a), "N_CampA_Bonf": len(m_a_bonf), "N_CampA_Peff": len(m_a_peff),
             "CampA_Models": ",".join(m_a) or "None",
             "CampA_Bonf_Models": ",".join(m_a_bonf) or "None",
@@ -412,7 +470,8 @@ def main():
         })
 
     # Step 2: Generalizable inter-chromosomal confounding audit & same-chromosome long-range LD radar
-    anchors = sorted({(q["Rep_SNP"], q["CHR"]) for q in qtls if q["N_CampA_Bonf"] >= 1})
+    anchors = sorted({(q["Rep_SNP"], q["CHR"]) for q in qtls if q["N_CampA_Bonf"] >= 1
+                      and gt.get(q["Rep_SNP"], {}).get("GT_QC") == "PASS"})
     # Batch the direct lead comparisons with the existing representative-SNP LD audit.
     ld_snps = {q["Rep_SNP"] for q in qtls} | {h["SNP"] for q in qtls for h in q["Leads"].values()}
     r2_map, present_snps, ld_status, _ld_err = compute_pairwise_r2(plink_bin, args.bfile, sorted(ld_snps))
@@ -427,6 +486,8 @@ def main():
             flags.append("WARN_MissingVariantQC")
         elif q["N_Hom_Minor"] < min_hom:
             flags.append("WARN_LowHomMinor")
+        elif gt.get(q["Rep_SNP"], {}).get("GT_QC") == "WARN_LowHomMinorPheno":
+            flags.append("WARN_LowHomMinorPheno")
 
         other_anchors = [(asnp, ach) for asnp, ach in anchors if ach != q["CHR"]]
         if not other_anchors:
@@ -525,7 +586,6 @@ def main():
             or q["N_CampA_Peff"] >= 2
             or (q["N_CampA"] >= 1 and q["N_CampB"] >= 1)
             or q["N_CampB"] >= 2
-            or ((q["N_CampA"] + q["N_CampB"] >= 1) and q["QEI_Hit"] == "Yes")
         ):
             q["Regional_Tier"] = "Tier 2"
         else:
@@ -579,7 +639,7 @@ def main():
     qtls.sort(key=lambda q: (tier_ord[q["Evidence_Tier"]], -(q["N_CampA"] + q["N_CampB"]), q["Min_P"] if q["Min_P"] is not None else 1.0))
 
     env_cols = [f"MinP_{tr}" for tr in sorted(env_traits.keys())]
-    audit_cols = [
+    audit_cols = [*COUNT_FIELDS,
         "CampA_Bonf_Models", "CampA_Peff_Models",
         "Regional_Tier", "N_Linked_CampA_Bonf", "N_Linked_CampA_Peff", "N_Linked_CampB",
         "Model_Lead_r2", "Tier1_Min_Lead_r2", "StudyWide_Model", "Primary_Model_Min_P",

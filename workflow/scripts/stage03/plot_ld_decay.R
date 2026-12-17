@@ -10,12 +10,14 @@ curve_list <- list(); summary_rows <- list()
 for (item in inputs) {
   sp <- strsplit(item, "=", fixed = TRUE)[[1]]
   grp_name <- sp[1]; stat_path <- sp[2]
-  if (!file.exists(stat_path)) next
+  if (!file.exists(stat_path)) stop("Missing LD statistics: ", stat_path)
   dt <- fread(cmd = paste("zcat", shQuote(stat_path)))
-  colnames(dt)[1:2] <- c("Dist", "Mean_r2")
-  dt <- dt[Dist > 0 & !is.na(Mean_r2)][order(Dist)]
+  setnames(dt, c(1L, 4L), c("Dist", "Sum_r2"))
+  dt <- dt[Dist > 0 & NumberPairs > 0]
+  if (!nrow(dt) || any(!is.finite(dt$Sum_r2))) stop("No valid LD statistics: ", stat_path)
   dt[, Dist_kb := ceiling(Dist / 1000)]
-  binned <- dt[, .(r2 = mean(Mean_r2, na.rm = TRUE)), by = Dist_kb][order(Dist_kb)]
+  # Each pair contributes equally, even if observed distances differ in frequency.
+  binned <- dt[, .(r2 = sum(Sum_r2) / sum(as.numeric(NumberPairs))), by = Dist_kb][order(Dist_kb)]
   binned[, Group := grp_name]
   curve_list[[grp_name]] <- binned
   max_r2 <- max(binned$r2, na.rm = TRUE); half_r2 <- max_r2 / 2.0

@@ -6,9 +6,23 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import time
 from collections import defaultdict
 from pathlib import Path
+
+import yaml
+
+
+def read_preflight(path, cfg_sha, use_bpea):
+    if not path:
+        return "Not_Recorded_Before_Run"
+    snapshot = json.loads(Path(path).read_text(encoding="utf-8"))
+    if snapshot.get("status") != "PASS" or snapshot.get("config_sha256") != cfg_sha:
+        raise ValueError("Preflight failed or its configuration differs from this run")
+    if use_bpea is not None and snapshot.get("use_bpea") is not use_bpea:
+        raise ValueError("Preflight and workflow BPEA modes differ")
+    return snapshot
 
 
 def main():
@@ -20,12 +34,28 @@ def main():
     p.add_argument("--qc-json", required=True)
     p.add_argument("--pheno-json", required=True)
     p.add_argument("--lambda-qc", required=True)
-    p.add_argument("--env-json", default="")
+    p.add_argument("--env-json", nargs="?", const="", default="")
+    p.add_argument("--trait", required=True)
+    p.add_argument("--downstream-tag", required=True)
+    p.add_argument("--use-bpea", choices=["true", "false"], required=True)
+    p.add_argument("--effective-config-sha256")
     p.add_argument("--out-master", required=True)
     p.add_argument("--out-top", required=True)
     p.add_argument("--out-strat", required=True)
     p.add_argument("--out-manifest", required=True)
     args = p.parse_args()
+    cfg_sha = hashlib.sha256(Path(args.config).read_bytes()).hexdigest()
+    use_bpea = args.use_bpea == "true"
+    effective_sha = args.effective_config_sha256
+    if effective_sha is None:
+        # Standalone invocation with the base YAML and explicit mode/tag.
+        cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+        cfg.update(downstream_tag=args.downstream_tag, use_bpea=use_bpea)
+        cfg.pop("env_versions_file", None)
+        effective_sha = hashlib.sha256(json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if not re.fullmatch(r"[0-9a-f]{64}", effective_sha):
+        raise ValueError("Malformed effective configuration SHA256")
+    preflight = read_preflight(args.env_json, cfg_sha, use_bpea)
 
     by_qtl = defaultdict(list)
     if Path(args.top_genes).is_file():
@@ -59,15 +89,18 @@ def main():
         t.write_text(Path(src).read_text(encoding="utf-8"), encoding="utf-8")
         t.replace(dst)
 
-    cfg_sha = hashlib.sha256(Path(args.config).read_bytes()).hexdigest()
     manifest = {
-        "pipeline_version": "3.4.0",
+        "pipeline_version": "3.5.0",
+        "trait": args.trait,
+        "downstream_tag": args.downstream_tag,
+        "use_bpea": use_bpea,
+        "effective_config_sha256": effective_sha,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "config_path": str(Path(args.config).resolve()),
         "config_sha256": cfg_sha,
         "qc_metrics": json.loads(Path(args.qc_json).read_text(encoding="utf-8")),
         "phenotype_audit": json.loads(Path(args.pheno_json).read_text(encoding="utf-8")),
-        "env_versions": json.loads(Path(args.env_json).read_text(encoding="utf-8")) if args.env_json and Path(args.env_json).is_file() else "Not_Recorded_Before_Run",
+        "env_versions": preflight,
         "qtl_tier_counts": {t: sum(1 for r in rows if r.get("Evidence_Tier") == t) for t in ("Tier 1", "Tier 2", "Tier 3")},
     }
     tmp_mf = Path(args.out_manifest + ".tmp")

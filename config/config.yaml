@@ -100,7 +100,9 @@ traits:
   - K85_2018_Beijing
   - NLfyl_22LiaoNing
   include_blue_in_gwas: false
+  # Optional environment columns for one named GWAS trait. Annotation only.
   qei_traits: []
+  qei_target_trait: null
   constant_shift_sd_tol: 1.0e-06
 structure:
   pca_pcs: 10

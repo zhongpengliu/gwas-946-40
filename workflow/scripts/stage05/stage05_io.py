@@ -1,0 +1,155 @@
+"""Shared Stage 05 validation for model-specific output schemas and marker coordinates."""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import re
+from pathlib import Path
+
+
+def one_file(paths, label):
+    paths = sorted(p for p in paths if p.is_file())
+    if len(paths) != 1:
+        raise ValueError(f"Expected one {label}, found {len(paths)}: {paths[:4]}")
+    return paths[0]
+
+
+def normalize(value):
+    return re.sub(r"[^a-z0-9#]", "", str(value).lower())
+
+
+def column(header, *names, required=True):
+    # Whole normalized names only. A substring search for 'P' matches 'Position'.
+    accepted = {normalize(name) for name in names}
+    indices = [i for i, name in enumerate(header) if normalize(name) in accepted]
+    if len(indices) > 1 or (required and not indices):
+        raise ValueError(f"Missing or ambiguous {names[0]} column in {header}")
+    return indices[0] if indices else None
+
+
+def marker_columns(header):
+    return (column(header, "Marker", "MarkerID", "RS#", "SNP", "SNP ID", "rs", "Name"),
+            column(header, "Chromosome", "CHR", "CHROM"),
+            column(header, "Position (bp)", "Marker position (bp)", "Maker position (bp)",
+                   "Marker position", "Position", "POS", "BP"))
+
+
+def coordinate(chrom, pos):
+    chrom = float(re.sub(r"^chr", "", chrom.strip(), flags=re.I))
+    bp = float(pos)
+    if not (chrom.is_integer() and 1 <= chrom <= 12 and bp.is_integer() and bp > 0):
+        raise ValueError(f"Invalid rice marker coordinates: {chrom}, {pos}")
+    return int(chrom), int(bp)
+
+
+def check_panel(bim, expected):
+    """Scan the panel once. Retain only selected markers, even on the full panel."""
+    refs = {}
+    count = 0
+    with open(bim, encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            parts = line.split()
+            if len(parts) != 6:
+                raise ValueError(f"Malformed BIM row in {bim}")
+            count += 1
+            sid = parts[1]
+            if sid not in expected:
+                continue
+            if sid in refs or coordinate(parts[0], parts[3]) != expected[sid]:
+                raise ValueError(f"Duplicated or mismatched marker in {bim}: {sid}")
+            if parts[4] == parts[5] or not set(parts[4:6]) <= set("ACGT"):
+                raise ValueError(f"Invalid allele pair for {sid}")
+            refs[sid] = (parts[4], parts[5])
+    missing = expected.keys() - refs.keys()
+    if not count or missing:
+        raise ValueError(f"Missing panel or markers in {bim}: {sorted(missing)[:4]}")
+    return count, refs
+
+
+def number(value, *, optional=False):
+    if optional and value.strip().upper() in ("NA", "", "NAN", "."):
+        return None
+    n = float(value)
+    if not math.isfinite(n):
+        raise ValueError(f"Non-finite statistic: {value}")
+    return n
+
+
+def write_audit(path, audit):
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(audit, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def write_lod_results(args, model, rows, intermediate, audit):
+    """Final QTN calls require an explicit LOD, even if an optional P is available."""
+    if not math.isfinite(args.min_lod) or args.min_lod <= 0:
+        raise ValueError("min_lod must be positive")
+    header = next(rows, [])
+    sid, ch, bp = marker_columns(header)
+    lod = column(header, "LOD", "LOD score", "QTN LOD", "QTN LOD score")
+    p = column(header, "P-value", "pval", "P", "QTN P-value", required=False)
+    eff = column(header, "add", "additive effect", "QTN effect", "Effect", "a", required=False)
+    a1 = column(header, "A allele", "Allele", "A1", required=False)
+    positions = {}
+    selected = []
+    n_below = 0
+    for row in rows:
+        if not any(value.strip() for value in row):
+            continue
+        marker = row[sid].strip()
+        if not marker or marker in positions:
+            raise ValueError(f"Missing or duplicate {model} marker: {marker!r}")
+        chrom, pos = coordinate(row[ch], row[bp])
+        positions[marker] = chrom, pos
+        score = number(row[lod])
+        if score < args.min_lod:
+            n_below += 1
+            continue
+        pv = number(row[p], optional=True) if p is not None else None
+        if pv is not None and not 0 <= pv <= 1:
+            raise ValueError(f"Invalid P for {marker}: {pv}")
+        allele = (row[a1].strip() or "NA") if a1 is not None else "NA"
+        beta = (row[eff].strip() or "NA") if eff is not None else "NA"
+        selected.append([marker, chrom, pos, allele, "NA", beta, "NA",
+                         "NA" if pv is None else pv, score, model])
+
+    n_panel, _ = check_panel(args.bim, positions)
+    tmp_s = Path(args.out_sig + ".tmp")
+    tmp_s.parent.mkdir(parents=True, exist_ok=True)
+    with tmp_s.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, delimiter="\t", lineterminator="\n")
+        writer.writerow("SNP CHR BP A1 A2 BETA SE P STAT MODEL".split())
+        writer.writerows(selected)
+    tmp_m = Path(args.out_manht + ".tmp")
+    n_mid = 0
+    with intermediate.open(newline="", encoding="utf-8-sig") as f, tmp_m.open("w", encoding="utf-8") as g:
+        reader = csv.reader(f)
+        header = next(reader, [])
+        sid, ch, bp = marker_columns(header)
+        p = column(header, "pval", "P", "Pvalue", "-log10(P)", "-log10(P-value)")
+        is_log = "log10" in header[p].lower()
+        g.write("SNP\tCHR\tBP\tP\n")
+        for row in reader:
+            if not row:
+                continue
+            x = number(row[p], optional=True)
+            if x is None:
+                continue
+            if x < 0 or (not is_log and x > 1):
+                raise ValueError(f"Invalid intermediate statistic on line {reader.line_num}: {x}")
+            pv = 10.0 ** (-x) if is_log else x
+            chrom, pos = coordinate(row[ch], row[bp])
+            g.write(f"{row[sid]}\t{chrom}\t{pos}\t{max(pv, 1e-300):.10e}\n")
+            n_mid += 1
+    tmp_m.replace(args.out_manht)
+    tmp_s.replace(args.out_sig)
+    audit.update(model=model, n_sig=len(selected), min_lod=args.min_lod, n_below_lod=n_below,
+                 panel_snps=n_panel, inter_csv=str(intermediate), n_manht=n_mid)
+    if model == "fast3_qtn":
+        audit["n_midresult"] = n_mid
+    write_audit(args.out_audit, audit)
+    print(f"[Stage05 {model}] n_sig={len(selected)} n_manht={n_mid} below_lod={n_below}")

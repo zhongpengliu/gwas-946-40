@@ -1,10 +1,10 @@
 # gwas-946-40: Multi-Model Rice GWAS & Downstream Fine-Mapping Pipeline
 
-**v3.4.0** · [中文升级、测试和验收指南](docs/release-3.4.0.md)
+**v3.5.0** · [中文升级、测试和验收指南](docs/release-3.5.0.md)
 
-The standard workflow now includes the Stage 14 Tier sensitivity audit in `snakemake all`. Stage 13 uses its output. Use a fresh downstream tag for the first run. See the guide before reusing existing results.
+Version 3.5.0 rechecks evidence against observed genotypes for each trait, validates upstream model outputs and links publication tables to run manifests. Upgrade in an isolated project and output directory. A new downstream tag still shares Stages 01–07.
 
-A reproducible Snakemake + Slurm pipeline for **946 rice accessions (926 QC-clean) × 40 agronomic, grain-quality, abiotic-stress, and disease-resistance traits**, combining single-locus LMMs, multi-locus GWAS, haplotype/epistasis scans, gene-level MAGMA, SuSiE statistical fine-mapping, SnpEff functional annotation, and multi-tier QTL auditing (Stages 01–14).
+A reproducible Snakemake + Slurm pipeline for **946 rice accessions before QC × 40 agronomic, grain-quality, abiotic-stress, and disease-resistance traits**, combining single-locus LMMs, multi-locus GWAS, haplotype/epistasis scans, gene-level MAGMA, SuSiE statistical fine-mapping, SnpEff functional annotation, and multi-tier QTL auditing (Stages 01–14).
 
 ---
 
@@ -13,13 +13,13 @@ A reproducible Snakemake + Slurm pipeline for **946 rice accessions (926 QC-clea
 | Stage | Module / Rule | Core Tools & Purpose |
 |---:|---|---|
 | **01** | `workflow/rules/stage01_genotype_qc.smk` | PLINK 1.9 sample & selfing-species SNP QC, effective marker count ($M_{\text{eff}}$) & Bonferroni thresholds |
-| **02** | `workflow/rules/stage02_phenotype_model.smk` | Phenotype curation & multi-environment BLUP (`workflow/scripts/phenotype_curation/`) |
+| **02** | `workflow/rules/stage02_phenotype_model.smk` | Align precomputed phenotypes and audit supplied H². Optional upstream BLUP scripts in (`workflow/scripts/phenotype_curation/`) |
 | **03** | `workflow/rules/stage03_structure_ld.smk` | PCA, ADMIXTURE subpopulation inference, PopLDdecay genome-wide LD decay |
 | **04** | `workflow/rules/stage04_single_locus_lmm.smk` | **Camp A** Single-locus LMMs: GEMMA, rMVP MLM, EMMAX+PCA, EMMAX ($\lambda_{\text{GC}}$ QC) |
 | **05** | `workflow/rules/stage05_multilocus_gwas.smk` | **Camp B** Multi-locus models: rMVP FarmCPU, BLINK, 3VmrMLM/FAST3-QTN, BLUPmrMLM |
 | **06** | `workflow/rules/stage06_haplotype_interaction.smk` | Optional haplotype-based BPEA (`no_bpea` / `with_bpea` isolated downstream) & REMMAX epistasis |
 | **07** | `workflow/rules/stage07_genomewide_magma.smk` | MSU7 GFF3 gene mapping & genome-wide MAGMA gene-level association + FDR |
-| **08** | `workflow/rules/stage08_consensus_intervals.smk` | Regional consensus with direct lead LD support for Tier 1 and inter-chromosomal LD (`WARN_InterChrLD`) filtering |
+| **08** | `workflow/rules/stage08_consensus_intervals.smk` | Trait-specific genotype checks and direct lead LD support for Tier 1 and inter-chromosomal LD (`WARN_InterChrLD`) filtering |
 | **09** | `workflow/rules/stage09_statistical_finemap.smk` | Conditional LMM, local LD blocks, SuSiE-inf PSD 95% credible sets |
 | **10** | `workflow/rules/stage10_functional_multiomics.smk` | SnpEff functional effect annotation (MSU7) & multi-omics/RicePilaf summarization |
 | **11** | `workflow/rules/stage11_gene_haplotype_valid.smk` | 4-dimensional gene triangulation & QK-adjusted gene haplotype validation |
@@ -57,19 +57,21 @@ gwas-946-40/
 
 1. **Configure paths & software** in `config/config.yaml` and verify environments:
    ```bash
-   bash env/check_env.sh
+   mkdir -p log
+   bash env/check_env.sh config/config.yaml --use-bpea false
+   snakemake --profile profiles/cluster_generic -n --config use_bpea=false downstream_tag=v350_no_bpea -- all
    ```
 2. **Run the full pipeline (`no_bpea` default version)** via Slurm:
    ```bash
-   sbatch slurm/submit_pipeline.sbatch all
+   sbatch slurm/submit_pipeline.sbatch all --config use_bpea=false downstream_tag=v350_no_bpea
    ```
 3. **Run the optional `with_bpea` isolated downstream branch**:
    ```bash
-   sbatch slurm/submit_pipeline_bpea.sbatch all
+   sbatch slurm/submit_pipeline_bpea.sbatch all --config use_bpea=true downstream_tag=v350_with_bpea
    ```
 4. **Run Stage 13 publication synthesis after the matching all job succeeds**:
    ```bash
-   sbatch slurm/submit_stage13.sbatch
+   sbatch slurm/submit_stage13.sbatch v350_no_bpea
    ```
 5. **Run the self-service modular plotting pipeline (`plotting/`, YAML + CLI override)** for any trait subset without rerunning GWAS:
    ```bash

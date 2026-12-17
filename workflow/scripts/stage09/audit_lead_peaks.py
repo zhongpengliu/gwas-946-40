@@ -14,10 +14,16 @@ from pathlib import Path
 
 import numpy as np
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from vcf_depth import has_format_dp, parse_depth
+else:
+    from ..vcf_depth import has_format_dp, parse_depth
 
-def query_lead(prefix, vcf, snp, chrom, bp, iids):
+
+def query_lead(prefix, vcf, snp, chrom, bp, iids, has_dp):
     # Stage 01 assigns unique IDs even when several records share a position.
-    fmt = "[%ID\t%REF\t%ALT\t%SAMPLE\t%GT\t%DP\n]"
+    fmt = "[%ID\t%REF\t%ALT\t%SAMPLE\t%GT\t" + ("%DP" if has_dp else ".") + "\n]"
     cmd = [*prefix, "bcftools", "query", "-s", ",".join(iids), "-r", f"{chrom}:{bp}-{bp}",
            "-f", fmt, vcf]
     rows = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True).stdout
@@ -32,8 +38,9 @@ def query_lead(prefix, vcf, snp, chrom, bp, iids):
         alleles.add((ref, alt))
         gt = gt.replace("|", "/")
         calls[iid] = {"0/0": 0, "0/1": 1, "1/0": 1, "1/1": 2}.get(gt, np.nan)
-        if dp != "." and math.isfinite(float(dp)):
-            depths.append(float(dp))
+        depth = parse_depth(dp) if has_dp else None
+        if depth is not None:
+            depths.append(depth)
     if calls.keys() != set(iids) or len(alleles) != 1:
         raise ValueError(f"{snp}: missing or inconsistent VCF variant/sample set")
     ref, alt = alleles.pop()
@@ -141,8 +148,9 @@ def main():
                 or not np.allclose(cov[:, 0], 1) or not np.allclose(kin, kin.T)):
             raise ValueError("Invalid Stage 03 Q/K matrices for clean FAM")
 
+    has_dp = has_format_dp(prefix, args.raw_vcf) if t12 else False
     depth_rows = [("QTL_ID", "Rep_SNP", "CHR", "Rep_BP", "N_Samples", "Raw_Call_Rate", "N_00", "N_01",
-                   "N_11", "N_Miss", "Median_DP", "Frac_DP_ge4")]
+                   "N_11", "N_Miss", "Median_DP", "Frac_DP_ge4", "N_DP_Observed", "Depth_Status")]
     cc_rows = [("QTL_ID", "Rep_SNP", "Lead_F_MISS", "Miss_Audit_Note", "N_Complete", "CompleteCase_Beta",
                 "CompleteCase_P", "CompleteCase_SE", "CompleteCase_Status", "CompleteCase_A1", "A2",
                 "Primary_GEMMA_Status", "Primary_GEMMA_Beta", "Primary_GEMMA_SE", "Primary_GEMMA_P")]
@@ -151,12 +159,15 @@ def main():
     for row in t12:
         snp, bp = row["Rep_SNP"], row["Rep_BP"]
         ch = snp.split("__")[0] if "__" in snp else f"Chr{row['CHR']}"
-        ref, alt, x, dps = query_lead(prefix, args.raw_vcf, snp, ch, bp, iids)
+        ref, alt, x, dps = query_lead(prefix, args.raw_vcf, snp, ch, bp, iids, has_dp)
+        depth_status = ("FORMAT_DP_ABSENT" if not has_dp else "NO_OBSERVED_DP" if not dps
+                        else "PARTIAL_DP" if len(dps) < len(x) else "OK")
         nmiss = int(np.isnan(x).sum())
         depth_rows.append((row["QTL_ID"], snp, row["CHR"], bp, len(x), f"{1 - nmiss / len(x):.4f}",
                            *(int((x == g).sum()) for g in (0, 1, 2)), nmiss,
                            f"{statistics.median(dps):.1f}" if dps else "NA",
-                           f"{sum(v >= 4 for v in dps) / len(dps):.4f}" if dps else "NA"))
+                           f"{sum(v >= 4 for v in dps) / len(dps):.4f}" if dps else "NA",
+                           len(dps), depth_status))
         if snp in targets:
             n, status, beta, se, pv = complete_case(prefix, directory, args.kin, args.q_gemma,
                                                     cov, snp, ref, alt, x, y)

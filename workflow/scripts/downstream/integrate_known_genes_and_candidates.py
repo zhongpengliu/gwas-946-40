@@ -326,7 +326,7 @@ def parse_haplotype_summary(strat_path):
             if row.get("Subpop_Stratum") != "All":
                 continue
             hg = (row.get("Hap_Group") or "").strip()
-            if hg in ("Heterozygous", "Untyped", "Partial_Missing", "Other_Rare", ""):
+            if not hg.startswith("Hap_"):
                 continue
             n = parse_int(row.get("N"))
             mean = parse_float(row.get("Mean_Trait"))
@@ -446,6 +446,52 @@ def load_families(path):
     return mapping
 
 
+TRAIT_COUNT_FIELDS = ["N_Pheno", "N_Called_Pheno", "N_Hom_Minor_Pheno", "MAF_Pheno", "F_MISS_Pheno"]
+
+
+def phenotype_summary(audit, trait, meta_h2):
+    """Use the frozen Stage 02 estimate, keeping discrepancies with the catalog visible."""
+    details = audit["phenotype_qc_by_trait"][trait]
+    value = audit["heritability_by_trait"][trait]
+    if value is not None and not 0 <= value <= 1:
+        raise ValueError(f"{trait}: invalid Stage 02 H2")
+    catalog = parse_float(meta_h2)
+    if meta_h2 in ("", "NA", "-"):
+        agreement = "NO_METADATA"
+    elif catalog is None or not 0 <= catalog <= 1:
+        agreement = "INVALID_METADATA"
+    elif value is None:
+        agreement = "NO_STAGE02_ESTIMATE"
+    else:
+        agreement = "MATCH" if math.isclose(value, catalog, abs_tol=0.00005) else "MISMATCH"
+    return {"广义遗传力H2": "NA" if value is None else value, "H2_status": details["H2_status"],
+            "Metadata_H2": meta_h2, "H2_Comparison": agreement, "N_Pheno": details["n_valid"]}
+
+
+def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
+    """Require all traits to share one Stage 12 mode and effective configuration."""
+    if manifest.get("config_sha256") != config_hash or manifest.get("pipeline_version") != "3.5.0":
+        raise ValueError(f"Outdated Stage 12 run for {trait}. Check config and recompute using this version.")
+    if manifest.get("trait") != trait or manifest.get("downstream_tag") != tag:
+        raise ValueError(f"Stage 12 trait/tag mismatch for {trait} in {tag}")
+    mode = manifest.get("use_bpea")
+    effective = manifest.get("effective_config_sha256")
+    if not isinstance(mode, bool) or not re.fullmatch(r"[0-9a-f]{64}", effective or ""):
+        raise ValueError(f"Missing or invalid Stage 12 mode or effective config for {trait}")
+    wrong_mode = "no_bpea" if mode else "with_bpea"
+    if re.search(rf"(^|[_.-]){wrong_mode}($|[_.-])", tag, re.I):
+        raise ValueError(f"Stage 12 BPEA mode conflicts with tag {tag}")
+    snapshot = manifest.get("env_versions")
+    if snapshot != "Not_Recorded_Before_Run" and (
+            not isinstance(snapshot, dict) or snapshot.get("status") != "PASS"
+            or snapshot.get("config_sha256") != config_hash or snapshot.get("use_bpea") is not mode):
+        raise ValueError(f"Stage 00 provenance mismatch for {trait}")
+    key = mode, effective
+    if previous_run is not None and key != previous_run:
+        raise ValueError(f"Mixed Stage 12 modes or effective configurations at {trait}")
+    return key
+
+
 def main():
     p = argparse.ArgumentParser(description="Integrate known rice gene list with 40-trait GWAS results.")
     p.add_argument("--pipeline-dir", default="/public/home/liuzhongpeng/population_snp/rice_gwas_946")
@@ -456,6 +502,8 @@ def main():
 
     pipe = Path(args.pipeline_dir)
     tag = args.downstream_tag
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", tag):
+        raise ValueError("Invalid downstream_tag")
     out_dir = pipe / "output" / "Downstream_Integration" / tag
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -509,11 +557,25 @@ def main():
     snpeff_by_trait = {}
 
     config_hash = hashlib.sha256((pipe / "config/config.yaml").read_bytes()).hexdigest()
+    pheno_by_trait = {}
+    run_key = None
     for t in trait_order:
         tdir = pipe / "output" / "traits" / t / tag
         manifest = json.loads((tdir / "Stage12_Final_Delivery/run_manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("config_sha256") != config_hash or manifest.get("pipeline_version") != "3.4.0":
-            raise ValueError(f"Outdated Stage 12 run for {t}. Check config and recompute using this version.")
+        run_key = verify_manifest(manifest, config_hash, t, tag, run_key)
+        pheno_by_trait[t] = phenotype_summary(manifest["phenotype_audit"], t, trait_meta.get(t, {}).get("h2", ""))
+        counts = {f"Tier {i}": int(pipe_summary[t][f"Tier{i}_QTLs"]) for i in (1, 2, 3)}
+        if manifest.get("qtl_tier_counts") != counts:
+            raise ValueError(f"Stage 12 manifest and summary counts differ for {t}")
+        observed_counts = dict.fromkeys(counts, 0)
+        for (trait, qid), row in qtl_lookup.items():
+            if trait != t:
+                continue
+            if int(row["N_Pheno"]) != pheno_by_trait[t]["N_Pheno"]:
+                raise ValueError(f"Stage 02 and Stage 08 phenotype counts disagree for {t}, {qid}")
+            observed_counts[row["Evidence_Tier"]] += 1
+        if observed_counts != counts:
+            raise ValueError(f"Master QTL rows differ from the manifest for {t}")
         all_g_path = tdir / "Stage11_Gene_Haplotype_Valid" / "Master_Gene_Prioritization_All.tsv"
         top_g_path = tdir / "Stage12_Final_Delivery" / "Top_Candidate_Genes_Per_QTL.tsv"
         con_path = tdir / "Stage11_Gene_Haplotype_Valid" / "Top_Gene_Haplotype_Contrasts.tsv"
@@ -617,6 +679,7 @@ def main():
                 "Min_P": fmt_p(min_p),
                 "Rep_SNP": q.get("Rep_SNP", ""),
                 "Rep_BP": rep_bp,
+                **{field: q[field] for field in TRAIT_COUNT_FIELDS},
                 "MSUID": msu,
                 "RAPID": kg["RAPID"],
                 "Known_Symbol": kg["Known_Symbol"],
@@ -629,7 +692,9 @@ def main():
                 "Max_PIP": ginfo.get("Max_PIP", "NA"),
                 "MAGMA_P": ginfo.get("MAGMA_P", "NA"),
                 "N_High_Mod": ginfo.get("N_High_Mod", "NA"),
-                "QK_Net_Contrast_P": fmt_p(parse_float(cinfo.get("QK_Net_Contrast_P"))),
+                "QK_Net_Contrast_P": fmt_p(valid_haplotype_p(cinfo)),
+                "Depth_Status": cinfo.get("Depth_Status", "NA"),
+                "N_Depth_Missing_Pheno": cinfo.get("N_Depth_Missing_Pheno", "NA"),
                 "RiceData_URL": kg["RiceData_URL"],
                 "_sort_tier": 0 if tier == "Tier 1" else 1,
                 "_sort_match": 0 if cat_match else 1,
@@ -703,6 +768,7 @@ def main():
             "QTL_ID": qid,
             "Evidence_Tier": tier,
             "QTL_Min_P": fmt_p(min_p),
+            **{field: qrow[field] for field in TRAIT_COUNT_FIELDS},
             "CHR": r.get("CHR", ""),
             "Gene_ID": gid,
             "Gene_Start": r.get("Start", ""),
@@ -729,6 +795,8 @@ def main():
             "QK_FDR_Trait": fmt_p(qk_fdr_tr),
             "QK_FDR_Global": f"{qk_global:.12g}" if qk_global is not None else "NA",
             "Hap_Test_Status": cinfo.get("Hap_Test_Status", "NOT_TARGETED"),
+            "Depth_Status": cinfo.get("Depth_Status", "NA"),
+            "N_Depth_Missing_Pheno": cinfo.get("N_Depth_Missing_Pheno", "NA"),
             "Effective_Hap_DF": cinfo.get("Effective_Hap_DF", "NA"),
             "Design_Condition_Number": cinfo.get("Design_Condition_Number", "NA"),
             "Untyped_Test_Status": cinfo.get("Untyped_Test_Status", "NOT_TARGETED"),
@@ -850,7 +918,7 @@ def main():
             "中文性状名": tm.get("cn_name", t),
             "生物学分类": tm.get("category", ""),
             "梯队": tm.get("tier_group", ""),
-            "广义遗传力H2": tm.get("h2", ""),
+            **pheno_by_trait[t],
             "Lambda_rMVP": lm_rmvp,
             "Lambda_GEMMA": lm_gemma,
             "Tier1_QTLs": t1,
@@ -869,6 +937,7 @@ def main():
     # 8. Write all 5 TSVs
     cols_overview = [
         "序号", "Trait", "中文性状名", "生物学分类", "梯队", "广义遗传力H2",
+        "H2_status", "Metadata_H2", "H2_Comparison", "N_Pheno",
         "Lambda_rMVP", "Lambda_GEMMA", "Tier1_QTLs", "Tier2_QTLs", "Tier3_QTLs", "Total_QTLs",
         "Tier12_QTLs_Hit_Known", "Unique_Known_Genes_Hit", "TraitMatched_Known_Symbols",
         "Novel_Star_TierA_All", "Novel_Star_TierA_PureNewQTL", "Novel_Strong_TierB", "Delivery_Dir"
@@ -876,13 +945,14 @@ def main():
     cols_known = [
         "Trait", "中文性状名", "生物学分类", "QTL_ID", "Evidence_Tier", "Trait_Category_Match",
         "CHR", "QTL_Start", "QTL_End", "Min_P", "Rep_SNP", "Rep_BP",
-        "MSUID", "RAPID", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
+        *TRAIT_COUNT_FIELDS, "MSUID", "RAPID", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
         "Gene_Start", "Gene_Stop", "Dist_to_RepBP_kb", "In_Top3_Prioritized",
-        "Max_PIP", "MAGMA_P", "N_High_Mod", "QK_Net_Contrast_P", "RiceData_URL"
+        "Max_PIP", "MAGMA_P", "N_High_Mod", "QK_Net_Contrast_P", "Depth_Status",
+        "N_Depth_Missing_Pheno", "RiceData_URL"
     ]
     cols_top = [
         "Priority_Class", "Trait", "中文性状名", "生物学分类", "QTL_ID", "Evidence_Tier", "QTL_Min_P",
-        "CHR", "Gene_ID", "Gene_Start", "Gene_End",
+        *TRAIT_COUNT_FIELDS, "CHR", "Gene_ID", "Gene_Start", "Gene_End",
         "Is_Known_Gene", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
         "QTL_Has_Known_Gene", "Known_Genes_In_Same_QTL",
         "Evidence_Dimensions_Met", "SuSiE_Converged", "Max_PIP", "In_95CS",
@@ -890,7 +960,7 @@ def main():
         "N_Typed_Haps", "N_Typed_Pheno", "Overall_Raw_P", "QK_Net_Contrast_P",
         "QK_FDR_Trait", "QK_FDR_Global", "N_Untyped_Pheno", "Untyped_Sensitivity_QK_P",
         "Hap_Test_Status", "Effective_Hap_DF", "Design_Condition_Number", "Untyped_Test_Status",
-        "Major_Hap_Effect_Summary",
+        "Depth_Status", "N_Depth_Missing_Pheno", "Major_Hap_Effect_Summary",
         "Key_Coding_Mutations", "MSU7_Note", "RiceData_URL"
     ]
     cols_hotspot = [

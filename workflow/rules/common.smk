@@ -1,3 +1,4 @@
+import json
 import os
 import re
 
@@ -33,12 +34,20 @@ S10_SNPEFF_DB = f"{OUT}/Stage10_SnpEff_DB"
 M_SW = config.get("models", {})
 _cli_bpea = config.get("use_bpea", None)
 if _cli_bpea is not None:
+    if str(_cli_bpea).lower() not in ("true", "1", "yes", "false", "0", "no"):
+        raise ValueError("Invalid use_bpea value")
     USE_BPEA = str(_cli_bpea).strip().lower() in ("true", "1", "yes")
 else:
     USE_BPEA = bool(M_SW.get("bpea", False))
 
 _raw_tag = str(config.get("downstream_tag", "auto")).strip()
 DOWNSTREAM_TAG = ("with_bpea" if USE_BPEA else "no_bpea") if _raw_tag in ("", "auto") else _raw_tag
+
+if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", DOWNSTREAM_TAG):
+    raise ValueError("Invalid downstream_tag")
+_wrong_mode = "no_bpea" if USE_BPEA else "with_bpea"
+if re.search(rf"(^|[_.-]){_wrong_mode}($|[_.-])", DOWNSTREAM_TAG, re.I):
+    raise ValueError("downstream_tag conflicts with use_bpea")
 
 # Per-trait output directories (Stages 05-07 shared; Stages 08-12 isolated by DOWNSTREAM_TAG)
 T_BASE = f"{OUT}/traits/{{trait}}"
@@ -57,7 +66,15 @@ TCFG = config["traits"]
 PRIMARY_TRAIT = TCFG["primary_trait"]
 GWAS_TRAITS = list(TCFG["gwas_traits"])
 QEI_TRAITS = list(TCFG.get("qei_traits", []))
-ALL_EXPORT_TRAITS = list(dict.fromkeys(GWAS_TRAITS))
+QEI_TARGET_TRAIT = TCFG.get("qei_target_trait") if M_SW.get("fast3_qei", False) else None
+if M_SW.get("fast3_qei", False):
+    if len(QEI_TRAITS) < 2 or len(set(QEI_TRAITS)) != len(QEI_TRAITS) or QEI_TARGET_TRAIT not in GWAS_TRAITS:
+        raise ValueError("QEI requires distinct environment columns and a configured GWAS qei_target_trait")
+ALL_EXPORT_TRAITS = list(dict.fromkeys(GWAS_TRAITS + (QEI_TRAITS if QEI_TARGET_TRAIT else [])))
+if not GWAS_TRAITS or len(set(GWAS_TRAITS)) != len(GWAS_TRAITS) or any(
+    not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", t) for t in ALL_EXPORT_TRAITS
+):
+    raise ValueError("Expected unique, nonempty GWAS trait names and safe column names")
 TRAIT_REGEX = "|".join(re.escape(t) for t in GWAS_TRAITS)
 
 # Structure parameters

@@ -43,8 +43,13 @@ def main():
             if not parts:
                 continue
             key = (parts[0], parts[1])
+            if key in fmiss or key[1] not in pheno_comp:
+                raise ValueError(f"Duplicate or unknown sample in --missing: {key}")
+            n_miss, n_geno = int(parts[3]), int(parts[4])
+            if not 0 <= n_miss <= n_geno or not n_geno:
+                raise ValueError(f"Invalid sample missingness counts: {key}")
             samples_order.append(key)
-            fmiss[key] = float(parts[-1])
+            fmiss[key] = n_miss / n_geno
 
     het_rate = {}
     with open(args.het, encoding="utf-8") as fh:
@@ -56,9 +61,15 @@ def main():
             key = (parts[0], parts[1])
             o_hom = float(parts[2])
             n_nm = float(parts[4])
-            het_rate[key] = (n_nm - o_hom) / n_nm if n_nm > 0 else 0.0
+            if key in het_rate or not 0 <= o_hom <= n_nm:
+                raise ValueError(f"Duplicate or invalid --het record: {key}")
+            het_rate[key] = (n_nm - o_hom) / n_nm if n_nm > 0 else None
 
-    vals = [het_rate.get(k, 0.0) for k in samples_order]
+    if fmiss.keys() != het_rate.keys() or {k[1] for k in samples_order} != set(pheno_comp):
+        raise ValueError("Sample sets differ across --het, --missing and the aligned phenotype list")
+    vals = [v for v in het_rate.values() if v is not None]
+    if not vals:
+        raise ValueError("No estimable sample heterozygosity")
     n = len(vals)
     mean_h = sum(vals) / n if n else 0.0
     sd_h = math.sqrt(sum((x - mean_h) ** 2 for x in vals) / (n - 1)) if n > 1 else 0.0
@@ -67,30 +78,33 @@ def main():
         cutoff_h = min(cutoff_h, hard_max)
 
     fail_miss = {k for k in samples_order if fmiss[k] > args.max_missing}
-    fail_het = {k for k in samples_order if het_rate.get(k, 0.0) > cutoff_h}
+    fail_het = {k for k in samples_order if het_rate[k] is not None and het_rate[k] > cutoff_h}
 
     adj = defaultdict(set)
-    max_pihat = defaultdict(float)
-    if Path(args.genome).exists():
-        with open(args.genome, encoding="utf-8") as fh:
-            header = fh.readline().split()
-            pihat_idx = header.index("PI_HAT") if "PI_HAT" in header else 9
-            for line in fh:
-                parts = line.split()
-                if not parts:
-                    continue
-                pihat = float(parts[pihat_idx])
-                if pihat < args.pihat_min:
-                    continue
-                k1 = (parts[0], parts[1])
-                k2 = (parts[2], parts[3])
-                max_pihat[k1] = max(max_pihat[k1], pihat)
-                max_pihat[k2] = max(max_pihat[k2], pihat)
-                if k1 not in fail_miss and k1 not in fail_het and k2 not in fail_miss and k2 not in fail_het:
-                    adj[k1].add(k2)
-                    adj[k2].add(k1)
+    excluded = fail_miss | fail_het
+    max_pihat = {}
+    with open(args.genome, encoding="utf-8") as fh:
+        pihat_idx = fh.readline().split().index("PI_HAT")
+        for line in fh:
+            parts = line.split()
+            if not parts:
+                continue
+            k1, k2 = tuple(parts[:2]), tuple(parts[2:4])
+            if k1 not in fmiss or k2 not in fmiss:
+                raise ValueError(f"Unknown sample in --genome: {k1}, {k2}")
+            if parts[pihat_idx] == "NA":
+                continue
+            pihat = float(parts[pihat_idx])
+            if not math.isfinite(pihat):
+                continue
+            # The removal threshold does not censor the reported maximum.
+            for key in (k1, k2):
+                max_pihat[key] = max(max_pihat.get(key, pihat), pihat)
+            if pihat >= args.pihat_min and k1 not in excluded and k2 not in excluded:
+                adj[k1].add(k2)
+                adj[k2].add(k1)
 
-    # Greedy dedup: drop fewer non-missing envs FIRST, then higher geno missingness, higher het, higher degree
+    # Greedy dedup: fewer phenotyped traits, higher degree, missingness, then heterozygosity.
     fail_pihat = set()
     while any(len(nei) > 0 for nei in adj.values()):
         candidates = [u for u, nei in adj.items() if len(nei) > 0]
@@ -138,14 +152,16 @@ def main():
     with tmp_sum.open("w", encoding="utf-8") as out:
         out.write("FID\tIID\tN_PHENO_ENVS\tF_MISS\tHET\tMAX_PIHAT\tFAIL_MISSING\tFAIL_HET\tFAIL_PIHAT\tREMOVED\n")
         for k in samples_order:
+            het = f"{het_rate[k]:.6f}" if het_rate[k] is not None else "NA"
+            pi = f"{max_pihat[k]:.4f}" if k in max_pihat else "NA"
             out.write(
                 f"{k[0]}\t{k[1]}\t{pheno_comp.get(k[1], 0)}\t{fmiss[k]:.6f}\t"
-                f"{het_rate.get(k, 0.0):.6f}\t{max_pihat.get(k, 0.0):.4f}\t"
+                f"{het}\t{pi}\t"
                 f"{1 if k in fail_miss else 0}\t{1 if k in fail_het else 0}\t"
                 f"{1 if k in fail_pihat else 0}\t{1 if k in all_fail else 0}\n"
             )
     tmp_sum.replace(f"{prefix}.sample_qc_summary.tsv")
-    print(f"[Stage01 sample_qc] total={n} clean={len(clean_keep)} fail_miss={len(fail_miss)} fail_het={len(fail_het)} fail_pihat={len(fail_pihat)}")
+    print(f"[Stage01 sample_qc] total={len(samples_order)} clean={len(clean_keep)} fail_miss={len(fail_miss)} fail_het={len(fail_het)} fail_pihat={len(fail_pihat)}")
 
 
 if __name__ == "__main__":

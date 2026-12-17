@@ -1,0 +1,150 @@
+"""Stage 01/02 contracts and an optional end-to-end lme4 curation regression."""
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from workflow.scripts.stage01 import align_samples_pre_qc as pre
+from workflow.scripts.stage02 import align_curated_phenotypes as align
+
+R_SCRIPT = Path(__file__).resolve().parents[1] / "workflow/scripts/phenotype_curation/02_compute_multienv_blup.R"
+
+
+def read(path, delimiter=","):
+    with path.open(encoding="utf-8") as fh:
+        return list(csv.DictReader(fh, delimiter=delimiter))
+
+
+class PhenotypeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.out = self.root / "aligned"
+        self.fam = self.root / "clean.fam"
+        self.table = self.root / "input.tsv"
+        self.herit = self.root / "herit.csv"
+        self.fam.write_text("f S2\nf S1\n")
+        self.table.write_text("Taxa\tA_BLUP\tB\tEnv\nS1\t1.00000001\t3\t4\nS2\t1.00000002\t1\t5\n")
+        self.herit.write_text("output_col,H2\nA_BLUP,0.7111111\n")
+
+    def stage02(self, traits="A_BLUP,B", extra=""):
+        args = ["align", "--traits-table", str(self.table), "--heritability-table", str(self.herit),
+                "--clean-fam", str(self.fam), "--traits-csv", traits, "--qei-only-csv", extra,
+                "--out-dir", str(self.out)]
+        with patch.object(sys, "argv", args):
+            align.main()
+        return json.loads((self.out / "phenotype_audit.json").read_text())
+
+    def test_pre_qc_only_counts_discovery_traits(self):
+        keep = self.root / "keep"
+        keep.write_text("S1\nS2\n")
+        result = self.root / "samples"
+        args = ["pre", "--traits-table", str(self.table), "--traits-csv", "B", "--keep-samples", str(keep),
+                "--out-samples", str(result), "--out-audit", str(self.root / "audit"),
+                "--out-completeness", str(self.root / "complete")]
+        with patch.object(sys, "argv", args):
+            self.table.write_text("Taxa\tB\tEnv\nS1\tNA\t4\nS2\t1\t5\n")
+            pre.main()
+            self.assertEqual(result.read_text(), "S2\n")
+            for bad in ("S2\t1\t2", "S3\tInf\t1", "S3\tinvalid\t1"):
+                self.table.write_text("Taxa\tB\tEnv\nS2\t1\t2\n" + bad + "\n")
+                with self.assertRaises(SystemExit):
+                    pre.main()
+
+    def test_legacy_precision_and_qei(self):
+        audit = self.stage02(extra="Env")
+        self.assertEqual(audit["n_traits"], 2)
+        self.assertEqual(audit["qei_only_traits"], ["Env"])
+        self.assertEqual(audit["heritability_by_trait"], {"A_BLUP": 0.7111111, "B": None})
+        self.assertEqual(audit["shift_audit_status"], "NOT_TESTED")
+        qc = audit["phenotype_qc_by_trait"]
+        self.assertEqual(qc["A_BLUP"]["H2_status"], "LEGACY_UNVERIFIED")
+        self.assertEqual(qc["B"]["H2_status"], "SINGLE_ENV_NA")
+        self.assertEqual(qc["Env"]["scope"], "QEI_ONLY")
+        rows = read(self.out / "traits.clean.tsv", "\t")
+        self.assertEqual([r["Taxa"] for r in rows], ["S2", "S1"])
+        self.assertEqual([float(r["A_BLUP"]) for r in rows], [1.00000002, 1.00000001])
+        self.assertEqual((self.out / "traits_by_name/trait.Env.txt").read_text(), "S2\t5.0\nS1\t4.0\n")
+
+    def test_duplicate_and_invalid_phenotypes(self):
+        for text in ("Taxa\tB\nS1\t5\nS2\t7\nS1\t999\n", "Taxa\tB\tB\nS1\t1\t2\n",
+                     "Taxa\tB\nS1\t1\n", "Taxa\tB\nS1\t2\nS2\t2\n",
+                     "Taxa\tB\nS1\tNA\nS2\tNA\n", "Taxa\tB\nS1\tbad\nS2\t2\n"):
+            self.table.write_text(text)
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                self.stage02("B")
+        self.assertFalse((self.out / "traits.clean.tsv").exists())
+
+    def test_invalid_or_unavailable_heritability(self):
+        for value in ("-0.2", "1.12", "bad", "inf", "0.8\nA_BLUP,0.4"):
+            self.herit.write_text(f"output_col,H2\nA_BLUP,{value}\n")
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                self.stage02()
+        self.herit.write_text("output_col,H2\nA_BLUP,NA\n")
+        audit = self.stage02()
+        self.assertIsNone(audit["heritability_by_trait"]["A_BLUP"])
+        self.assertEqual(audit["phenotype_qc_by_trait"]["A_BLUP"]["H2_status"], "MISSING_BLUP_H2")
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_environment_overlap_and_fit_gate(self):
+        if subprocess.run(["Rscript", "-e", 'quit(status=!requireNamespace("lme4", quietly=TRUE))']).returncode:
+            self.skipTest("lme4 unavailable")
+        base = self.root / "output"
+        mb = base / "multienv_blup"
+        mb.mkdir(parents=True)
+        se = base / "single_env"
+        se.mkdir()
+        rng = np.random.default_rng(666)
+        n = 620
+        x = rng.normal(size=n)
+        err = rng.normal(size=n) * 0.1
+        err -= err.mean()
+        left, right = x.copy(), x + 2
+        left[310:] = np.nan
+        right[:307] = np.nan
+        right[308] += 0.07
+        right[309] -= 0.06
+        # A has only three joint observations. C has a singular environment fit.
+        cols = {"A_1": left, "A_2": right, "B_1": x + err, "B_2": x - err + 2,
+                "C_1": x + err, "C_2": x - err, "D_1": x, "E_1": x}
+        with (se / "phenotypes_946_all255_clean.tsv").open("w") as fh:
+            fh.write("Taxa\t" + "\t".join(cols) + "\n")
+            for i in range(n):
+                vals = ["NA" if np.isnan(a[i]) else str(a[i]) for a in cols.values()]
+                fh.write(f"S{i}\t" + "\t".join(vals) + "\n")
+        (base / "sample_metadata_946.tsv").write_text("Taxa\t亚种\n" + "".join(f"S{i}\tG{i%2}\n" for i in range(n)))
+        (base / "trait_summary_255_clean.csv").write_text(
+            "trait,prefix,missing_rate_clean,n_uniq,R2_subpop\nE_1,E,0,620,0.07\n")
+        (mb / "trait_family_rules.csv").write_text(
+            "family_id,output_col,included_traits,scale_mode,near_duplicate_warning\n"
+            + "".join(f"{t},{t}_BLUP,{t}_1;{t}_2,raw,FALSE\n" for t in "ABC")
+            + "D,D_BLUP,D_1,raw,FALSE\n")
+        env = dict(os.environ, PHENOTYPE_CURATION_DIR=str(self.root), BLUP_MIN_REPEAT_FRACTION="0.5",
+                   BLUP_MIN_PAIR_N="30")
+        run = subprocess.run(["Rscript", str(R_SCRIPT)], cwd=self.root, env=env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.herit = mb / "trait_family_heritability.csv"
+        a, b, c, d = read(self.herit)
+        self.assertEqual((a["n_taxa_repeated"], a["recommend_level"]), ("3", "Review_Overlap"))
+        self.assertEqual(b["recommend_level"], "Core_HighStability", run.stdout)
+        self.assertEqual((c["singular_fit"], c["recommend_level"]), ("TRUE", "Review_Fit"))
+        self.assertEqual(d["fit_converged"], "FALSE")
+        self.assertEqual(read(mb / "trait_environment_overlap.csv")[0]["n_joint"], "3")
+        self.table = base / "gwas_ready/phenotypes_946_master_recommended.tsv"
+        self.assertEqual(set(read(self.table, "\t")[0]), {"Taxa", "B_BLUP", "E_1"})
+        audit = self.stage02("B_BLUP,E_1")
+        self.assertEqual(audit["phenotype_qc_by_trait"]["B_BLUP"]["H2_status"], "EXTERNAL_QC_REPORTED")
+
+
+if __name__ == "__main__":
+    unittest.main()

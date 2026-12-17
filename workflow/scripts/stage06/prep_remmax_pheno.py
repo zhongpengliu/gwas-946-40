@@ -1,25 +1,53 @@
 #!/usr/bin/env python3
-"""Stage 06: Export REMMAX phenotype file (FID IID 1 trait)."""
+"""Match GMAT phenotypes and the PLINK keep list in input FAM order."""
 from __future__ import annotations
 
+import argparse
 import csv
-import sys
+import math
 from pathlib import Path
 
 
 def main():
-    if len(sys.argv) != 5:
-        sys.exit("Usage: prep_remmax_pheno.py <fam> <traits.clean.tsv> <trait> <out.txt>")
-    fam_p, phe_p, tr, out_p = sys.argv[1:5]
-    rows = {r["Taxa"]: r[tr] for r in csv.DictReader(open(phe_p, newline="", encoding="utf-8"), delimiter="\t")}
-    tmp = Path(out_p + ".tmp")
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    with open(fam_p, encoding="utf-8") as f, tmp.open("w", encoding="utf-8") as g:
-        for line in f:
-            p = line.split()
-            if len(p) >= 2:
-                g.write(f"{p[0]}\t{p[1]}\t1\t{rows[p[1]]}\n")
-    tmp.replace(out_p)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("fam", type=Path)
+    parser.add_argument("traits", type=Path)
+    parser.add_argument("trait")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--keep", type=Path)
+    args = parser.parse_args()
+
+    rows = {}
+    with args.traits.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            iid = row["Taxa"]
+            if not iid or iid in rows:
+                raise ValueError(f"missing or duplicate phenotype IID {iid!r}")
+            rows[iid] = row[args.trait].strip()
+
+    seen = set()
+    kept = []
+    with args.fam.open(encoding="utf-8") as fh:
+        for line in fh:
+            fid, iid = line.split()[:2]
+            if iid in seen or iid not in rows:
+                raise ValueError(f"unmatched or duplicate FAM IID {iid!r}")
+            seen.add(iid)
+            value = rows[iid]
+            if value.lower() in ("", "na", "nan"):
+                continue
+            if not math.isfinite(float(value)):
+                raise ValueError(f"non-finite phenotype for {iid!r}")
+            kept.append((fid, iid, value))
+    if len({float(val) for _, _, val in kept}) < 2:
+        raise ValueError("REMMAX needs nonconstant, observed phenotypes")
+    if len(kept) != len(seen) and not args.keep:
+        raise ValueError("use --keep to subset the genotypes to observed phenotypes")
+    args.out.parent.mkdir(exist_ok=True, parents=True)
+    args.out.write_text("".join(f"{fid}\t{iid}\t1\t{val}\n" for fid, iid, val in kept), encoding="utf-8")
+    if args.keep:
+        args.keep.write_text("".join(f"{fid}\t{iid}\n" for fid, iid, _ in kept), encoding="utf-8")
+    print(f"[REMMAX] {len(kept)}/{len(seen)} nonmissing phenotypes")
 
 
 if __name__ == "__main__":

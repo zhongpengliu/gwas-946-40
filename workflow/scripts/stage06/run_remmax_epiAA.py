@@ -1,29 +1,22 @@
 #!/usr/bin/env python3
-"""Stage 06: Seeded REMMAX AA epistasis approximate scan via gmat."""
+"""Seeded REMMAX approximate scan, with typed genotypes matched to observations."""
 from __future__ import annotations
 
+import argparse
 import logging
-import os
-import sys
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
+
 import numpy as np
 
-logging.basicConfig(level=logging.INFO)
-for _n, _a in (("int", int), ("float", float), ("bool", bool)):
-    if not hasattr(np, _n):
-        setattr(np, _n, _a)
 
-
-def main():
-    if len(sys.argv) < 5:
-        sys.exit("Usage: run_remmax_epiAA.py <bed_prefix> <pheno.txt> <out_prefix> <p_cut> [seed=2026]")
-    bed, pheno, out_prefix, p_cut = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-    seed = int(sys.argv[5]) if len(sys.argv) >= 6 else 2026
-    np.random.seed(seed)
-
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
+def run_scan(bed, pheno, prefix, p_cut, seed):
+    # Legacy GMAT versions still reference NumPy aliases removed in 1.24.
+    for name, alias in (("int", int), ("float", float), ("bool", bool)):
+        if name not in vars(np):
+            setattr(np, name, alias)
     import random_pair as project_rp
     import gmat.remma.random_pair as gmat_rp
     gmat_rp.random_pair = project_rp.random_pair
@@ -34,26 +27,66 @@ def main():
     from gmat.remma import annotation_snp_pos
     from gmat.remma.remma_epiAA.remma_epiAA_approx import remma_epiAA_approx
     remma_epiAA_approx.__globals__["random_pair"] = project_rp.random_pair
-
-    os.makedirs(os.path.dirname(out_prefix) or ".", exist_ok=True)
-    stale = out_prefix + ".random_pair"
-    if os.path.isfile(stale):
-        os.remove(stale)
-
+    np.random.seed(seed)
     agmat(bed)
     ag = np.loadtxt(bed + ".agrm0")
+    if not np.isfinite(ag).all():
+        raise ValueError("nonfinite REMMAX kinship")
     gmat_lst = [ag, ag * ag]
-    var_file = out_prefix + ".var.txt"
+    var_file = prefix + ".var.txt"
     wemai_multi_gmat(pheno, bed, gmat_lst, out_file=var_file)
     var_com = np.loadtxt(var_file)
-    remma_epiAA_approx(pheno, bed, gmat_lst, var_com, p_cut=p_cut, out_file=out_prefix)
+    if not np.isfinite(var_com).all():
+        raise ValueError("nonfinite REMMAX variance components")
+    remma_epiAA_approx(pheno, bed, gmat_lst, var_com, p_cut=p_cut, out_file=prefix)
+    results = [prefix + ext for ext in ("", ".txt", ".epiAA") if Path(prefix + ext).is_file()]
+    if len(results) != 1:
+        raise ValueError(f"expected one REMMAX result, found {results}")
+    result = results[0]
+    annotation_snp_pos(result, bed, p_cut=p_cut, dis=0)
+    return result
 
-    cand = [out_prefix, out_prefix + ".txt", out_prefix + ".epiAA"]
-    res = next((c for c in cand if os.path.isfile(c)), None)
-    if res is None:
-        raise SystemExit(f"REMMAX output missing around {out_prefix}")
-    annotation_snp_pos(res, bed, p_cut=p_cut, dis=0)
-    print("REMMAX_DONE", res)
+
+def sample_ids(path):
+    with path.open(encoding="utf-8") as fh:
+        return [line.split()[:2] for line in fh if line.strip()]
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    p = argparse.ArgumentParser()
+    p.add_argument("bed_prefix")
+    p.add_argument("pheno")
+    p.add_argument("out_prefix", type=Path)
+    p.add_argument("p_cut", type=float)
+    p.add_argument("seed", type=int, nargs="?", default=2026)
+    p.add_argument("--keep", required=True)
+    p.add_argument("--plink", required=True)
+    args = p.parse_args()
+    if not 0 < args.p_cut <= 1:
+        p.error("invalid REMMAX p_cut")
+
+    args.out_prefix.parent.mkdir(parents=True, exist_ok=True)
+    # Some GMAT builds require a phenotype for every FAM member and exit
+    # successfully if one is missing. Avoid consuming files from earlier runs.
+    with tempfile.TemporaryDirectory(dir=args.out_prefix.parent) as tmp:
+        bed = str(Path(tmp) / "panel")
+        # Remove variants that became monomorphic after phenotype subsetting.
+        # Multiple-testing denominators still use the original panel size.
+        subprocess.run([args.plink, "--bfile", args.bed_prefix, "--keep", args.keep,
+                        "--mac", "1", "--make-bed", "--keep-allele-order", "--allow-extra-chr",
+                        "--out", bed], check=True, stdout=subprocess.DEVNULL)
+        if sample_ids(Path(bed + ".fam")) != sample_ids(Path(args.pheno)):
+            raise ValueError("REMMAX FAM/phenotype mismatch")
+        try:
+            result = run_scan(bed, args.pheno, str(Path(tmp) / "epiAA"), args.p_cut, args.seed)
+        except SystemExit as exc:
+            raise RuntimeError(f"GMAT exited early ({exc.code})") from exc
+        # Preserve the marker order for the raw zero-based GMAT indices.
+        for src, suffix in ((result, ""), (Path(tmp) / "epiAA.var.txt", ".var.txt"),
+                            (bed + ".bim", ".bim"), (result + ".anno", ".anno")):
+            shutil.copyfile(src, str(args.out_prefix) + suffix)
+    print("REMMAX_DONE", args.out_prefix)
 
 
 if __name__ == "__main__":

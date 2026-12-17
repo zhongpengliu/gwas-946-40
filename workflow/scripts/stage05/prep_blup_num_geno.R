@@ -12,10 +12,10 @@ bim <- fread(paste0(prefix, ".bim"), header = FALSE)
 fam <- fread(paste0(prefix, ".fam"), header = FALSE)
 if (nrow(bim) > max_snps) stop("Too many SNPs for BLUPmrMLM: ", nrow(bim))
 bm <- BEDMatrix(prefix, simple_names = TRUE)
-phe_dt <- fread(phe, header = TRUE)
+phe_dt <- fread(phe, header = TRUE, colClasses = list(character = 1))
 phe_ids <- as.character(phe_dt[[1]])
 idx <- match(phe_ids, as.character(rownames(bm)))
-if (anyNA(idx)) stop("Phenotype IDs missing in BEDMatrix")
+if (!length(idx) || anyNA(idx) || anyDuplicated(phe_ids)) stop("Empty, missing or duplicated BLUP phenotype IDs")
 
 allele1 <- as.character(bim$V5); allele1[is.na(allele1) | allele1 == ""] <- "A"
 dir.create(dirname(out), recursive = TRUE, showWarnings = FALSE)
