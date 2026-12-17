@@ -25,8 +25,10 @@
 
 ## 验证与限制
 
-运行 `python3 -m unittest discover -s tests -v`，检查结尾的通过数与跳过项。依赖外部工具的集成测试需在有相应软件的环境补跑。本次共验证 122 项，其中本地通过 115 项，依赖 Linux 工具的 7 项在集群通过。测试包括模拟矩阵、错位的 PC 与样本表、模型来源、空结果、条件模型、已有目录保护、Snakemake 依赖图和 Slurm 参数。
+在仓库根目录运行 `python3 -m unittest discover -s tests -v`，检查结尾的通过数与跳过项。跑完整套测试时，测试用 Python 需要能导入 NumPy、PyYAML、SciPy、pandas、matplotlib、openpyxl，并能找到 Snakemake 的 cluster-generic 插件。命令行还需能调用 Snakemake 8、PLINK 1.9、GEMMA、bcftools、bgzip、Rscript、zcat 和 pdftotext。R 测试用到 data.table、ggplot2、gridExtra、RColorBrewer 和 lme4 等包。日常换表型只需运行 Stage00 检查本批所用环境。
+
+本地通过 115 项，另 7 项依赖 Linux 工具。在崖州湾计算节点复测全部 122 项，零失败、零跳过。测试包括模拟矩阵、错位的 PC 与样本表、模型来源、空结果、条件模型、已有目录保护、Snakemake 依赖图和 Slurm 参数。
 
 在崖州湾从 VCF 子集开始，用模拟定量性状逐步运行 Stage00–14。复用同一小型面板测试第二个性状，交付空候选表。再把两个性状放在一个批次中，实际开启 BPEA、改用 rMVP 作为 SuSiE 来源、关闭条件分析和 LD 图。检查了两个性状的 H²、区间和候选记录是否分别对应各自的输入。另用四个已有性状重新拟合 BLINK 与 BLUPmrMLM，检查原有标记、效应、LOD、共识区间、候选排序及修正前后的状态列。历史面板验证复用了部分已核对的上游产物，未从全量原始 VCF 重新运行全部模型。
 
-这些测试适用于当前的 MSU7 参考数据和软件环境。更换参考体系、二分类结局、直接输入原始重复测量、不同版本 GAPIT 的返回结构和其他集群配置需要单独验证。
+这些测试适用于当前的 MSU7 参考数据和软件环境。Stage10 按已有方法用 FASTA 和 GFF3 建库，未独立核查 CDS 和蛋白序列。缺少 protein.fa 时 SnpEff 跳过可选的稀有氨基酸注释，建库日志会列出提示及基因坐标调整。更换参考体系、二分类结局、直接输入原始重复测量、不同版本 GAPIT 的返回结构和其他集群配置需要单独验证。
