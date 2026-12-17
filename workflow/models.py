@@ -23,9 +23,27 @@ def validate_models(cfg):
     if disabled:
         raise ValueError(f"Required for complete-case tests and four-dimensional evidence: {disabled}")
     fine = cfg["finemapping"]
+    consensus = cfg["consensus"]
+    magma = cfg.setdefault("magma", {})
+    if not isinstance(magma, dict):
+        raise ValueError("Expected magma.source_model")
+    cfg.setdefault("random_seed", 2026)
+    if type(cfg["random_seed"]) is not int or not 0 <= cfg["random_seed"] <= 2147483647:
+        raise ValueError("random_seed must be a non-negative R integer")
+    fine.setdefault("susie_source_model", "gemma_lmm")
+    fine.setdefault("coverage", .95)
+    magma.setdefault("source_model", "gemma_lmm")
+    consensus.setdefault("study_wide_primary_model", "gemma_lmm")
+    consensus.setdefault("tier1_min_lead_r2", .6)
+    if type(fine["coverage"]) not in (int, float) or not 0 < fine["coverage"] < 1:
+        raise ValueError("finemapping.coverage must be between zero and one")
+    r2 = consensus["tier1_min_lead_r2"]
+    if type(r2) not in (int, float) or not 0 < r2 <= 1:
+        raise ValueError("Invalid tier1_min_lead_r2")
     if fine.get("enable_conditional_lmm", switches["conditional_lmm"]) != switches["conditional_lmm"]:
         raise ValueError("Conflicting conditional settings. Use models.conditional_lmm only.")
-    for key, model in [("susie_source_model", fine.get("susie_source_model", "gemma_lmm")),
-                       ("study_wide_primary_model", cfg["consensus"].get("study_wide_primary_model", "gemma_lmm"))]:
+    for key, model in [("susie_source_model", fine["susie_source_model"]),
+                       ("magma.source_model", magma["source_model"]),
+                       ("study_wide_primary_model", consensus["study_wide_primary_model"])]:
         if model not in SINGLE_LOCUS or not switches[model]:
             raise ValueError(f"{key} must name an enabled single-locus model: {model}")

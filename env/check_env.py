@@ -1,14 +1,8 @@
-#!/usr/bin/env bash
-# ============================================================================
-# Stage 00: Read-Only Pre-Flight Gate & Version Provenance Capture
-# Usage: bash env/check_env.sh config/config.yaml [--out-json path.json] [--use-bpea true|false]
-# ============================================================================
-set -euo pipefail
-
-bootstrap="${GWAS_BOOTSTRAP_PYTHON:-python3}"
-if [ ! -x "$bootstrap" ]; then bootstrap=python3; fi
-"$bootstrap" - "$@" << 'PY'
+#!/usr/bin/env python3
+"""Stage 00. Validate this batch's configured inputs and tools before running analyses."""
 import argparse
+import math
+import random
 import hashlib
 import json
 import os
@@ -24,14 +18,12 @@ import yaml
 parser = argparse.ArgumentParser()
 parser.add_argument("config", nargs="?", default="config/config.yaml", type=Path)
 parser.add_argument("--out-json", type=Path)
-parser.add_argument("--use-bpea", choices=["true", "false"])
 args = parser.parse_args()
 cfg_path = args.config.resolve()
 out_json = args.out_json
 cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
 models = cfg["models"]
-mode = args.use_bpea or cfg.get("use_bpea", cfg["models"].get("bpea", False))
-use_bpea = str(mode).lower() in {"true", "yes", "1"}
+use_bpea = models["bpea"]
 errors = []
 checks = []
 versions = {
@@ -75,9 +67,14 @@ if ok:
     ok, dirty = run_cmd(["git", "-C", cfg["project_dir"], "status", "--porcelain", "--untracked-files=no"])
     versions["git_modified"] = bool(dirty) if ok else None
 
-# 1. Raw inputs
+# 1. Effective inputs from gwas.py init
 inp = cfg.get("input", {})
-for k, v in inp.items():
+for k in ("traits_table", "chrom_map", "ref_fasta", "ref_gff3", "vcf", "keep_samples_list", "heritability_table"):
+    if k == "heritability_table" and not inp.get(k):
+        continue
+    if k in ("vcf", "keep_samples_list") and cfg.get("panel_dir"):
+        continue
+    v = inp.get(k, "")
     p = Path(v)
     ok = p.is_file() and p.stat().st_size > 0
     record("input", k, ok, f"{v} (size={p.stat().st_size if p.exists() else 0})")
@@ -91,23 +88,26 @@ if "vcf" in inp:
 
 # 2. Runtime binaries & repos
 rt = cfg.get("runtime", {})
-for k in ("sif", "snakemake_bin", "host_python", "host_plink", "host_rscript", "blink_rscript", "conda_sh", "bpea_bin", "ricepilaf_dir"):
+for k in ("sif", "snakemake_bin", "host_python", "host_plink", "blink_rscript", "conda_sh", "bpea_bin", "ricepilaf_dir"):
     if (k == "bpea_bin" and not use_bpea) or (k == "blink_rscript" and not models["blink"]):
         continue
     p = Path(rt.get(k, ''))
-    ok = p.is_dir() if k == "ricepilaf_dir" else p.is_file()
+    ok = p.is_dir() if k == "ricepilaf_dir" else p.is_file() and p.stat().st_size > 0
     record("runtime", k, ok, str(p))
 susie_py = Path(rt["susie_inf_dir"]) / "susieinf" / "susieinf.py"
 record("runtime", "susieinf_py", susie_py.is_file(), str(susie_py))
 if models["blink"]:
     rlibs_dir = Path(rt["r_libs_dir"])
-    record("runtime", "r_libs_dir", rlibs_dir.is_dir(), str(rlibs_dir))
+    record("runtime", "r_libs_dir", (rlibs_dir / "GAPIT/DESCRIPTION").is_file(), str(rlibs_dir))
 
 # 3. Host tool execution checks
 for label, cmd in [
     ("snakemake", [rt["snakemake_bin"], "--version"]),
     ("host_python", [rt["host_python"], "--version"]),
-    ("host_statistics", [rt["host_python"], "-c", "import numpy, scipy.stats, yaml; print(numpy.__version__, scipy.__version__)"]),
+    ("host_statistics", [rt["host_python"], "-c", "import numpy, scipy.stats, pysam, yaml; print(numpy.__version__, scipy.__version__, pysam.__version__)"]),
+    ("susie_inf", [rt["host_python"], "-B", "-c",
+                   "import sys; sys.path.insert(0,sys.argv[1]); import susieinf; print(susieinf.__file__)",
+                   str(susie_py.parent)]),
     ("host_plink", [rt["host_plink"], "--version"]),
     ("bpea", [rt.get("bpea_bin", ""), "--version"]),
 ]:
@@ -135,8 +135,6 @@ sif = rt["sif"]
 bind = rt["singularity_bind"]
 sing_prefix = ["singularity", "exec", "-B", bind, sif]
 # 无参数调用会异常退出。用模拟数据实际检查亲缘矩阵和关联结果。
-import random
-import math
 rng = random.Random(350)
 if models["emmax"]:
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
@@ -148,17 +146,19 @@ if models["emmax"]:
         with open(prefix+".tped","w") as geno:
             for j in range(100):
                 print(1,"rs"+str(j),0,j+1,*(rng.choice(["1 1","2 2"]) for _ in range(32)),file=geno)
-        for name, args, suffix, rows in [
+        for name, command, suffix, rows in [
             ("emmax_kin", ["emmax-kin-intel64","-v","-d","10","-o",prefix+".kin",prefix], ".kin",32),
             ("emmax", ["emmax-intel64","-v","-d","10","-t",prefix,"-p",prefix+".pheno","-k",prefix+".kin","-o",prefix], ".ps",100)
         ]:
-            ok, out = run_cmd(sing_prefix + args)
+            ok, out = run_cmd(sing_prefix + command)
             result = Path(prefix+suffix)
             lines = result.read_text().splitlines() if result.is_file() else []
             try:
                 ok = ok and len(lines)==rows and all(
                     len(row.split())==32 and all(math.isfinite(float(x)) for x in row.split())
                     if name=="emmax_kin" else 0 <= float(row.split()[-1]) <= 1 for row in lines)
+                if name == "emmax" and cfg["finemapping"]["susie_source_model"] in ("emmax", "emmax_cov"):
+                    ok = ok and all(len(row.split()) == 4 and 0 < float(row.split()[2]) < math.inf for row in lines)
             except (ValueError, IndexError):
                 ok = False
             detail = f"synthetic test: {len(lines)}/{rows} rows"
@@ -166,6 +166,13 @@ if models["emmax"]:
                 detail += " " + out[:100] + " " + out[-300:]
             record("container", name, ok, detail)
             versions["container_tools"][name] = detail
+
+packages = ["rMVP", "data.table", "ggplot2", "CMplot", "gridExtra"]
+if not cfg.get("panel_dir"):
+    packages.extend(["pophelper", "RColorBrewer"])
+r_check = (f'pkgs=c({",".join(map(json.dumps, packages))}); '
+           'ok=all(sapply(pkgs, requireNamespace, quietly=TRUE)); '
+           'cat("R=", R.version.string, "PKGS_OK=", ok); quit(status=ifelse(ok,0,1))')
 
 for tool, cmd in [
     ("bcftools", sing_prefix + ["bcftools", "--version"]),
@@ -176,7 +183,7 @@ for tool, cmd in [
     ("PopLDdecay", sing_prefix + ["PopLDdecay"]),
     ("LDBlockShow", sing_prefix + ["LDBlockShow"]),
     ("snpEff", sing_prefix + ["java", "-jar", "/opt/snpEff/snpEff.jar", "-version"]),
-    ("R_container", sing_prefix + ["Rscript", "-e", 'pkgs=c("rMVP","lme4","emmeans","data.table","ggplot2","CMplot","pophelper","car","RColorBrewer","scatterplot3d","gridExtra"); ok=all(sapply(pkgs, requireNamespace, quietly=TRUE)); cat("R=", R.version.string, "PKGS_OK=", ok, "\n"); quit(status=ifelse(ok,0,1))']),
+    ("R_container", sing_prefix + ["Rscript", "-e", r_check]),
 ]:
     if tool == "LDBlockShow" and not models["ldblockshow"]:
         continue
@@ -189,40 +196,61 @@ for tool, cmd in [
     record("container", tool, has_ok and ok, first[:160])
     versions["container_tools"][tool] = first[:160]
 
-# 5. Conda environments & R/Python imports
-conda_sh = rt["conda_sh"]
-env_checks = [
-    ("blink_gapit", f'{rt["blink_rscript"]} -e \''
-        f'.libPaths(c("{rt["r_libs_dir"]}", .libPaths())); library(GAPIT); library(BEDMatrix); library(data.table); '
-        'stopifnot("Multi_iter" %in% names(formals(GAPIT))); cat("GAPIT_OK=", as.character(packageVersion("GAPIT")), "\\n")\''),
-    ("Fast3VmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && '
-        'export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib/R/lib:${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH:-}" && '
-        'export LD_PRELOAD="${CONDA_PREFIX}/lib/libtbb.so.2" && '
-        'Rscript -e \'library(Fast3VmrMLM); cat("FAST3_OK=TRUE\\n")\''),
-    ("BLUPmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && '
-        'Rscript -e \'library(mrMLM); library(gaston); library(abess); library(BEDMatrix); library(data.table); '
-        'library(bigmemory); stopifnot(all(c("Kbm","LMM_bm","ebayes_EM") %in% getNamespaceExports("mrMLM"))); '
-        'cat("MRMLM_OK=", as.character(packageVersion("mrMLM")), "\\n")\''),
-    ("remmax_gmat", f'source "{conda_sh}" && conda activate {rt["remmax_conda_env"]} && python -c "import gmat, numpy; print(\x27GMAT_OK=\x27, getattr(gmat, \x27__version__\x27, \x27unreported\x27), \x27numpy=\x27, numpy.__version__)"'),
-    ("ricepilaf", f'source "{conda_sh}" && conda activate {rt["ricepilaf_conda_env"]} && python -c "import pandas; print(\x27RICEPILAF_PY_OK=\x27, pandas.__version__)"'),
-    ("HiTE_plotting", f'"{rt.get("hite_python", "/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python")}" -c "import matplotlib, openpyxl, scipy, yaml, pandas; print(\x27HITE_PLOT_OK=\x27, matplotlib.__version__)"'),
-]
-for ename, sh_cmd in env_checks:
-    if ename == "blink_gapit" and not models["blink"]:
-        continue
-    if ename == "BLUPmrMLM" and not models["blupmrllm"]:
-        continue
-    if ename == "Fast3VmrMLM" and not (models["fast3_qtn"] or models["fast3_qei"]):
-        continue
-    if ename == "remmax_gmat" and not models["remmax"]:
-        continue
-    if ename == "HiTE_plotting" and cfg.get("env_versions_file"):
-        continue  # only the historical publication scripts use this environment
-    ok, out = run_cmd(["bash", "-c", sh_cmd])
-    line = [l for l in out.splitlines() if "OK=" in l or "OK" in l]
-    msg = line[-1] if line else (out.splitlines()[-1] if out else "")
-    record("conda", ename, ok, msg[:140])
-    versions["conda_envs"][ename] = {"ok": ok, "detail": msg[:140]}
+# 5. Construct commands only for tools enabled in this batch.
+def conda_command(name, *args):
+    return ["bash", "-c", 'source "$1" && conda activate "$2" && shift 2 && "$@"',
+            "probe", rt["conda_sh"], rt[name], *args]
+
+
+def environment(label, cmd):
+    ok, out = run_cmd(cmd)
+    lines = [line for line in out.splitlines() if "OK" in line]
+    detail = lines[-1] if ok and lines else out[-450:]
+    record("conda", label, ok, detail)
+    versions["conda_envs"][label] = {"ok": ok, "detail": detail}
+
+
+if models["blink"]:
+    code = (f'library(GAPIT, lib.loc="{rt["r_libs_dir"]}"); library(BEDMatrix); library(data.table); '
+            'stopifnot("Multi_iter" %in% names(formals(GAPIT))); cat("GAPIT_OK=", as.character(packageVersion("GAPIT")))')
+    environment("blink_gapit", [rt["blink_rscript"], "-e", code])
+
+if models["fast3_qtn"]:
+    wrapper = Path(cfg["project_dir"]) / "workflow/scripts/stage05/run_with_fast3_env.sh"
+    environment("Fast3VmrMLM", conda_command("fast3_conda_env", "bash", str(wrapper), "-e",
+                'library(Fast3VmrMLM); cat("FAST3_OK=TRUE")'))
+
+if models["blupmrllm"]:
+    code = ('library(mrMLM); library(gaston); library(abess); library(BEDMatrix); library(data.table); '
+            'library(bigmemory); stopifnot(all(c("Kbm","LMM_bm","ebayes_EM") %in% getNamespaceExports("mrMLM"))); '
+            'cat("MRMLM_OK=", as.character(packageVersion("mrMLM")))')
+    environment("BLUPmrMLM", conda_command("fast3_conda_env", "Rscript", "-e", code))
+
+if models["remmax"]:
+    environment("remmax_gmat", conda_command("remmax_conda_env", "python", "-c",
+                "import gmat, numpy; print('GMAT_OK=', getattr(gmat, '__version__', 'unreported'), numpy.__version__)"))
+
+# Exercise Stage 10 on a small nonempty MSU7 interval. The probe has its own cache.
+pilaf = cfg["ricepilaf"]
+app = Path(rt["ricepilaf_dir"])
+needed = ["callbacks/lift_over/util.py", "callbacks/summary/util.py", "callbacks/constants.py",
+          "config/parse_config.py", "static/app_data/annotations/Nb", "static/app_data/network_modules"]
+missing = [name for name in needed if not (app / name).exists()]
+record("runtime", "ricepilaf_data", not missing, str(missing) if missing else str(app))
+if not missing:
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+        windows = Path(folder) / "probe.tsv"
+        windows.write_text("name\tQTL_ID\tchrom\tstart\tend\nprobe\tprobe\t1\t250000\t370000\n")
+        script = Path(cfg["project_dir"]) / "workflow/scripts/stage10/run_ricepilaf_summary.py"
+        probe = conda_command("ricepilaf_conda_env", "python", str(script), "--install-dir", str(app),
+                              "--windows-tsv", str(windows), "--network", pilaf["coexpression_network"],
+                              "--algorithm", pilaf["coexpression_algorithm"],
+                              "--module-size", str(pilaf["coexpression_module_size"]), "--top-n", "1",
+                              "--out-dir", folder)
+        environment("ricepilaf", probe)
+        genes = Path(folder) / "ricepilaf_top_genes.tsv"
+        scored = genes.is_file() and len(genes.read_text().splitlines()) == 2
+        record("conda", "ricepilaf_score", scored, "MSU7 probe scored" if scored else "No result for MSU7 probe")
 
 if out_json is not None:
     out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -238,4 +266,3 @@ if errors:
     print(f"\n[Stage 00 FAIL] {len(errors)} check(s) failed.", file=sys.stderr)
     sys.exit(1)
 print(f"\n[Stage 00 PASS] All {len(checks)} checks passed cleanly.")
-PY

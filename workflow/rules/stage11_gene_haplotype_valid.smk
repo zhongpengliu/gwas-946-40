@@ -14,7 +14,7 @@ rule s11_gene_prioritization:
         susie_pips = f"{T_S09}/susie_inf/susie_all_pips.tsv",
         magma_fdr = f"{T_S07}/magma.{{trait}}.genes.fdr.tsv",
         ann_vcf = f"{T_S10}/snpeff/tier12_all.ann.vcf",
-        gwas_mlm = f"{S04_STD}/rmvp_mlm.{{trait}}.gwas.tsv" if "rmvp_mlm" in CAMP_A_ENABLED else f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
+        gwas_mlm = f"{S04_STD}/rmvp_mlm.{{trait}}.gwas.tsv",
         rp_top = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",
         rp_done = f"{T_S10}/ricepilaf/ricepilaf.done",
     output:

@@ -21,6 +21,7 @@ def parse_args():
     p.add_argument("--raw-file", required=True)
     p.add_argument("--bim", required=True)
     p.add_argument("--qc-json", required=True)
+    p.add_argument("--require-se", action="store_true", help="SuSiE input must include standard errors")
     p.add_argument("--gemma-log", help="GEMMA's own .log.txt with trait-specific analyzed counts")
     p.add_argument("--trait-file", help="Stage 02 IID/phenotype pairs for GEMMA count verification")
     p.add_argument("--out-gwas", required=True)
@@ -177,7 +178,11 @@ def main():
                 beta = number(raw_beta) * (1 if pair == (a1, a2) else -1)
                 se = number(raw_se) if raw_se is not None else None
                 p = number(raw_p)
-                if not math.isfinite(beta) or not 0 <= p <= 1 or (se is not None and not 0 < se < math.inf):
+                if not math.isfinite(beta) or not 0 <= p <= 1:
+                    continue
+                if args.require_se and (se is None or not 0 < se < math.inf):
+                    raise ValueError(f"{args.model} needs a positive finite standard error at {snp} for SuSiE")
+                if se is not None and not 0 < se < math.inf:
                     continue
                 p = max(p, 1e-300)
                 p_values.append(p)

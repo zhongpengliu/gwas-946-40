@@ -37,7 +37,9 @@ class GeneralTests(unittest.TestCase):
         cfg["runtime"]["snakemake_bin"] = shutil.which("snakemake") or "snakemake"
         site.write_text(yaml.safe_dump(cfg))
         args = argparse.Namespace(site=site, table=self.table, traits=selected, study_size=total,
-                                  panel=panel, bpea=bpea, heritability=None)
+                                  panel=panel, bpea=bpea, heritability=None,
+                                  vcf=None if panel else self.root / "raw.vcf.gz",
+                                  keep_samples=None if panel else self.root / "keep.txt")
         initialize(args, run)
         return run
 
@@ -55,6 +57,18 @@ class GeneralTests(unittest.TestCase):
             self.assertEqual(config["input"]["traits_table"], str(run / "input/traits.tsv"))
         self.assertEqual((b / "input/traits.tsv").read_text().splitlines()[0], "Taxa\tMass_BLUP")
 
+    def test_cluster_plan_caps_threads_without_requesting_memory(self):
+        from unittest.mock import patch
+        run = self.create("scheduler")
+        args = argparse.Namespace(step="04", dry_run=True, local=None)
+        with patch("gwas.subprocess.run") as mock, self.assertRaises(SystemExit):
+            mock.return_value.returncode = 0
+            execute(args, run)
+        cmd = mock.call_args.args[0]
+        self.assertIn("--max-threads", cmd)
+        self.assertEqual(int(cmd[cmd.index("--max-threads") + 1]), 12)
+        self.assertFalse(any(arg.startswith("--mem") for arg in cmd))
+
     def test_model_contract_before_initialization(self):
         for name, explicit, expected in [("default", None, True), ("off", False, False)]:
             run = self.create(name, models={"bpea": True}, bpea=explicit)
@@ -65,6 +79,27 @@ class GeneralTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self.create("invalid", models={key: False})
             self.assertFalse((self.root / "invalid").exists())
+
+    def test_names_shared_by_python_and_r(self):
+        for name in ("2018", "NA", "NaN", "Inf", "TRUE", "false", "Taxa", "NULL", "2nd", "A B"):
+            self.table.write_text("ID\t" + name + "\n" + "".join(f"S{i}\t{i}\n" for i in range(16)))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "trait name"):
+                select_traits(self.table, None)
+        self.table.write_text("ID\tT1\tY2018_BLUP\n" + "".join(f"S{i}\t{i}\t{i+1}\n" for i in range(16)))
+        self.assertEqual(select_traits(self.table, None)[0], ["T1", "Y2018_BLUP"])
+
+    def test_rmvp_renamed_headers_stop_before_creating_a_batch(self):
+        # R make.names() adds a dot to these otherwise legal ASCII identifiers.
+        names = ("if", "else", "repeat", "while", "function", "for", "in", "next", "break",
+                 "NA_integer_", "NA_real_", "NA_complex_", "NA_character_")
+        for name in names:
+            self.table.write_text(f"ID\t{name}\n" + "".join(f"S{i}\t{i}\n" for i in range(16)))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "trait name"):
+                self.create("renamed_" + name)
+            self.assertFalse((self.root / ("renamed_" + name)).exists())
+        for name in ("IF", "In", "Next", "NA_logical_", "Height_StdErr"):
+            self.table.write_text(f"ID\t{name}\n" + "".join(f"S{i}\t{i}\n" for i in range(16)))
+            self.assertEqual(select_traits(self.table, None)[0], [name])
 
     def test_bad_tables(self):
         for content in ("ID\tA\tA\n", "ID\tA\nx\t1\nx\t2\n", "ID\tA\nx\t1\ny\t1\n",

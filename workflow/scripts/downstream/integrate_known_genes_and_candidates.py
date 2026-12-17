@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Downstream integration for rice_gwas_946:
+Downstream integration for a single batch.
 1. Clean & deduplicate user's known rice functional gene list (sheet "汇总").
-2. Cross-annotate all 40 traits' Tier 1/2 QTLs (physical interval overlap) and prioritized candidate genes (exact MSUID match).
+2. Cross-annotate all traits' Tier 1/2 QTLs (physical interval overlap) and prioritized candidate genes (exact MSUID match).
 3. Integrate Stage 04 lambda QC, Stage 10 snpEff HIGH/MODERATE coding mutations, Stage 11 haplotype Q+K contrasts & stratified means.
 4. Classify positive controls vs. ranked novel star candidates (distinguishing pure novel QTLs vs. known-gene-bearing QTLs).
 5. Cluster cross-trait pleiotropic Tier 1/2 QTL hotspots.
@@ -31,19 +31,10 @@ MSU_RE = re.compile(r"LOC_Os\d{2}g\d{5}", re.IGNORECASE)
 RAP_RE = re.compile(r"Os\d{2}g\d{7}", re.IGNORECASE)
 
 
-def parse_float(val):
-    if val is None:
-        return None
-    s = str(val).strip()
-    if s == "" or s.lower() in ("na", "nan", "none", "-"):
-        return None
-    try:
-        v = float(s)
-        if math.isnan(v) or math.isinf(v):
-            return None
-        return v
-    except ValueError:
-        return None
+if __package__:
+    from .table_io import parse_float
+else:
+    from table_io import parse_float
 
 
 def parse_int(val):
@@ -93,7 +84,7 @@ def uniq_join(items, sep="; "):
 
 def load_trait_meta(path):
     meta = {}
-    if not path or not os.path.isfile(path):
+    if not path:
         return meta
     with open(path, "r", encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
@@ -471,7 +462,7 @@ def phenotype_summary(audit, trait, meta_h2):
 def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
     """Require all traits to share one Stage 12 mode and effective configuration."""
     version = manifest.get("pipeline_version")
-    if manifest.get("config_sha256") != config_hash or version not in {"3.5.0", "4.1.0"}:
+    if manifest.get("config_sha256") != config_hash or version != "4.2.0":
         raise ValueError(f"Outdated Stage 12 run for {trait}. Check config and recompute using this version.")
     if manifest.get("trait") != trait or manifest.get("downstream_tag") != tag:
         raise ValueError(f"Stage 12 trait/tag mismatch for {trait} in {tag}")
@@ -494,10 +485,11 @@ def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
 
 
 def main():
-    p = argparse.ArgumentParser(description="Integrate known rice gene list with 40-trait GWAS results.")
-    p.add_argument("--pipeline-dir", default="/public/home/liuzhongpeng/population_snp/rice_gwas_946")
+    p = argparse.ArgumentParser(description="Integrate known rice gene list with multi-trait GWAS results.")
+    p.add_argument("--pipeline-dir", required=True, type=Path)
     p.add_argument("--known-xlsx", required=True)
-    p.add_argument("--trait-meta", required=True)
+    p.add_argument("--trait-meta", type=Path)
+    p.add_argument("--trait-families", type=Path)
     p.add_argument("--downstream-tag", default="no_bpea")
     args = p.parse_args()
 
@@ -506,12 +498,12 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", tag):
         raise ValueError("Invalid downstream_tag")
     out_dir = pipe / "output" / "Downstream_Integration" / tag
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True)
 
-    clean_known_tsv = pipe / "resources" / "known_genes" / "known_genes_clean.tsv"
+    clean_known_tsv = out_dir / "known_genes_clean.tsv"
     known_dict, known_by_chr, known_stats = load_and_clean_known_genes(args.known_xlsx, str(clean_known_tsv))
     trait_meta = load_trait_meta(args.trait_meta)
-    families = load_families(pipe / "config/trait_families.tsv")
+    families = load_families(args.trait_families) if args.trait_families else {}
 
     # 1. Load Lambda QC
     lambda_map = defaultdict(dict)
@@ -523,9 +515,9 @@ def main():
                 m = row.get("Model", "")
                 lambda_map[t][m] = (row.get("Lambda_GC", ""), row.get("Lambda_Gate(0.85-1.15)", ""))
 
-    # 2. Load ALL40 Pipeline Summary & ALL40 Master QTL Summary
-    pipe_sum_path = pipe / "output" / "ALL40_Pipeline_Summary.{}.tsv".format(tag)
-    master_qtl_path = pipe / "output" / "ALL40_Master_QTL_Summary.{}.tsv".format(tag)
+    # 2. Load AllTraits Pipeline Summary & AllTraits Master QTL Summary
+    pipe_sum_path = pipe / "output" / "AllTraits_Pipeline_Summary.{}.tsv".format(tag)
+    master_qtl_path = pipe / "output" / "AllTraits_Master_QTL_Summary.{}.tsv".format(tag)
 
     pipe_summary = {}
     trait_order = []
@@ -711,7 +703,7 @@ def main():
 
     qtl_known_hits.sort(key=lambda x: (x["_sort_match"], x["_sort_tier"], x["_sort_dist"], x["_sort_p"]))
 
-    # 5. Dimension B: Enrich ALL Top_Candidate_Genes_Per_QTL across 40 traits + Rank Novel Star Candidates
+    # 5. Dimension B: Enrich ALL Top_Candidate_Genes_Per_QTL across traits + Rank Novel Star Candidates
     annotated_top_rows = []
     novel_ranked_rows = []
     trait_novel_tierA_cnt = defaultdict(int)
@@ -783,7 +775,8 @@ def main():
             "Evidence_Dimensions_Met": ev_dims,
             "SuSiE_Converged": susie_conv,
             "Max_PIP": "{:.4f}".format(max_pip) if max_pip is not None else "NA",
-            "In_95CS": r.get("In_95CS", ""),
+            "In_CS": r.get("In_CS", "NA"),
+            "CS_Coverage": r.get("CS_Coverage", "NA"),
             "MAGMA_P": fmt_p(magma_p),
             "MAGMA_FDR": fmt_p(magma_fdr),
             "MAGMA_FDR_Sig": magma_fdr_sig,
@@ -903,7 +896,7 @@ def main():
 
     hotspots.sort(key=lambda x: (x["_sort_nf"], x["_sort_nt"], x["_sort_nc"], x["_sort_p"]))
 
-    # 7. Build Sheet 1: 40-Trait Overview
+    # 7. Build Sheet 1: Trait Overview
     overview_rows = []
     for t in trait_order:
         ps = pipe_summary[t]
@@ -956,7 +949,7 @@ def main():
         *TRAIT_COUNT_FIELDS, "CHR", "Gene_ID", "Gene_Start", "Gene_End",
         "Is_Known_Gene", "Known_Symbol", "Known_Traits", "Known_Annotation_CN",
         "QTL_Has_Known_Gene", "Known_Genes_In_Same_QTL",
-        "Evidence_Dimensions_Met", "SuSiE_Converged", "Max_PIP", "In_95CS",
+        "Evidence_Dimensions_Met", "SuSiE_Converged", "Max_PIP", "In_CS", "CS_Coverage",
         "MAGMA_P", "MAGMA_FDR", "MAGMA_FDR_Sig", "N_High_Mod", "Func_Var_MLM_P",
         "N_Typed_Haps", "N_Typed_Pheno", "Overall_Raw_P", "QK_Net_Contrast_P",
         "QK_FDR_Trait", "QK_FDR_Global", "N_Untyped_Pheno", "Untyped_Sensitivity_QK_P",
@@ -970,16 +963,16 @@ def main():
         "Known_Genes_In_Hotspot", "Novel_Star_TierA_In_Hotspot"
     ]
 
-    write_tsv(str(out_dir / "00_All40_Traits_Overview.tsv"), cols_overview, overview_rows)
+    write_tsv(str(out_dir / "00_Traits_Overview.tsv"), cols_overview, overview_rows)
     write_tsv(str(out_dir / "01_Tier12_QTL_KnownGene_Hits.tsv"), cols_known, qtl_known_hits)
     write_tsv(str(out_dir / "02_TopCandidates_Annotated_Full.tsv"), cols_top, annotated_top_rows)
     write_tsv(str(out_dir / "03_Novel_Star_Candidates_Ranked.tsv"), cols_top, novel_ranked_rows)
     write_tsv(str(out_dir / "04_Pleiotropic_QTL_Hotspots.tsv"), cols_hotspot, hotspots)
 
     # 9. Build styled Excel workbook
-    xlsx_out = out_dir / "Rice946_GWAS_40Traits_Integration_{}.xlsx".format(tag)
+    xlsx_out = out_dir / "Rice_GWAS_Integration_{}.xlsx".format(tag)
     build_excel(str(xlsx_out), [
-        ("01_40性状总览", cols_overview, overview_rows),
+        ("01_性状总览", cols_overview, overview_rows),
         ("02_参考库_已知基因匹配", cols_known, qtl_known_hits),
         ("03_参考库未匹配候选排序", cols_top, novel_ranked_rows),
         ("04_全部Tier12候选基因全表", cols_top, annotated_top_rows),
@@ -994,11 +987,11 @@ def main():
     top_known_exact = [r for r in annotated_top_rows if r["Is_Known_Gene"] == "Yes"]
 
     md_lines = [
-        "# 946 份水稻 40 性状 GWAS（`{}`）已知基因回标与候选基因整合报告".format(tag),
+        "# 水稻多性状 GWAS（`{}`）已知基因回标与候选基因整合报告".format(tag),
         "",
         "## 一、核心统计总览",
         "",
-        "- **已知基因参考库清洗结果**（源表：`known gene lists-(geneID).xlsx` 的 `汇总` 表）：",
+        f"- 参考库读取自 `{Path(args.known_xlsx).name}` 的 `汇总` 工作表。",
         "  - 原始记录：`{}` 条 → 清洗合并后唯一 `MSUID (LOC_Os...)`：**`{}` 个**（其中 `{}` 个含物理坐标，{} 条原记录缺少有效 MSUID 已跳过）。".format(
             known_stats["raw_rows"], known_stats["unique_msuid"], known_stats["with_coords"], known_stats["no_msu_rows"]
         ),
@@ -1007,7 +1000,7 @@ def main():
         f"- 在 {len(global_fdr)} 个可估计的单倍型检验中统一进行 BH 校正。检验对象已按同一批数据筛选，校正值只用于候选排序。",
         f"- 参考库未匹配的 A 级候选共 {len(tier_a_all)} 条，其中 {len(tier_a_pure)} 条所在区间也未匹配到参考库基因。A 级要求全局 QK 校正值 < 0.05、至少两个证据维度及 HIGH/MODERATE 变异。",
         f"- B 级探索性候选共 {len(tier_b_all)} 条，满足名义 QK P < 0.05 或同时具有至少两个证据维度和 HIGH/MODERATE 变异。未收录无法证明首次报道。",
-        f"- {len(hotspots)} 个区域由多个性状标签共享。性状家族按 config/trait_families.tsv 合并，未列出的标签各自计数。共享区域可能包含多个连锁信号。",
+        f"- {len(hotspots)} 个区域由多个性状标签共享。性状家族按本次提供的映射合并，未列出的标签各自计数。共享区域可能包含多个连锁信号。",
         "",
         "## 二、按主峰距离列出的性状类别匹配记录（前 15 条）",
         "",
@@ -1053,7 +1046,7 @@ def main():
         "## 五、服务器输出文件清单",
         "",
         "- 标准化已知基因参考库：`{}`".format(clean_known_tsv),
-        "- 40 性状总览：`{}`".format(out_dir / "00_All40_Traits_Overview.tsv"),
+        "- 性状总览：`{}`".format(out_dir / "00_Traits_Overview.tsv"),
         "- Tier 1/2 参考库匹配：`{}`".format(out_dir / "01_Tier12_QTL_KnownGene_Hits.tsv"),
         "- 全部 Tier 1/2 候选基因注释表：`{}`".format(out_dir / "02_TopCandidates_Annotated_Full.tsv"),
         "- 参考库未匹配候选排序：`{}`".format(out_dir / "03_Novel_Star_Candidates_Ranked.tsv"),

@@ -38,10 +38,10 @@ def main():
     d4_top = int(gcfg["dim4_ricepilaf_top_n"])
     d4_sc = float(gcfg["dim4_ricepilaf_min_score"])
     top_n = int(gcfg["top_genes_per_qtl"])
-    known = gcfg.get("known_hd_genes", {}) or {}
+    known = gcfg.get("known_genes", {}) or {}
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
-    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_95CS\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
+    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_CS\tCS_Coverage\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
     if not windows:
         for op in (args.out_all, args.out_top):
             t = Path(op + ".tmp"); t.parent.mkdir(parents=True, exist_ok=True); t.write_text(hdr_all, encoding="utf-8"); t.replace(op)
@@ -114,16 +114,12 @@ def main():
     if Path(args.magma_fdr).is_file():
         with open(args.magma_fdr, newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
-                try:
-                    magma_p[r["GENE"]] = float(r["P"])
-                except Exception:
-                    pass
-                try:
-                    fdr_v = r.get("BH_FDR", r.get("FDR", ""))
-                    if fdr_v not in ("", "NA"):
-                        magma_fdr[r["GENE"]] = float(fdr_v)
-                except Exception:
-                    pass
+                gene = r["GENE"]
+                p, fdr = float(r["P"]), float(r["BH_FDR"])
+                if gene in magma_p or not (0 <= p <= 1 and 0 <= fdr <= 1):
+                    raise ValueError(f"Duplicate or invalid MAGMA record: {gene}")
+                magma_p[gene] = p
+                magma_fdr[gene] = fdr
 
     # Index SnpEff HIGH/MODERATE -> gene -> SNP IDs, then map Q+K MLM P
     func_snps_by_gene = defaultdict(set)
@@ -237,7 +233,7 @@ def main():
         all_rows.append({
             "QTL_ID": qid, "Window": wname, "CHR": ch, "Gene_ID": gid, "Known_Symbol": known.get(gid, "-"),
             "Start": g["Start"], "End": g["End"], "Strand": g["Strand"], "Is_TE": is_te,
-            "SuSiE_Converged": susie_conv_lbl, "Max_PIP": max_pip, "In_95CS": in_cs,
+            "SuSiE_Converged": susie_conv_lbl, "Max_PIP": max_pip, "In_CS": in_cs,
             "MAGMA_P": mp, "MAGMA_FDR": mfdr, "MAGMA_FDR_Sig": magma_fdr_sig,
             "N_High_Mod": n_hm, "N_Func_P": len(observed), "Func_Var_Status": func_status,
             "Func_Var_MLM_P": "NA" if f_mlm_p is None else f"{f_mlm_p:.4e}",
@@ -257,9 +253,9 @@ def main():
                 fh.write("\t".join(map(str, [
                     r["QTL_ID"], r["Window"], r["CHR"], r["Gene_ID"], r["Known_Symbol"],
                     r["Start"], r["End"], r["Strand"], r["Is_TE"], r["SuSiE_Converged"],
-                    f"{r['Max_PIP']:.4f}" if r["SuSiE_Converged"] == "Yes" else "NA", r["In_95CS"],
-                    f"{r['MAGMA_P']:.4e}" if r["Gene_ID"] in magma_p else "NA",
-                    f"{r['MAGMA_FDR']:.4e}" if r["Gene_ID"] in magma_fdr else "NA", r["MAGMA_FDR_Sig"],
+                    f"{r['Max_PIP']:.4f}" if r["SuSiE_Converged"] == "Yes" else "NA", r["In_CS"], cfg["finemapping"]["coverage"],
+                    r["MAGMA_P"] if r["Gene_ID"] in magma_p else "NA",
+                    r["MAGMA_FDR"] if r["Gene_ID"] in magma_fdr else "NA", r["MAGMA_FDR_Sig"],
                     r["N_High_Mod"], r["N_Func_P"], r["Func_Var_Status"], r["Func_Var_MLM_P"],
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],

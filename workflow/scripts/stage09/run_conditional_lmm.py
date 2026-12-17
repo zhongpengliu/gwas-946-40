@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -159,6 +160,22 @@ def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: in
     return n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p
 
 
+def run_gemma(bfile, args, cov, miss, n_observed, label):
+    """Use the same response and observed samples as the Stage 04 baseline."""
+    command = [
+        "singularity", "exec", "-B", args.bind, args.sif, "gemma",
+        "-bfile", str(bfile), "-p", args.gemma_pheno, "-k", args.kin, "-c", str(cov),
+        "-lmm", "1", "-miss", str(miss), "-maf", "0.01", "-hwe", "0",
+        "-outdir", str(bfile.parent), "-o", label,
+    ]
+    result = subprocess.run(command, text=True, capture_output=True)
+    if result.returncode == 0:
+        count = re.search(r"number of analyzed individuals\s*=\s*(\d+)", result.stdout)
+        if not count or int(count.group(1)) != n_observed:
+            raise ValueError(f"{label}: conditional GEMMA sample count differs from Stage 02")
+    return result
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
@@ -166,7 +183,7 @@ def main():
     p.add_argument("--bfile", required=True)
     p.add_argument("--kin", required=True)
     p.add_argument("--q-gemma", required=True)
-    p.add_argument("--trait-file", required=True)
+    p.add_argument("--gemma-pheno", required=True)
     p.add_argument("--raw-vcf", required=True)
     p.add_argument("--gwas-gemma", default="", help="Baseline GEMMA summary stats for same-model local comparison")
     p.add_argument("--sif", required=True)
@@ -205,11 +222,12 @@ def main():
 
     fam_iids = [l.split()[1] for l in open(args.bfile + ".fam", encoding="utf-8") if l.strip()]
     base_cov = [l.strip().split() for l in open(args.q_gemma, encoding="utf-8") if l.strip()]
-    phe_map = {l.split()[0]: l.split()[1] for l in open(args.trait_file, encoding="utf-8") if len(l.split()) >= 2}
-    pheno_ok_idx = [
-        i for i, iid in enumerate(fam_iids)
-        if phe_map.get(iid, "NA") not in ("NA", "NaN", "nan", "")
-    ]
+    values = Path(args.gemma_pheno).read_text().splitlines()
+    if len(values) != len(fam_iids) or len(base_cov) != len(fam_iids):
+        raise ValueError("GEMMA phenotype and covariates must match the full FAM")
+    pheno_ok_idx = [i for i, value in enumerate(values) if value != "NA"]
+    if any(safe_float(values[i]) is None for i in pheno_ok_idx):
+        raise ValueError("Expected finite GEMMA measurements or NA")
 
     gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad)
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
@@ -249,10 +267,10 @@ def main():
                         f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
                     )
                     continue
-                with open(str(c_bfile) + ".fam", "w", encoding="utf-8") as gf:
-                    for line in open(args.bfile + ".fam", encoding="utf-8"):
-                        ps = line.split()
-                        gf.write(f"{ps[0]} {ps[1]} {ps[2]} {ps[3]} {ps[4]} {phe_map.get(ps[1], 'NA')}\n")
+                # Keep the window FAM intact. The response, kinship and PCs are positional.
+                window_fam = c_bfile.with_suffix(".fam").read_text().splitlines()
+                if [line.split()[1] for line in window_fam] != fam_iids:
+                    raise ValueError(f"{qid}: PLINK window sample order differs from the full FAM")
 
                 # Extract clean genotype dosage from local window PLINK bfile (fallback to full bfile / raw VCF)
                 gt_dos, gt_miss = extract_snp_dosage_plink(str(c_bfile), snp, fam_iids, tmpd, args.sif, args.bind)
@@ -298,13 +316,7 @@ def main():
                             extra.append(str(gt_miss.get(iid, 1.0)))
                         cf.write("\t".join(base_cov[i] + extra) + "\n")
 
-                g_proc = subprocess.run(
-                    ["singularity", "exec", "-B", args.bind, args.sif, "gemma",
-                     "-bfile", str(c_bfile), "-k", args.kin, "-c", str(cov_p),
-                     "-lmm", "1", "-miss", str(gemma_miss), "-maf", "0.01", "-hwe", "0",
-                     "-outdir", str(tmpd), "-o", "cond"],
-                    check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                )
+                g_proc = run_gemma(c_bfile, args, cov_p, gemma_miss, len(pheno_ok_idx), "cond")
                 assoc = tmpd / "cond.assoc.txt"
                 n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = parse_gemma_assoc(assoc, snp, local_lo, local_hi)
                 if g_proc.returncode != 0 or n_total == 0:
@@ -360,13 +372,7 @@ def main():
                     with anc_cov_p.open("w", encoding="utf-8") as acf:
                         for i, iid in enumerate(fam_iids):
                             acf.write("\t".join(base_cov[i] + [str(untyped_map[iid])]) + "\n")
-                    aproc = subprocess.run(
-                        ["singularity", "exec", "-B", args.bind, args.sif, "gemma",
-                         "-bfile", str(c_bfile), "-k", args.kin, "-c", str(anc_cov_p),
-                         "-lmm", "1", "-miss", str(gemma_miss), "-maf", "0.01", "-hwe", "0",
-                         "-outdir", str(tmpd), "-o", f"cond_{anc['name']}"],
-                        check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    )
+                    aproc = run_gemma(c_bfile, args, anc_cov_p, gemma_miss, len(pheno_ok_idx), f"cond_{anc['name']}")
                     a_assoc = tmpd / f"cond_{anc['name']}.assoc.txt"
                     an_tot, an_other, an_loc, aloc_top, aloc_p, achr_top, achr_p = parse_gemma_assoc(a_assoc, "", local_lo, local_hi)
                     if aproc.returncode != 0 or an_tot == 0:

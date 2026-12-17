@@ -1,27 +1,65 @@
 suppressPackageStartupMessages(library(lme4))
 
-base <- file.path(Sys.getenv("PHENOTYPE_CURATION_DIR",
-                              "/public/home/liuzhongpeng/population_snp/Phenotype_curation"), "output")
-# Screening defaults for this panel, not inferential significance thresholds.
-min_pair_n <- as.numeric(Sys.getenv("BLUP_MIN_PAIR_N", "30"))
-min_repeat_fraction <- as.numeric(Sys.getenv("BLUP_MIN_REPEAT_FRACTION", "0.5"))
+# Optional upstream analysis. Check trait_family_heritability.csv before selecting columns.
+args <- commandArgs(trailingOnly=TRUE)
+if (length(args) < 5 || length(args) > 7) {
+  stop("Expected traits.tsv rules.csv metadata.tsv summary.csv NEW_DIR [min_pair_n] [min_repeat_fraction]")
+}
+base <- args[5]
+if (file.exists(base)) stop("Choose a new output directory")
+min_pair_n <- if (length(args) >= 6) as.numeric(args[6]) else 30
+min_repeat_fraction <- if (length(args) >= 7) as.numeric(args[7]) else 0.5
 stopifnot(is.finite(min_pair_n), min_pair_n >= 3, min_pair_n == floor(min_pair_n),
           is.finite(min_repeat_fraction), min_repeat_fraction > 0, min_repeat_fraction <= 1)
 mb <- file.path(base, "multienv_blup")
 gr <- file.path(base, "gwas_ready")
-dir.create(file.path(gr, "by_trait_raw"), showWarnings = FALSE, recursive = TRUE)
-dir.create(file.path(gr, "by_trait_rankINT"), showWarnings = FALSE, recursive = TRUE)
-dir.create(file.path(mb, "by_trait"), showWarnings = FALSE, recursive = TRUE)
-
-dat <- read.delim(file.path(base, "single_env", "phenotypes_946_all255_clean.tsv"),
+dat <- read.delim(args[1],
                   check.names = FALSE, stringsAsFactors = FALSE, colClasses = c(Taxa = "character"))
-rules <- read.csv(file.path(mb, "trait_family_rules.csv"), stringsAsFactors = FALSE)
-meta <- read.delim(file.path(base, "sample_metadata_946.tsv"), check.names = FALSE, stringsAsFactors = FALSE, colClasses = c(Taxa = "character"))
+rules <- read.csv(args[2], check.names=FALSE, colClasses="character")
+summ <- read.csv(args[4], check.names=FALSE, stringsAsFactors=FALSE,
+                 colClasses=c(trait="character", prefix="character"))
+meta <- read.delim(args[3], check.names = FALSE, stringsAsFactors = FALSE, colClasses = c(Taxa = "character"))
+stopifnot(nrow(rules) > 0, !anyDuplicated(names(rules)), !anyDuplicated(names(summ)),
+          all(c("Taxa", "亚种") %in% names(meta)), "Taxa" %in% names(dat),
+          all(c("family_id", "output_col", "included_traits", "scale_mode", "near_duplicate_warning") %in% names(rules)),
+          all(c("trait", "prefix", "missing_rate_clean", "n_uniq", "R2_subpop") %in% names(summ)),
+          !anyNA(rules$family_id), !anyNA(rules$included_traits), !anyDuplicated(summ$trait),
+          all(rules$scale_mode %in% c("raw", "zscore")),
+          all(toupper(rules$near_duplicate_warning) %in% c("TRUE", "FALSE")))
 taxa <- dat$Taxa
 subpop <- meta[["亚种"]][match(taxa, meta$Taxa)]
 stopifnot(length(taxa) > 0, !anyNA(taxa), all(nzchar(taxa)), !anyDuplicated(taxa),
           !anyDuplicated(meta$Taxa), all(taxa %in% meta$Taxa), !anyDuplicated(colnames(dat)),
           !anyDuplicated(rules$output_col))
+
+# ---- purified master (core BLUP + clean single-env) ----
+covered_traits <- unlist(strsplit(rules$included_traits, ";"))
+covered <- unique(c(rules$family_id, summ$prefix[summ$trait %in% covered_traits]))
+cand <- summ[which(!(summ$prefix %in% covered) & summ$missing_rate_clean <= 0.25 &
+                    summ$n_uniq >= 20 & summ$R2_subpop <= 0.15), ]
+single_auto <- cand$trait
+reps <- if ("representative" %in% names(summ)) summ$trait[which(summ$representative == TRUE)] else character()
+# Prespecified representatives of flagged duplicate families require only the
+# missingness screen. Record this exception separately from automatic selection.
+reps <- intersect(reps, summ$trait[!is.na(summ$missing_rate_clean) & summ$missing_rate_clean <= 0.25])
+single <- unique(c(single_auto, reps))
+# Refuse invalid selections before creating files or replacing an ID column.
+outputs <- c(rules$output_col, single)
+reserved <- c("TAXA", "NA", "NAN", "INF", "INFINITY", "TRUE", "FALSE", "NULL")
+if (anyNA(outputs) || any(!grepl("^[A-Za-z][A-Za-z0-9_]*$", outputs)) ||
+    any(toupper(outputs) %in% reserved) || any(make.names(outputs) != outputs) || anyDuplicated(outputs)) {
+  stop("Invalid trait name or conflicting BLUP and single-environment columns")
+}
+inputs <- unique(c(covered_traits, single))
+stopifnot(length(inputs) > 0, !"Taxa" %in% inputs, all(inputs %in% names(dat)))
+for (name in inputs) {
+  x <- dat[[name]]
+  if (!all(is.na(x)) && (!is.numeric(x) || any(is.infinite(x)))) stop("Invalid phenotype: ", name)
+}
+if (!dir.create(base, recursive=TRUE)) stop("Choose a new output directory")
+dir.create(file.path(gr, "by_trait_raw"), showWarnings = FALSE, recursive = TRUE)
+dir.create(file.path(gr, "by_trait_rankINT"), showWarnings = FALSE, recursive = TRUE)
+dir.create(file.path(mb, "by_trait"), showWarnings = FALSE, recursive = TRUE)
 
 # A connected set of informative environment pairs can be unbalanced.
 # Count every shared sample, and use only adequately supported correlations.
@@ -162,6 +200,7 @@ for (i in seq_len(nrow(rules))) {
   write.table(data.frame(Taxa = taxa, Val = blup), file = file.path(mb, "by_trait", paste0("trait.", r$output_col, ".txt")),
               quote = FALSE, sep = "\t", row.names = FALSE, col.names = FALSE, na = "NA")
   res[[i]] <- data.frame(family_id = r$family_id, output_col = r$output_col, n_envs = ncol(m),
+                         source_type = if (r$scale_mode == "zscore") "zBLUP" else "BLUP",
                          n_taxa_obs = n_obs, n_taxa_repeated = overlap$n_repeated,
                          repeat_fraction = overlap$fraction, overlap_ok = overlap$ok,
                          min_pair_n = min_pair_n, min_repeat_fraction = min_repeat_fraction,
@@ -185,37 +224,25 @@ herit <- do.call(rbind, res)
 write.csv(do.call(rbind, pairs), file.path(mb, "trait_environment_overlap.csv"),
           row.names = FALSE, na = "NA")
 write.csv(herit, file.path(mb, "trait_family_heritability.csv"), row.names = FALSE, na = "NA")
-write.table(blup_mat, file.path(mb, "phenotypes_946_multienv_BLUP_all38.tsv"), quote = FALSE, sep = "\t",
+write.table(blup_mat, file.path(mb, "phenotypes_multienv_BLUP_all.tsv"), quote = FALSE, sep = "\t",
             row.names = FALSE, na = "NA")
 core_cols <- herit$output_col[herit$recommend_level == "Core_HighStability"]
-write.table(blup_mat[, c("Taxa", core_cols), drop = FALSE], file.path(mb, "phenotypes_946_multienv_BLUP_core.tsv"),
+write.table(blup_mat[, c("Taxa", core_cols), drop = FALSE], file.path(mb, "phenotypes_multienv_BLUP_core.tsv"),
             quote = FALSE, sep = "\t", row.names = FALSE, na = "NA")
 cat("core BLUP cols:", length(core_cols), "\n")
 
-# ---- purified master (22 core BLUP + clean single-env) ----
-summ <- read.csv(file.path(base, "trait_summary_255_clean.csv"), stringsAsFactors = FALSE)
-covered_traits <- unlist(strsplit(rules$included_traits, ";"))
-covered <- unique(sub("_.*$", "", covered_traits))
-cand <- summ[!(summ$prefix %in% covered) & summ$missing_rate_clean <= 0.25 &
-               summ$n_uniq >= 20 & !is.na(summ$R2_subpop) & summ$R2_subpop <= 0.15, ]
-single_auto <- cand$trait
-reps <- c("P6_2018_Beijing", "C5_2018_Beijing", "T1_2018_Beijing", "K85_2018_Beijing", "NLfyl_22LiaoNing")
-# Prespecified representatives of flagged duplicate families require only the
-# missingness screen. Record this exception separately from automatic selection.
-reps <- intersect(reps, summ$trait[!is.na(summ$missing_rate_clean) & summ$missing_rate_clean <= 0.25])
-single <- unique(c(single_auto, reps))
 cat("single-env selected:", length(single), "\n")
 print(single)
 cat("auto candidates (non-covered):", length(single_auto), "\n")
-if (length(single) != 18) cat("WARNING_SINGLE_COUNT_NOT_18\n")
+if (!length(c(core_cols, single))) stop("No recommended traits. Review the overlap and model diagnostics.")
 
 master <- cbind(blup_mat[, c("Taxa", core_cols), drop = FALSE], dat[, single, drop = FALSE])
 stopifnot(!any(duplicated(colnames(master))))
-write.table(master, file.path(gr, "phenotypes_946_master_recommended.tsv"), quote = FALSE,
+write.table(master, file.path(gr, "phenotypes_recommended.tsv"), quote = FALSE,
             sep = "\t", row.names = FALSE, na = "NA")
 master_int <- master
 for (cn in colnames(master)[-1]) master_int[[cn]] <- rank_int(master[[cn]])
-write.table(master_int, file.path(gr, "phenotypes_946_master_recommended_rankINT.tsv"), quote = FALSE,
+write.table(master_int, file.path(gr, "phenotypes_recommended_rankINT.tsv"), quote = FALSE,
             sep = "\t", row.names = FALSE, na = "NA")
 
 qc <- list()

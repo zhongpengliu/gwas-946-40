@@ -60,6 +60,17 @@ class TestStage04(unittest.TestCase):
         rows, _ = self.standardize("emmax_cov", "a -2 0.2 1e-7\nb 0.1 0.2 0.8\n")
         self.assertAlmostEqual(float(rows[0]["STAT"]), 10.)
 
+    def test_susie_source_requires_standard_errors(self):
+        self.standardize("emmax", "a -2 1e-7\nb 0.1 0.2\n", "--require-se", error="standard error")
+        self.assertFalse((self.d / "emmax.U.gwas.tsv").exists())
+        for invalid in ("NA", "0", "Inf", "-1", "NaN"):
+            with self.subTest(se=invalid):
+                self.standardize("emmax", f"a -2 {invalid} 1e-7\nb 0.1 0.2 0.8\n", "--require-se",
+                                 error="standard error")
+                self.assertFalse((self.d / "emmax.U.gwas.tsv").exists())
+        rows, _ = self.standardize("emmax_cov", "a -2 0.2 1e-7\nb 0.1 0.2 0.8\n", "--require-se")
+        self.assertEqual(len(rows), 2)
+
     def test_gemma_filter_count_is_distinct_from_invalid_result(self):
         (self.d / "run.log").write_text(
             "## number of total SNPs/var = 2\n## number of analyzed SNPs/var = 1\n"

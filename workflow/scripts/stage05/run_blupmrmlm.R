@@ -18,13 +18,15 @@ bim <- data.table::fread(paste0(prefix, ".bim"), header=FALSE, colClasses=list(c
 if (!nrow(bim) || nrow(bim) > limit) stop("Invalid pruned marker count")
 map <- data.frame(SNP=bim$V2, CHR=bim$V1, BP=bim$V4)
 bed <- BEDMatrix::BEDMatrix(prefix, simple_names=TRUE)
-phe <- data.table::fread(args[3], select=c("Taxa", trait), colClasses=list(character="Taxa"))
+phe <- data.table::fread(args[3], header=TRUE, select=c("Taxa", trait), colClasses=list(character="Taxa"))
 if (!identical(rownames(bed), phe$Taxa) || !identical(colnames(bed), map$SNP)) {
   stop("BLUPmrMLM sample or marker order differs from the panel")
 }
 use <- !is.na(phe[[trait]])
 y <- as.matrix(phe[[trait]][use])
 g <- as.matrix(bed[use, , drop=FALSE]) - 1
+variable <- variable_markers(g)
+if (!any(variable)) stop("No variable BLUP markers among observed samples")
 g[is.na(g)] <- 0
 if (nrow(g) < 15 || any(!is.finite(y)) || var(y)[1] <= 0) stop("Invalid BLUP phenotype")
 cat(trait, "samples:", nrow(g), "markers:", ncol(g), "mrMLM:", as.character(packageVersion("mrMLM")), "\n")
@@ -36,14 +38,12 @@ kin <- kin / mean(diag(kin))
 vc <- gaston::lmm.aireml(Y=y, X=matrix(1, nrow(g), 1), K=list(kin),
                          EMsteps=3L, verbose=FALSE, get.P=TRUE)
 scan <- mrMLM::LMM_bm(big@address, vc$P, as.matrix(vc$Py), vc$tau)
-wald <- scan$snp_eff^2 / scan$var_snp
-p <- as.numeric(pchisq(wald, df=1, lower.tail=FALSE))
-if (length(p) != nrow(map) || !any(is.finite(p))) stop("Invalid BLUP marker statistics")
-p[is.na(p)] <- 1
-write.csv(data.frame(map, P=p), file.path(out, "intermediate.csv"), row.names=FALSE)
+tests <- marker_tests(scan$snp_eff, scan$var_snp, variable)
+write.csv(data.frame(map, tests), file.path(out, "intermediate.csv"), row.names=FALSE)
+print(table(tests$Status))
 
 # Adaptive abess selection per chromosome, then empirical Bayes and LOD tests.
-idx <- screen_markers(p, map$CHR, map$BP, radius)
+idx <- screen_markers(tests$P, map$CHR, map$BP, radius)
 chosen <- idx[select_by_chr(g[, idx, drop=FALSE], map$CHR[idx], y)]
 hits <- blup_hits(y, g[, chosen, drop=FALSE], lod)
 stats <- map[chosen[hits$index], , drop=FALSE]

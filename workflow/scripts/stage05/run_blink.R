@@ -4,16 +4,13 @@ suppressPackageStartupMessages({
   library(data.table)
   library(BEDMatrix)
 })
-env_libs <- Sys.getenv("PROJECT_R_LIBS", unset = "")
-if (nzchar(env_libs)) {
-  .libPaths(c(unlist(strsplit(env_libs, .Platform$path.sep, fixed = TRUE)), .libPaths()))
-}
-library(GAPIT)
-
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 6) stop("Usage: run_blink.R <geno30k_prefix> <traits.clean.tsv> <chrom.mapid> <q_gapit.tsv> <trait> <out_dir> [seed=2026]")
+if (length(args) != 8) stop("Expected panel, phenotypes, map, covariates, trait, output, seed, GAPIT library")
+.libPaths(c(args[8], .libPaths()))
+library(GAPIT, lib.loc = args[8])
+
 prefix <- args[1]; phe_path <- args[2]; cmap_path <- args[3]; q_path <- args[4]; tr <- args[5]; out_dir <- args[6]
-seed <- if (length(args) >= 7) as.integer(args[7]) else 2026L
+seed <- as.integer(args[7])
 set.seed(seed)
 
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)

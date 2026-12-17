@@ -123,7 +123,7 @@ def main():
     for name in ("master-qtl", "raw-vcf", "clean-fam", "pheno-tsv", "sif", "kin", "q-gemma",
                  "gwas-gemma", "out-depth", "out-cc"):
         p.add_argument("--" + name, required=True)
-    p.add_argument("--primary-trait", default="HD_BLUP")
+    p.add_argument("--primary-trait", required=True)
     p.add_argument("--bind", default="/public")
     args = p.parse_args()
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from workflow.scripts.stage13 import s13_part1_manhattan_and_pleiotropy as shared
+from workflow.scripts.downstream import shared_regions as shared
 
 
 class TestSharedRegions(unittest.TestCase):
@@ -54,11 +54,13 @@ class TestSharedRegions(unittest.TestCase):
     def test_outputs_from_standardized_tsv(self, savefig):
         with TemporaryDirectory() as work:
             root = Path(work)
-            qc = root / "output/Stage01_GenotypeQC"
+            qc = root / "panel/Stage01_GenotypeQC"
             phe = root / "output/Stage02_Phenotype"
             std = root / "output/Stage04_SingleLocus_LMM/std"
             for path in [qc, phe, std]:
                 path.mkdir(parents=True)
+            (root / "config").mkdir()
+            (root / "config/config.yaml").write_text(f"panel_dir: {root}/panel\nprefix: test\n")
             (qc / "test.final_clean.bim").write_text("1 S 0 100 A T\n")
             (phe / "traits.clean.tsv").write_text("X\tY\n1\t2\n2\tNA\n3\t4\n")
             for t in ("X", "Y"):
@@ -75,7 +77,7 @@ class TestSharedRegions(unittest.TestCase):
                 self.assertEqual(row["Pleiotropy_Pattern"], "Same_Sign")
                 self.assertEqual(row["Effect_Allele_A1"], "A")
                 self.assertEqual(row["N_Planned_Tests"], "2")
-            with (root / "Phenotype_40Traits_Pearson_N.tsv").open() as stream:
+            with (root / "Phenotype_Pearson_N.tsv").open() as stream:
                 counts = next(csv.DictReader(stream, delimiter="\t"))
                 self.assertEqual((counts["X"], counts["Y"]), ("3", "2"))
 

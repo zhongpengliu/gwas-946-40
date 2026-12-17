@@ -49,7 +49,8 @@ def main():
     md.append(f"- 研究计划性状数为 {total}，主模型为 {mf['study_wide_primary_model']}，"
               f"研究范围 Bonferroni 阈值为 `P < {qc['bonf_p']/total:.4e}`。\n")
     md.append(f"- 本批启用的模型和分析包括 {', '.join(mf['enabled_models'])}。"
-              f"SuSiE 使用 {mf['susie_source_model']}。全量与稀疏面板的位点密度不同，应按区间和直接 LD 比较。\n\n")
+              f"SuSiE 使用 {mf['susie_source_model']}，可信集目标覆盖率为 {mf['susie_coverage']*100:g}%。"
+              f"MAGMA 使用 {mf['magma_source_model']}。全量与稀疏面板的位点密度不同，应按区间和直接 LD 比较。\n\n")
 
     md.append("## 二、预先规定的核心做法\n\n")
     md.append(f"1. 先按物理距离合并区间。Tier 1 只计入与代表 SNP 相同或直接 LD 达到 r² ≥ {mf['tier1_min_lead_r2']} 的模型主峰。各模型共享样本，不能视作独立重复。\n")
@@ -63,6 +64,9 @@ def main():
     h2_str = str(h2) if isinstance(h2, (float, int)) and 0 <= h2 <= 1 else "NA"
     md.append(f"- 表型来源为 {info.get('source_type', 'NA')}，质控后有效样本数为 {info.get('n_valid', 'NA')}。上游提供的广义遗传力 H² 为 {h2_str}，"
               f"状态为 `{status}`。Stage 02 只对齐预处理表型，未重新估计遗传力或核查原始环境间恒定平移。\n")
+    if "input_rows" in ph:
+        md.append(f"- 输入 {ph['input_rows']} 行，面板外 {ph['excluded_rows']} 行，"
+                  f"其中本性状有测值的为 {info['excluded_observed']} 行。\n")
     if status in ("LEGACY_UNVERIFIED", "EXTERNAL_UNVERIFIED", "EXTERNAL_REVIEW", "MISSING_BLUP_H2"):
         md.append("- 请核对上游环境重叠、拟合收敛及奇异性记录。现有信息不足以确认跨环境稳定性。\n")
     md.append(f"- 共识区间统计：**Tier 1 = `{tiers.get('Tier 1', 0)}`**、**Tier 2 = `{tiers.get('Tier 2', 0)}`**、**Tier 3（附表留档）= `{tiers.get('Tier 3', 0)}`**。\n")
@@ -82,7 +86,7 @@ def main():
     md.append("1. 多个单点模型使用相同材料，不能视作独立实验。分级使用全质控面板 LD，表型缺失集中于特定亚群时应复核有效样本内的 LD。\n")
     md.append("2. `Dim3` 只评估面板保留的双等位 SNP。没有功能变异或没有有效 P 值时请查看 `Func_Var_Status`。"
               "SuSiE-inf 使用本面板 LD，宽区间可能包含多个连锁位点。RicePilaf 分数可能受既有研究热度影响。\n")
-    md.append(f"3. **配置与版本溯源**：`config.yaml` SHA256 = `{mf['config_sha256'][:16]}...`，随机种子 = `{qc['random_seed']}`。\n")
+    md.append(f"3. **配置与版本溯源**：`config.yaml` SHA256 = `{mf['config_sha256'][:16]}...`，批次随机种子为 `{mf['random_seed']}`，面板随机种子为 `{qc['random_seed']}`。\n")
 
     tmp = Path(args.out_md + ".tmp")
     tmp.parent.mkdir(parents=True, exist_ok=True)

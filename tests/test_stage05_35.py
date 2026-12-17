@@ -66,10 +66,42 @@ class MultiLocusAdapters(unittest.TestCase):
         (self.work / "intermediate.csv").write_text("RS#,Chromosome,Position,-log10(P)\nx,1,100,0.4\n")
         (self.work / "final_results.csv").write_text(
             "RS#,Chromosome,Position,QTN effect,LOD score\nx,1,100,0.3,3\ny,1,200,1,4\n")
-        rows, audit = self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3.5")
+        self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3.5", reject=True)
+        rows, audit = self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3.5",
+                                   "--original-mrmlm")
         self.assertEqual(audit["n_sig"], 1)
         self.assertEqual((rows[0]["SNP"], rows[0]["P"]), ("y", "NA"))
         self.assertAlmostEqual(float((self.work / "manht").read_text().split()[-1]), 10 ** -0.4)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "requires R")
+    def test_unestimable_blup_markers_not_screened(self):
+        code = """
+        source(commandArgs(TRUE)[1])
+        g <- cbind(c(-1,1,0), c(-1,NA,-1), c(0,1,1), c(NA,NA,NA), c(1,0,NA), c(1,1,-1))
+        result <- marker_tests(c(0,1,1,0,NaN,2), c(1,1,0,1,1,1), variable_markers(g))
+        stopifnot(identical(result$Status, c("OK","MONOMORPHIC","INVALID_VARIANCE",
+                  "MONOMORPHIC","INVALID_EFFECT","OK")))
+        stopifnot(result$P[1] == 1, all(is.na(result$P[2:5])),
+                  abs(result$P[6] - 0.04550026389636) < 1e-12)
+        hits <- screen_markers(result$P, rep(1,6), 1:6, 0)
+        stopifnot(identical(hits, c(1L,6L)))
+        stopifnot(inherits(try(marker_tests(1,0,TRUE),silent=TRUE), "try-error"))
+        """
+        result = subprocess.run(["Rscript", "--vanilla", "-e", code, SCRIPTS / "blup_model.R"],
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_blup_status_reaches_audit_and_cannot_become_a_hit(self):
+        (self.work / "intermediate.csv").write_text(
+            "SNP,CHR,BP,P,Status\nx,1,100,NA,INVALID_VARIANCE\ny,1,200,1,OK\n")
+        result = self.work / "final_results.csv"
+        result.write_text("SNP,CHR,BP,Effect,LOD\n")
+        rows, audit = self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3")
+        self.assertEqual(rows, [])
+        self.assertEqual(audit["marker_status"], {"INVALID_VARIANCE": 1, "OK": 1})
+        self.assertEqual(audit["n_manht"], 1)
+        result.write_text("SNP,CHR,BP,Effect,LOD\nx,1,100,2,6\n")
+        self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3", reject=True)
 
     @unittest.skipUnless(shutil.which("Rscript"), "requires R")
     def test_blup_zero_one_and_multiple_hits(self):

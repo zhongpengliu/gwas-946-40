@@ -146,11 +146,10 @@ if M_SW.get("blink", True):
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
             raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
-            export PROJECT_R_LIBS="{R_LIBS_DIR}"
             export OMP_NUM_THREADS={threads}
             {BLINK_RSCRIPT} {input.fit:q} \
                 {S01_OUT}/{PRE}.ldprune_30k {input.phe} {input.cmap} \
-                {input.q_gapit} {wildcards.trait} "$raw" {params.seed} > {log} 2>&1
+                {input.q_gapit} {wildcards.trait} "$raw" {params.seed} {R_LIBS_DIR:q} > {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --raw "$raw" --bim {input.bim} --trait {wildcards.trait} --qc-json {input.qc_json} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1

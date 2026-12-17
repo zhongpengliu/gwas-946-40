@@ -32,7 +32,9 @@ class TestDelivery(unittest.TestCase):
         shutil.copytree(ROOT / "config", self.d / "config")
         self.cfg = self.d / "config/config.yaml"
         config = yaml.safe_load(self.cfg.read_text())
-        self.traits = ["CSQ_field_all_BLUP", "CSQ_field_lowmidlat_BLUP"]
+        self.traits = ["Height", "Height_BLUP"]
+        config["random_seed"] = 77
+        config["finemapping"].update(coverage=.9, susie_source_model="rmvp_mlm")
         config["traits"]["gwas_traits"] = self.traits
         config["consensus"]["study_wide_n_traits"] = len(self.traits)
         self.cfg.write_text(yaml.safe_dump(config))
@@ -66,6 +68,8 @@ class TestDelivery(unittest.TestCase):
                   "--out-all", "all", "--out-top", "top")
         a, b = table(d / "top")
         self.assertEqual((a["Dim1"], b["Dim1"], b["Max_PIP"]), ("1", "0", "NA"))
+        self.assertEqual((a["In_CS"], a["CS_Coverage"]), ("Yes", "0.9"))
+        self.assertNotIn("In_95CS", a)
         self.assertEqual(a["MAGMA_FDR"], "NA")
         self.assertEqual((a["Func_Var_MLM_P"], a["Func_Var_Status"]), ("NA", "NO_VARIANTS"))
 
@@ -83,10 +87,14 @@ class TestDelivery(unittest.TestCase):
         def run(values):
             (d / "mlm").write_text("SNP\tP\n" + values)
             self.call("stage11/gene_triangulation.py", "--config", self.cfg, "--windows-tsv", "windows",
-                      "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "empty",
+                      "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "fdr",
                       "--ann-vcf", "ann", "--gwas-mlm", "mlm", "--ricepilaf-dir", ".",
                       "--out-all", "all", "--out-top", "top")
+        (d / "fdr").write_text("GENE\tP\tBH_FDR\nG10\t0.0009999999\t0.049999999\n")
         run("s10\t1\ns50\t0.002\ns51\tNA\n")
+        gene = next(r for r in table(d / "top") if r["Gene_ID"] == "G10")
+        self.assertEqual((float(gene["MAGMA_P"]), float(gene["MAGMA_FDR"])), (.0009999999, .049999999))
+        self.assertEqual((gene["MAGMA_FDR_Sig"], gene["Dim2_Strict_FDR"]), ("Yes", "1"))
         rows = {r["Gene_ID"]: (r["Func_Var_MLM_P"], r["N_Func_P"], r["Func_Var_Status"], r["Dim3"])
                 for r in table(d / "top")}
         self.assertEqual(rows["G10"], ("1.0000e+00", "1", "OK", "0"))
@@ -103,7 +111,7 @@ class TestDelivery(unittest.TestCase):
         self.assertEqual(integration.priority_class(False, .01, .02, 2, 1), "Novel_Star_TierA")
         self.assertEqual(integration.priority_class(False, .01, None, 2, 1), "Novel_Strong_TierB")
 
-    def test_consensus_to_publication(self):
+    def test_consensus_to_supplement(self):
         d, out = self.d, self.out
         qc = out / "Stage01_GenotypeQC/qc_metrics.json"
         qc.parent.mkdir()
@@ -135,8 +143,8 @@ class TestDelivery(unittest.TestCase):
         (d / "strat").write_text("QTL_ID\tGene_ID\tSubpop_Stratum\n")
         (d / "cc").write_text("CompleteCase_Status\n")
         (d / "cond").write_text("Status\nFAILED_GEMMA\n")
-        (d / "genes").write_text("QTL_ID\tGene_ID\tKnown_Symbol\tEvidence_Dimensions_Met\tMax_PIP\tN_High_Mod\tCHR\tStart\tEnd\n"
-                                 f"{qid}\tG\t-\t2\t0.5\t1\t1\t190000\t210000\n")
+        (d / "genes").write_text("QTL_ID\tGene_ID\tKnown_Symbol\tEvidence_Dimensions_Met\tMax_PIP\tN_High_Mod\tCHR\tStart\tEnd\tIn_CS\tCS_Coverage\n"
+                                 f"{qid}\tG\t-\t2\t0.5\t1\t1\t190000\t210000\tYes\t0.9\n")
         for t in self.traits:
             base = out / "traits" / t / "no_bpea"
             s12 = base / "Stage12_Final_Delivery"
@@ -158,16 +166,23 @@ class TestDelivery(unittest.TestCase):
                       "--cond-lmm", "cond", "--hap-contrasts", con, "--trait", t, "--out-md", report)
             self.assertIn("FAILED_GEMMA=1", report.read_text())
             mf = json.loads((s12 / "run_manifest.json").read_text())
-            self.assertEqual(mf["pipeline_version"], "4.1.0")
-            self.assertIn("v4.1.0", report.read_text())
+            self.assertEqual(mf["pipeline_version"], "4.2.0")
+            self.assertEqual(mf["magma_source_model"], "gemma_lmm")
+            self.assertEqual(mf["susie_source_model"], "rmvp_mlm")
+            self.assertEqual(mf["susie_coverage"], .9)
+            self.assertEqual(mf["random_seed"], 77)
+            self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
+            for value in ("90%", "MAGMA 使用 gemma_lmm", "批次随机种子为 `77`", "面板随机种子为 `2026`"):
+                self.assertIn(value, report.read_text())
+            self.assertIn("v4.2.0", report.read_text())
             self.assertIn("计划性状数为 2", report.read_text())
             self.assertNotIn("MAF >= 0.05", report.read_text())
             self.assertNotIn("bpea", mf["enabled_models"])
-        master = out / "ALL40_Master_QTL_Summary.no_bpea.tsv"
+        master = out / "AllTraits_Master_QTL_Summary.no_bpea.tsv"
         self.call("stage12/aggregate_all_traits.py", "--traits-dir", out / "traits",
                   "--traits-csv", ",".join(self.traits), "--downstream-tag", "no_bpea",
-                  "--out-qtl", master, "--out-summary", out / "ALL40_Pipeline_Summary.no_bpea.tsv")
-        robust = out / "ALL40_Tier_Robustness.no_bpea.tsv"
+                  "--out-qtl", master, "--out-summary", out / "AllTraits_Pipeline_Summary.no_bpea.tsv")
+        robust = out / "AllTraits_Tier_Robustness.no_bpea.tsv"
         self.call("stage14/audit_robustness.py", "--master-qtl", master, "--lambda-qc", "lambda",
                   "--out-tsv", robust)
         self.assertEqual(len(table(robust)), 2)
@@ -175,38 +190,36 @@ class TestDelivery(unittest.TestCase):
         wb.active.title = "汇总"
         wb.active.append(["Name"])
         wb.save(d / "test.xlsx")
+        (d / "families.tsv").write_text("Trait\tFamily\nHeight\tA\nHeight_BLUP\tA\n")
         self.call("downstream/integrate_known_genes_and_candidates.py", "--pipeline-dir", d,
-                  "--known-xlsx", "test.xlsx", "--trait-meta", "meta.csv")
+                  "--known-xlsx", "test.xlsx", "--trait-families", "families.tsv")
         integ = out / "Downstream_Integration/no_bpea"
-        overview = table(integ / "00_All40_Traits_Overview.tsv")
+        overview = table(integ / "00_Traits_Overview.tsv")
         self.assertEqual(overview[0]["广义遗传力H2"], "0.6")
         self.assertEqual(overview[0]["H2_status"], "LEGACY_UNVERIFIED")
         top = table(integ / "02_TopCandidates_Annotated_Full.tsv")
+        self.assertEqual((top[0]["In_CS"], top[0]["CS_Coverage"]), ("Yes", "0.9"))
         self.assertEqual(top[0]["N_Hom_Minor_Pheno"], "10")
         self.assertEqual([float(r["QK_FDR_Global"]) for r in top], [.08, .08])
         self.assertTrue(all(r["Priority_Class"] == "Novel_Strong_TierB" for r in top))
         self.assertEqual(table(integ / "04_Pleiotropic_QTL_Hotspots.tsv")[0]["N_Trait_Families"], "1")
-        pub = out / "Stage13_Publication_Synthesis/no_bpea"
-        m2, m4 = pub / "02_Phenome_Pleiotropy_Map", pub / "04_Subpop_Evolution_and_Pyramiding"
-        m3 = pub / "03_Star_Locus_DeepDive_Panels"
-        m3.mkdir(parents=True)
-        (m3 / "DeepDive_Panels_Manifest.tsv").write_text("Type\n")
+        pub = out / "Downstream_Integration/no_bpea"
+        m2, m4 = pub / "shared_regions", pub / "pyramiding"
         m2.mkdir(parents=True)
         m4.mkdir()
         (m2 / "Pleiotropy_Synergy_vs_Tradeoff_Matrix.tsv").write_text("Hotspot_ID\nh\n")
         (m4 / "Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv").write_text("Trait\n")
         (m4 / "Top20_Elite_Breeding_Parents_Per_Trait.tsv").write_text("Trait\n")
-        self.call("stage13/s13_part3_tables_and_methods.py", "--pipeline-dir", d)
-        m6 = pub / "06_Paper_Ready_Delivery"
-        methods = (m6 / "Methods_Draft_CN_and_EN.md").read_text()
-        self.assertIn("Tier 1 (n = 2)", methods)
-        self.assertIn("0 catalog-unmatched Tier A", methods)
-        self.assertIn("r² ≥ 0.6", methods)
+        self.call("downstream/supplement.py", "--pipeline-dir", d)
+        m6 = pub / "supplement"
+        summary = (m6 / "Summary.md").read_text()
+        self.assertIn("Tier 1 (n = 2)", summary)
+        self.assertIn("r² ≥ 0.6", summary)
         book = openpyxl.load_workbook(next(m6.glob("*.xlsx")), read_only=True)
         self.assertEqual(len(book.sheetnames), 6)
         self.assertEqual(book.worksheets[2].max_row, 3)
         book.close()
-        from workflow.scripts.stage13.s13_part3_tables_and_methods import verify_sensitivity
+        from workflow.scripts.downstream.supplement import verify_sensitivity
         stale = table(robust)
         stale[0]["Rep_SNP"] = "other"
         with self.assertRaisesRegex(ValueError, "Stale"):

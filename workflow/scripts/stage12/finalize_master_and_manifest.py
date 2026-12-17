@@ -7,11 +7,16 @@ import csv
 import hashlib
 import json
 import re
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
 
 import yaml
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import validate_models
 
 
 def read_preflight(path, cfg_sha, use_bpea):
@@ -46,6 +51,7 @@ def main():
     args = p.parse_args()
     cfg_sha = hashlib.sha256(Path(args.config).read_bytes()).hexdigest()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    validate_models(cfg)
     use_bpea = args.use_bpea == "true"
     effective_sha = args.effective_config_sha256
     if effective_sha is None:
@@ -75,22 +81,11 @@ def main():
             )
             rows.append(r)
 
-    tmp_m = Path(args.out_master + ".tmp")
-    tmp_m.parent.mkdir(parents=True, exist_ok=True)
-    with tmp_m.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=hdr, delimiter="\t")
-        w.writeheader()
-        w.writerows(rows)
-    tmp_m.replace(args.out_master)
-
-    # Atomic copy of Top genes & Stratified haps into Stage 12 delivery directory
-    for src, dst in ((args.top_genes, args.out_top), (args.strat_haps, args.out_strat)):
-        t = Path(dst + ".tmp")
-        t.write_text(Path(src).read_text(encoding="utf-8"), encoding="utf-8")
-        t.replace(dst)
-
     manifest = {
-        "pipeline_version": "4.1.0",
+        "pipeline_version": "4.2.0",
+        "magma_source_model": cfg["magma"]["source_model"],
+        "random_seed": cfg["random_seed"],
+        "susie_coverage": cfg["finemapping"]["coverage"],
         "enabled_models": sorted(name for name, enabled in dict(cfg["models"], bpea=use_bpea).items()
                                  if enabled),
         "susie_source_model": cfg["finemapping"]["susie_source_model"],
@@ -109,6 +104,21 @@ def main():
         "env_versions": preflight,
         "qtl_tier_counts": {t: sum(1 for r in rows if r.get("Evidence_Tier") == t) for t in ("Tier 1", "Tier 2", "Tier 3")},
     }
+
+    tmp_m = Path(args.out_master + ".tmp")
+    tmp_m.parent.mkdir(parents=True, exist_ok=True)
+    with tmp_m.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=hdr, delimiter="\t")
+        w.writeheader()
+        w.writerows(rows)
+    tmp_m.replace(args.out_master)
+
+    # Atomic copy of Top genes & Stratified haps into Stage 12 delivery directory
+    for src, dst in ((args.top_genes, args.out_top), (args.strat_haps, args.out_strat)):
+        t = Path(dst + ".tmp")
+        t.write_text(Path(src).read_text(encoding="utf-8"), encoding="utf-8")
+        t.replace(dst)
+
     tmp_mf = Path(args.out_manifest + ".tmp")
     tmp_mf.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp_mf.replace(args.out_manifest)

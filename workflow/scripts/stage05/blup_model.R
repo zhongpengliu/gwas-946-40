@@ -1,6 +1,31 @@
 # BLUPmrMLM 5.1.1 single-trait design, without external kinship or covariates.
 # Input columns follow the SNP map. Keep that correspondence even for 0 or 1 hit.
 
+# Only observed genotypes can establish variation. Imputation comes later.
+variable_markers <- function(g) {
+  classes <- colSums(g == -1, na.rm=TRUE) > 0
+  classes <- classes + (colSums(g == 0, na.rm=TRUE) > 0)
+  classes <- classes + (colSums(g == 1, na.rm=TRUE) > 0)
+  classes >= 2
+}
+
+marker_tests <- function(beta, variance, variable) {
+  if (length(beta) != length(variable) || length(variance) != length(variable)) {
+    stop("BLUP marker statistic count differs from BIM")
+  }
+  status <- rep("OK", length(variable))
+  status[!is.finite(beta)] <- "INVALID_EFFECT"
+  status[!is.finite(variance) | variance <= 0] <- "INVALID_VARIANCE"
+  status[!variable] <- "MONOMORPHIC"
+  valid <- which(status == "OK")
+  if (!length(valid)) stop("No estimable BLUP markers")
+  wald <- beta[valid]^2 / variance[valid]
+  if (any(!is.finite(wald))) stop("Nonfinite BLUP Wald statistic")
+  p <- rep(NA_real_, length(variable))
+  p[valid] <- pchisq(wald, df=1, lower.tail=FALSE)
+  data.frame(P=p, Status=status)
+}
+
 # Retain independent markers in ascending P order, filling the original minimum
 # from weaker markers only if the initial screen left too few.
 screen_markers <- function(p, chr, bp, radius_kb) {
@@ -8,7 +33,7 @@ screen_markers <- function(p, chr, bp, radius_kb) {
   minimum <- min(minimum, length(p) %/% 2L)
   available <- rep(TRUE, length(p))
   selected <- integer()
-  for (i in order(p)) {
+  for (i in order(p, na.last=NA)) {
     if (p[i] > 0.01 && length(selected) >= minimum) break
     if (!available[i]) next
     selected <- c(selected, i)

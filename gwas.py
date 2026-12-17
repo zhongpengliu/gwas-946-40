@@ -3,15 +3,20 @@
 import argparse
 import csv
 import hashlib
+import math
+import os
 import re
 import shutil
+import sys
 import subprocess
 from pathlib import Path
 
 import yaml
 
-from workflow.models import validate_models
-from workflow.scripts.stage02.align_curated_phenotypes import read_heritability, read_unique, trait_values
+from workflow.site import load_site
+from workflow.scripts.stage02.align_curated_phenotypes import (
+    excluded_observed, number, read_heritability, read_unique, trait_values, validate_traits,
+)
 from workflow.scripts.stage03.panel import check_panel
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
@@ -20,20 +25,32 @@ STEPS = [f"{i:02}" for i in range(15)]
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
-def select_traits(table, selected):
+def select_traits(table, selected, missing_codes=()):
     """First column = sample ID. By default every other column is quantitative."""
     with table.open(encoding="utf-8-sig", newline="") as stream:
         header = next(csv.reader(stream, delimiter="\t"), [])
     traits = selected if selected is not None else header[1:]
     if not header or not traits or len(set(traits)) != len(traits):
         raise ValueError("Expected a TSV with an ID column and distinct trait columns")
-    for trait in traits:
-        if not NAME.fullmatch(trait) or trait in (header[0], "Taxa"):
-            raise ValueError(f"Invalid trait name: {trait!r}")
+    validate_traits(traits)
+    if header[0] in traits:
+        raise ValueError("The sample ID column cannot be a trait name")
     rows = read_unique(table, "\t", None, traits)
     if any(any(c.isspace() for c in sid) for sid in rows):
         raise ValueError("Sample IDs cannot contain whitespace")
+    if any(not math.isfinite(code) for code in missing_codes):
+        raise ValueError("Expected finite numeric missing codes")
     for trait in traits:
+        retained_codes = set()
+        for sid, row in rows.items():
+            value = number(row[trait], f"{sid} {trait}")
+            if value in missing_codes:
+                row[trait] = "NA"
+            elif value in (-9, -99, -999):
+                retained_codes.add(value)
+        if retained_codes:
+            print(f"Warning: {trait} keeps {sorted(retained_codes)} as measurements. "
+                  "Use --missing-code if they represent missing values.")
         trait_values(rows, rows, trait)
     return traits, rows
 
@@ -41,50 +58,34 @@ def select_traits(table, selected):
 def initialize(args, run):
     if run.exists() or run.is_symlink():
         raise FileExistsError(f"Run already exists: {run}. Choose another name.")
-    traits, rows = select_traits(args.table, args.traits)
+    codes = getattr(args, "missing_code", [])
+    traits, rows = select_traits(args.table, args.traits, codes)
     total = len(traits) if args.study_size is None else args.study_size
     if total < len(traits):
         raise ValueError("Study size cannot be smaller than the number of selected traits")
-    cfg = yaml.safe_load(args.site.read_text())
-    if not isinstance(cfg.get("prefix"), str) or not NAME.fullmatch(cfg["prefix"]):
-        raise ValueError("Use a filename prefix without directory components for the genotype panel")
-    for section in ("runtime", "input"):
-        for key, value in cfg[section].items():
-            if isinstance(value, str) and value.startswith("~/"):
-                cfg[section][key] = str(Path(value).expanduser())
-    if "use_bpea" in cfg:
-        raise ValueError("Remove the legacy use_bpea setting. Use models.bpea or --bpea/--no-bpea.")
-    if args.bpea is not None:
-        cfg["models"]["bpea"] = args.bpea
-    validate_models(cfg)
-    limit = cfg["slurm"].get("max_threads")
-    if limit is not None and (type(limit) is not int or limit < 1):
-        raise ValueError("slurm.max_threads must be a positive integer or null")
+    cfg = load_site(args)
     cfg["traits"].update(primary_trait=traits[0], gwas_traits=traits)
     cfg["consensus"]["study_wide_n_traits"] = total
     cfg.update(project_dir=str(ROOT), output_dir=str(run / "output"), log_dir=str(run / "log"),
                tmpdir=str(run / "tmp"), benchmark_dir=str(run / "benchmarks"),
                env_versions_file=str(run / "Stage00/env_versions.json"))
     cfg["input"]["traits_table"] = str(run / "input/traits.tsv")
-    cfg["input"].pop("heritability_table", None)
     if args.heritability:
         read_heritability(args.heritability, traits)
         cfg["input"]["heritability_table"] = str(run / "input/h2.csv")
-    panel_source = args.panel or cfg.get("panel_dir")
-    if panel_source:
-        panel = Path(panel_source).expanduser().resolve()
+    if codes:
+        cfg["traits"]["missing_codes"] = codes
+    if "panel_dir" in cfg:
+        panel = Path(cfg["panel_dir"])
         ids = check_panel(panel, cfg["prefix"], cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
         absent = set(ids) - rows.keys()
         if absent:
             raise ValueError(f"{len(absent)} panel samples absent. Keep their rows with NA phenotypes.")
+        print(f"input_rows={len(rows)} panel_samples={len(ids)} excluded_rows={len(rows)-len(ids)}")
         for trait in traits:
-            trait_values(rows, ids, trait)
-        cfg["input"].pop("vcf", None)
-        cfg["input"].pop("keep_samples_list", None)
-        cfg["panel_dir"] = str(panel)
-    else:
-        cfg.pop("panel_dir", None)
-    # Legacy tool commands use unquoted paths. Reject shell metacharacters early.
+            _, observed = trait_values(rows, ids, trait)
+            print(f"{trait} n_valid={len(observed)} excluded_observed={excluded_observed(rows, ids, trait)}")
+    # Some external tools require simple file paths.
     for value in [ROOT, run, cfg.get("panel_dir", ""), *cfg["input"].values(), *cfg["runtime"].values()]:
         if str(value) and not re.fullmatch(r"[\w./+-]+", str(value)):
             raise ValueError(f"Unsupported tool or working path: {value}")
@@ -101,7 +102,7 @@ def initialize(args, run):
         shutil.copyfile(args.heritability, run / "input/h2.csv")
     (run / "profiles").symlink_to(ROOT / "profiles", target_is_directory=True)
     (run / "config/config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
-    print(f"{run} | samples={len(rows)} traits={len(traits)} study_size={total}")
+    print(f"{run} | input_rows={len(rows)} traits={len(traits)} study_size={total}")
     print("Selected:", ", ".join(traits))
     print("Enabled:", ", ".join(k for k, v in cfg["models"].items() if v))
 
@@ -131,7 +132,7 @@ def execute(args, run):
         if args.dry_run:
             raise ValueError("00 is a real environment check. Omit --dry-run.")
         (run / "Stage00").mkdir()
-        cmd = ["bash", str(ROOT / "env/check_env.sh"), str(config), "--out-json", cfg["env_versions_file"]]
+        cmd = [sys.executable, str(ROOT / "env/check_env.py"), str(config), "--out-json", cfg["env_versions_file"]]
     else:
         if not args.dry_run:
             if not Path(cfg["env_versions_file"]).is_file():
@@ -151,7 +152,9 @@ def execute(args, run):
                 cmd.extend(["--max-threads", str(cfg["slurm"]["max_threads"])])
         if args.dry_run:
             cmd.append("--dry-run")
-    raise SystemExit(subprocess.run(cmd, cwd=run).returncode)
+    # Keep Snakemake's source cache inside this run, including the Stage 00 probe.
+    env = dict(os.environ, XDG_CACHE_HOME=str(run / "tmp/cache"))
+    raise SystemExit(subprocess.run(cmd, cwd=run, env=env).returncode)
 
 
 def main():
@@ -161,8 +164,12 @@ def main():
     init.add_argument("name")
     init.add_argument("table", type=Path)
     init.add_argument("--traits", nargs="+", help="Use only these columns, in order")
+    init.add_argument("--missing-code", type=float, action="append", default=[],
+                      help="Numeric value to convert to NA in all selected columns. Repeat for more codes.")
     init.add_argument("--study-size", type=int, help="Total planned traits if running a subset")
-    init.add_argument("--panel", type=Path, help="Previous output directory containing Stage01 and Stage03")
+    init.add_argument("--panel", type=Path, help="Override the site panel containing Stage01 and Stage03")
+    init.add_argument("--vcf", type=Path, help="Build a new panel using this indexed VCF")
+    init.add_argument("--keep-samples", type=Path, help="Genotype sample list for --vcf")
     init.add_argument("--site", type=Path, default=ROOT / "config/config.yaml")
     init.add_argument("--heritability", type=Path, help="Optional CSV with output_col,H2")
     init.add_argument("--bpea", action=argparse.BooleanOptionalAction, default=None)

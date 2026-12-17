@@ -22,7 +22,7 @@ def parse_args():
     p.add_argument("--threads", type=int, default=12)
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
-    p.add_argument("--tmpdir", default="/public/home/liuzhongpeng/.tmp")
+    p.add_argument("--tmpdir", required=True)
     return p.parse_args()
 
 
@@ -45,7 +45,7 @@ def run_one_chrom(spec):
 def main():
     args = parse_args()
     Path(args.tmpdir).mkdir(parents=True, exist_ok=True)
-    work_dir = tempfile.mkdtemp(prefix="popld_v3_", dir=args.tmpdir)
+    work_dir = tempfile.mkdtemp(prefix="popld_", dir=args.tmpdir)
     try:
         specs = [(c, args.vcf, args.max_dist, args.subpop, args.sif, args.bind, work_dir) for c in args.chroms]
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.threads, len(specs))) as pool:

@@ -54,6 +54,9 @@ rule s04_emmax_trait:
         lam_qk = f"{S04_STD}/emmax_cov.{{trait}}.lambda.json",
     wildcard_constraints:
         trait = TRAIT_REGEX,
+    params:
+        check_k = "--require-se" if SUSIE_SOURCE_MODEL == "emmax" else "",
+        check_qk = "--require-se" if SUSIE_SOURCE_MODEL == "emmax_cov" else "",
     log:
         f"{LOG_DIR}/stage04/s04_emmax_{{trait}}.log",
     benchmark:
@@ -73,7 +76,7 @@ rule s04_emmax_trait:
         {SING} emmax-intel64 -v -d 10 -t {S04_OUT}/emmax/emmax_input -p "$pheno_sort" -k {input.kin} \
             -o {S04_OUT}/emmax/emmax.{wildcards.trait} > {log} 2>&1
         {HOST_PY} {input.standardizer:q} \
-            --model emmax --trait {wildcards.trait} \
+            --model emmax {params.check_k} --trait {wildcards.trait} \
             --raw-file {S04_OUT}/emmax/emmax.{wildcards.trait}.ps \
             --bim {input.bim} --qc-json {input.qc_json} \
             --out-gwas {output.gwas_k} --out-sig {output.sig_k} --out-lambda {output.lam_k} >> {log} 2>&1
@@ -81,7 +84,7 @@ rule s04_emmax_trait:
         {SING} emmax-intel64 -v -d 10 -t {S04_OUT}/emmax/emmax_input -p "$pheno_sort" -c {input.q_emmax} -k {input.kin} \
             -o {S04_OUT}/emmax/emmax_cov.{wildcards.trait} >> {log} 2>&1
         {HOST_PY} {input.standardizer:q} \
-            --model emmax_cov --trait {wildcards.trait} \
+            --model emmax_cov {params.check_qk} --trait {wildcards.trait} \
             --raw-file {S04_OUT}/emmax/emmax_cov.{wildcards.trait}.ps \
             --bim {input.bim} --qc-json {input.qc_json} \
             --out-gwas {output.gwas_qk} --out-sig {output.sig_qk} --out-lambda {output.lam_qk} >> {log} 2>&1
@@ -94,6 +97,7 @@ rule s04_gemma_trait:
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
         bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+        gemma_pheno = f"{S02_OUT}/traits_by_name/gemma.{{trait}}.txt",
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
         q_gemma = f"{S03_OUT}/covariates/q_gemma.txt",
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
@@ -120,17 +124,11 @@ rule s04_gemma_trait:
         r"""
         set -euo pipefail
         mkdir -p {S04_OUT}/gemma {S04_STD} $(dirname {log})
-        tdir="{S04_OUT}/gemma/work_{wildcards.trait}"
-        mkdir "$tdir"
-        ln -sf {input.bed} "$tdir/geno.bed"
-        ln -sf {input.bim} "$tdir/geno.bim"
-        awk 'NR==FNR{{P[$1]=$2; next}} {{val=($2 in P)?P[$2]:"NA"; print $1, $2, $3, $4, $5, val}}' \
-            {input.trait_file} {input.fam} > "$tdir/geno.fam"
-
-        {SING} gemma -bfile "$tdir/geno" -k {input.kin} -c {input.q_gemma} \
+        # Use the aligned single-column phenotype so a real -9 stays in the analysis.
+        {SING} gemma -bfile {S01_OUT}/{PRE}.final_clean -p {input.gemma_pheno} \
+            -k {input.kin} -c {input.q_gemma} \
             -lmm 1 -miss {params.gemma_miss} -maf 0.01 -hwe 0 \
             -outdir {S04_OUT}/gemma -o gemma_lmm.{wildcards.trait} > {log} 2>&1
-        rm -rf "$tdir"
 
         {HOST_PY} {input.standardizer:q} \
             --model gemma_lmm --trait {wildcards.trait} \

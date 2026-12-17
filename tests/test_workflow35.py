@@ -23,7 +23,7 @@ class WorkflowControllerTest(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.d = Path(d.name)
-        self.env = dict(os.environ, GWAS_BOOTSTRAP_PYTHON=sys.executable, SLURM_SUBMIT_DIR=d.name)
+        self.env = dict(os.environ, SLURM_SUBMIT_DIR=d.name)
         self.cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
         self.cfg.update(project_dir=d.name, output_dir=str(self.d / "output"))
         (self.d / "config").mkdir()
@@ -72,34 +72,9 @@ class WorkflowControllerTest(unittest.TestCase):
         for path in (ROOT / "slurm").glob("*.sbatch"):
             self.assertNotIn("--mem", path.read_text(), path.name)
 
-    def test_bpea_mode_and_overrides_reach_controller(self):
-        # Stub both external commands. The wrapper and argv handling are real.
-        (self.d / "env/check_env.sh").write_text('echo "$@" > checked\n')
-        stub = self.d / "record"
-        stub.write_text("#!/bin/bash\nprintf '%s\\n' \"$@\" > argv\n")
-        stub.chmod(0o700)
-        self.cfg["runtime"]["snakemake_bin"] = str(stub)
-        self.config.write_text(yaml.safe_dump(self.cfg))
-        launcher = "slurm/submit_pipeline_bpea.sbatch"
-        snapshots = set()
-        for options in [("--config downstream_tag=trial --dry-run",),
-                        ("--config", "downstream_tag=trial", "-C", "use_bpea=true", "--dry-run")]:
-            self.shell(launcher, "all", *options)
-            args = (self.d / "argv").read_text().splitlines()
-            self.assertEqual(args.count("--config"), 1)
-            self.assertEqual(args[-2:], ["--", "all"])
-            for arg in ("use_bpea=true", "downstream_tag=trial", "--dry-run"):
-                self.assertIn(arg, args)
-            snapshot, = [v.split("=", 1)[1] for v in args if v.startswith("env_versions_file=")]
-            snapshots.add(snapshot)
-            check = (self.d / "checked").read_text()
-            self.assertIn("--use-bpea true", check)
-            self.assertIn(snapshot, check.replace(str(self.d), str(self.d.resolve())))
-        self.assertEqual(len(snapshots), 2)
-        result = self.shell(launcher, "all", "--config use_bpea=false", check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.shell("slurm/submit_pipeline.sbatch", "all", "--config", "use_bpea=false")
-        self.assertIn("use_bpea=false", (self.d / "argv").read_text().splitlines())
+    def preflight(self, snapshot, check=True):
+        return subprocess.run([sys.executable, str(ROOT / "env/check_env.py"), "--out-json", snapshot],
+                              cwd=self.d, env=self.env, text=True, capture_output=True, check=check, timeout=30)
 
     def test_preflight_distinguishes_help_from_failure(self):
         # Stand in for the site-specific executables. The full gate still runs.
@@ -115,12 +90,21 @@ class WorkflowControllerTest(unittest.TestCase):
         stub.chmod(0o700)
         self.env["PATH"] = str(self.d) + os.pathsep + self.env["PATH"]
         conda = self.d / "conda.sh"
-        conda.write_text("conda() { :; }\npython() { echo OK; }\nRscript() { echo OK; }\n")
+        conda.write_text("conda() { :; }\nRscript() { echo OK; }\nbash() { echo OK; }\n"
+                         'python() { if [[ "$1" == *ricepilaf* ]]; then for output in "$@"; do :; done; '
+                         'printf "header\\nrow\\n" > "$output/ricepilaf_top_genes.tsv"; fi; echo OK; }\n')
+        (self.d / "GAPIT").mkdir()
+        (self.d / "GAPIT/DESCRIPTION").write_text("test")
+        for path in ("callbacks/lift_over/util.py", "callbacks/summary/util.py", "callbacks/constants.py",
+                     "config/parse_config.py", "static/app_data/annotations/Nb", "static/app_data/network_modules"):
+            path = self.d / path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
         (self.d / "susieinf").mkdir()
         (self.d / "susieinf/susieinf.py").touch()
-        self.cfg["input"] = {"traits_table": str(stub)}
+        self.cfg["input"] = dict.fromkeys(["traits_table", "chrom_map", "ref_fasta", "ref_gff3"], str(stub))
         runtime = self.cfg["runtime"]
-        for key in ("snakemake_bin", "sif", "host_python", "host_rscript", "blink_rscript", "hite_python", "host_plink"):
+        for key in ("snakemake_bin", "sif", "host_python", "blink_rscript", "host_plink"):
             runtime[key] = str(stub)
         for key in ("ricepilaf_dir", "susie_inf_dir", "r_libs_dir"):
             runtime[key] = str(self.d)
@@ -129,7 +113,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.config.write_text(yaml.safe_dump(self.cfg))
         snapshot = self.d / "env.json"
         self.env.update(GEMMA_RC="1", GEMMA_MSG="Usage: GEMMA -h", SCHED_OK="no")
-        failure = self.shell("env/check_env.sh", "--out-json", snapshot, check=False)
+        failure = self.preflight(snapshot, check=False)
         self.assertNotEqual(failure.returncode, 0)
         self.assertRegex(failure.stdout, r"\[FAIL\]\s+host\.snakemake_job")
         self.env["SCHED_OK"] = "yes"
@@ -138,19 +122,31 @@ class WorkflowControllerTest(unittest.TestCase):
                                    (1, "FATAL: gemma --version not found", False),
                                    (1, "ERROR: unavailable", False)]:
             self.env.update(GEMMA_RC=str(rc), GEMMA_MSG=text)
-            run = self.shell("env/check_env.sh", "--use-bpea", "false", "--out-json", snapshot, check=False)
+            run = self.preflight(snapshot, check=False)
             self.assertEqual(run.returncode == 0, expected, run.stdout + run.stderr)
             status = json.loads(snapshot.read_text())
             self.assertEqual(status["status"], "PASS" if expected else "FAIL")
             self.assertFalse(status["use_bpea"])
             self.assertIn("BLUPmrMLM", status["conda_envs"])
         self.cfg["models"].update(fast3_qtn=False, blink=False, remmax=False)
+        for key in ("blink_rscript", "r_libs_dir", "remmax_conda_env"):
+            runtime.pop(key)
         self.config.write_text(yaml.safe_dump(self.cfg))
         self.env.update(GEMMA_RC="1", GEMMA_MSG="Usage: GEMMA -h")
-        self.shell("env/check_env.sh", "--out-json", snapshot)
+        self.preflight(snapshot)
         envs = json.loads(snapshot.read_text())["conda_envs"]
         self.assertIn("BLUPmrMLM", envs)
         self.assertTrue({"Fast3VmrMLM", "blink_gapit", "remmax_gmat"}.isdisjoint(envs))
+
+        self.cfg["models"]["blupmrllm"] = False
+        runtime.pop("fast3_conda_env")
+        self.config.write_text(yaml.safe_dump(self.cfg))
+        result = self.preflight(snapshot, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (self.d / "callbacks/summary/util.py").unlink()
+        result = self.preflight(snapshot, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stdout, r"\[FAIL\]\s+runtime\.ricepilaf_data")
 
     def test_preflight_snapshot_validation(self):
         f = self.d / "snapshot.json"
@@ -174,7 +170,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.assertIn("delta=2.00", parse_haplotype_summary(strat)["q", "g"])
 
     def test_cross_trait_manifest_consistency(self):
-        record = dict(config_sha256="base", pipeline_version="3.5.0", use_bpea=True, trait="t1",
+        record = dict(config_sha256="base", pipeline_version="4.2.0", use_bpea=True, trait="t1",
                       downstream_tag="run", effective_config_sha256="1" * 64, env_versions="Not_Recorded_Before_Run")
         key = verify_manifest(record, "base", "t1", "run")
         record["trait"] = "t2"

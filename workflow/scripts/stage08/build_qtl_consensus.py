@@ -7,12 +7,17 @@ import argparse
 import csv
 import json
 import math
+import sys
 import subprocess
 import tempfile
 import shutil
 from collections import defaultdict
 from pathlib import Path
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS
+
 
 if __package__:
     from .trait_hit_qc import COUNT_FIELDS, count_variants, dosage_r2, screen_hits
@@ -26,7 +31,6 @@ def parse_args():
     p.add_argument("--trait", required=True)
     p.add_argument("--pheno-tsv", required=True)
     p.add_argument("--out-hit-qc", required=True)
-    p.add_argument("--settings", help="Resolved Snakemake settings as JSON")
     p.add_argument("--qc-json", required=True)
     p.add_argument("--var-stats", required=True)
     p.add_argument("--bfile", required=True)
@@ -61,11 +65,7 @@ def safe_float(x, default=None):
         return default
 
 
-CAMP_A_MODELS = {"gemma_lmm", "rmvp_mlm", "emmax", "emmax_cov"}
-CAMP_B_MODELS = {"rmvp_farmcpu", "blink", "fast3_qtn", "blupmrllm"}
-
-
-def load_std_sig(path: str, allowed_models: set[str]):
+def load_std_sig(path: str, allowed_models: tuple[str, ...]):
     rows = []
     with open(path, newline="", encoding="utf-8") as fh:
         r = csv.DictReader(fh, delimiter="\t")
@@ -278,8 +278,6 @@ def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff, genotypes):
 def main():
     args = parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
-    if args.settings:
-        cfg.update(json.loads(args.settings))
     ccfg = cfg["consensus"]
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])

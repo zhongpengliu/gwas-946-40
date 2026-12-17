@@ -1,5 +1,5 @@
 # ============================================================================
-# Stage 02: Lightweight Alignment of Pre-Curated 946 Multi-Trait Phenotypes
+# Stage 02: Lightweight Alignment of Pre-Curated Quantitative Phenotypes
 # Depends on Stage 01 final_clean.fam so sample order matches QC-locked panel
 # ============================================================================
 
@@ -16,6 +16,7 @@ rule s02_build_phenotypes:
         stats = f"{S02_OUT}/traits_check.stats-pvalue.txt",
         audit = f"{S02_OUT}/phenotype_audit.json",
         shift_warn = f"{S02_OUT}/PHENOTYPE_SHIFT_WARNING.txt",
+        gemma = expand(f"{S02_OUT}/traits_by_name/gemma.{{trait}}.txt", trait=GWAS_TRAITS),
         per_trait = expand(f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt", trait=ALL_EXPORT_TRAITS),
     params:
         herit_opt = "--heritability-table" if config["input"].get("heritability_table") else "",

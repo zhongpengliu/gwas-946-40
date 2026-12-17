@@ -13,22 +13,31 @@ def main():
     args = p.parse_args()
 
     rows = []
+    seen = set()
+    hdr = None
     with open(args.genes_out, encoding="utf-8") as fh:
-        hdr = None
-        for line in fh:
-            s = line.strip()
-            if not s or s.startswith("#"):
+        for line_no, line in enumerate(fh, 1):
+            fields = line.split()
+            if not fields or fields[0].startswith("#"):
                 continue
-            ps = s.split()
             if hdr is None:
-                hdr = ps
+                hdr = fields
+                if len(hdr) != len(set(hdr)) or not {"GENE", "P"} <= set(hdr):
+                    raise ValueError("Expected unique MAGMA columns including GENE and P")
+                gene_idx, p_idx = hdr.index("GENE"), hdr.index("P")
                 continue
-            p_idx = hdr.index("P") if "P" in hdr else len(ps) - 1
+            if len(fields) != len(hdr) or fields[gene_idx] in seen:
+                raise ValueError(f"Malformed or duplicate MAGMA gene on line {line_no}")
+            seen.add(fields[gene_idx])
             try:
-                pv = float(ps[p_idx])
-            except Exception:
-                pv = 1.0
-            rows.append((pv, ps))
+                pv = float(fields[p_idx])
+            except ValueError as exc:
+                raise ValueError(f"Non-numeric MAGMA P on line {line_no}") from exc
+            if not 0 <= pv <= 1:
+                raise ValueError(f"Invalid MAGMA P on line {line_no}: {pv}")
+            rows.append((pv, fields))
+    if not rows:
+        raise ValueError("No MAGMA gene tests available for correction")
 
     m = len(rows)
     indexed = sorted(enumerate(rows), key=lambda x: x[1][0])
@@ -44,9 +53,9 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(str(out) + ".tmp")
     with tmp.open("w", encoding="utf-8") as gh:
-        gh.write("\t".join((hdr or ["GENE", "CHR", "START", "STOP", "NSNPS", "NPARAM", "N", "ZSTAT", "P"]) + ["BH_FDR"]) + "\n")
+        gh.write("\t".join(hdr + ["BH_FDR"]) + "\n")
         for idx, (_, ps) in enumerate(rows):
-            gh.write("\t".join(ps + [f"{fdrs[idx]:.6e}"]) + "\n")
+            gh.write("\t".join(ps + [repr(fdrs[idx])]) + "\n")
     tmp.replace(out)
     print(f"[Stage07 MAGMA FDR] genes={m} fdr<0.05={sum(x < 0.05 for x in fdrs)}")
 

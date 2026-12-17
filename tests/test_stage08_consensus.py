@@ -191,6 +191,7 @@ class ConsensusTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("snakemake"), "needs Snakemake")
     def test_rule_with_real_inputs_and_trait_restricted_qei(self):
         cfg = self.config
+        cfg.pop("panel_dir")
         cfg["project_dir"] = str(ROOT)
         cfg["runtime"]["host_python"] = sys.executable
         cfg["traits"].update(gwas_traits=["T"], primary_trait="T", qei_traits=["E1","E2"], qei_target_trait="T")
@@ -221,7 +222,12 @@ class ConsensusTests(unittest.TestCase):
         (qei / "qei_hits.tsv").write_text("SNP\tCHR\tBP\tCLASS\tTarget_Trait\tQEI_Supported\tP\tSTAT\tSIGNIFICANCE\n"
                                            "x\t1\t200000\tQEI_Sheet\tT\tYes\t0.001\t8\t**\n")
         folder = out / "traits/T/no_bpea/Stage08_Consensus"
-        cmd = ["snakemake", "--scheduler", "greedy", "-s", str(ROOT / "Snakefile"), str(folder / "Master_QTL_Consensus.tsv"),
+        # Isolate this QEI compatibility rule from the quantitative-trait CLI.
+        fixture = self.tmp / "Snakefile"
+        rules = ROOT / "workflow/rules"
+        fixture.write_text(f'configfile: "config/config.yaml"\ninclude: "{rules}/common.smk"\n'
+                           f'include: "{rules}/stage08_consensus_intervals.smk"\n')
+        cmd = ["snakemake", "--scheduler", "greedy", "-s", str(fixture), str(folder / "Master_QTL_Consensus.tsv"),
                "--cores", "1", "--allowed-rules", "s08_build_qtl_consensus"]
         res = subprocess.run(cmd, cwd=self.tmp, text=True, capture_output=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

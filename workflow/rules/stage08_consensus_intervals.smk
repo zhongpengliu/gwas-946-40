@@ -27,8 +27,6 @@ rule s08_build_qtl_consensus:
         bed = f"{T_S08}/tier12_all.bed",
         epi_pairs = f"{T_S08}/REMMAX_QTL_Epistasis_Pairs.tsv",
         env_peaks = f"{T_S08}/Env_Specific_SingleLocus_Peaks.tsv",
-    params:
-        settings = json.dumps({k: config[k] for k in ("consensus", "fast3", "blupmrllm", "traits", "finemapping", "runtime")}, sort_keys=True),
     wildcard_constraints:
         trait = TRAIT_REGEX,
     log:
@@ -44,7 +42,7 @@ rule s08_build_qtl_consensus:
         set -euo pipefail
         mkdir -p $(dirname {output.master}) $(dirname {log})
         {HOST_PY} {input.impl:q} \
-            --config {input.config_file} --settings {params.settings:q} \
+            --config {input.config_file} \
             --pheno-tsv {input.pheno:q} --trait {wildcards.trait:q} --out-hit-qc {output.hit_qc:q} \
             --qc-json {input.qc_json} \
             --var-stats {input.var_stats} \

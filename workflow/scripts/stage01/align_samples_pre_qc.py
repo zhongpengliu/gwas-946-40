@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 01: Read-only pre-QC intersection of keep_samples_list and non-missing phenotype samples."""
+"""Stage 01: Panel membership follows the keep list, independent of the first phenotype batch."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--keep-samples", required=True)
     p.add_argument("--traits-table", required=True)
-    p.add_argument("--traits-csv", help="Only count the configured discovery traits for sample inclusion")
+    p.add_argument("--traits-csv", help="Columns for the completeness report")
     p.add_argument("--out-samples", required=True)
     p.add_argument("--out-completeness", required=True)
     p.add_argument("--out-audit", required=True)
@@ -64,19 +64,12 @@ def main():
             except ValueError as err:
                 raise SystemExit(f"Invalid phenotype for {sid}: {err}") from err
 
-    aligned = []
-    audit_rows = []
-    for sid in keep_raw:
-        if sid not in pheno_counts:
-            audit_rows.append((sid, 0, total_cols, "DROP_NO_PHENO_RECORD"))
-        elif pheno_counts[sid] == 0:
-            audit_rows.append((sid, 0, total_cols, "DROP_ALL_PHENO_NA"))
-        else:
-            aligned.append(sid)
-            audit_rows.append((sid, pheno_counts[sid], total_cols, "KEEP"))
-
-    if not aligned:
-        raise SystemExit("No retained samples have valid phenotypes")
+    # Missing observations never remove a genotype from future batches.
+    aligned = keep_raw
+    absent = seen - pheno_counts.keys()
+    if not aligned or absent:
+        raise SystemExit(f"Empty keep list or {len(absent)} samples without rows. Supply NA for missing values.")
+    audit_rows = [(sid, pheno_counts[sid], total_cols, "KEEP") for sid in aligned]
     extra_pheno = sorted(set(pheno_counts.keys()) - seen)
     for sid in extra_pheno:
         audit_rows.append((sid, pheno_counts[sid], total_cols, "DROP_NOT_IN_KEEP_LIST"))
@@ -101,7 +94,7 @@ def main():
         for r in audit_rows:
             fh.write(f"{r[0]}\t{r[1]}\t{r[2]}\t{r[3]}\n")
     tmp_a.replace(args.out_audit)
-    print(f"[Stage01 align] keep_raw={len(keep_raw)} aligned_valid={len(aligned)}")
+    print(f"[Stage01 align] keep_raw={len(keep_raw)} panel_input={len(aligned)}")
 
 
 if __name__ == "__main__":

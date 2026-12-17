@@ -8,7 +8,7 @@ from pathlib import Path
 FIELDS = """Trait QTL_ID Evidence_Tier Rank Gene_ID Known_Symbol N_Typed_Pheno N_Pheno
 Coverage N_Typed_Haps Hap_Test_Status QK_Net_Contrast_P QK_FDR_Trait BH_Planned
 Rep_SNP QC_Flag Primary_Model_Min_P Pass_StudyWide_Bonf Max_PIP SuSiE_Converged
-In_95CS MAGMA_FDR N_High_Mod N_Func_P Func_Var_Status Func_Var_MLM_P RicePilaf_Rank RicePilaf_Score Evidence_Dimensions_Met
+In_CS CS_Coverage MAGMA_FDR N_High_Mod N_Func_P Func_Var_Status Func_Var_MLM_P RicePilaf_Rank RicePilaf_Score Evidence_Dimensions_Met
 Depth_Status Untyped_Test_Status Untyped_Sensitivity_QK_P MSU7_Note""".split()
 
 

@@ -39,6 +39,20 @@ class CompleteCaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gemma_lmm"):
             cond.load_gemma_baseline(path, qtls, 0)
 
+    @patch.object(cond.subprocess, "run")
+    def test_conditioning_uses_external_phenotype_and_checks_count(self, run):
+        from types import SimpleNamespace
+        args = SimpleNamespace(bind="/public", sif="gwas.sif", kin="K", gemma_pheno="values.txt")
+        run.return_value.returncode = 0
+        run.return_value.stdout = "## number of analyzed individuals = 18"
+        cond.run_gemma(self.tmp / "win", args, self.cov, 0.25, 18, "cond")
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("-p") + 1], "values.txt")
+        for text in ("## number of analyzed individuals = 16", ""):
+            run.return_value.stdout = text
+            with self.assertRaisesRegex(ValueError, "sample count"):
+                cond.run_gemma(self.tmp / "win", args, self.cov, 0.25, 18, "anchor")
+
     def test_non_estimable_returns_na(self):
         for x in (self.group, np.zeros(200)):
             self.assertEqual(self.fit(x, self.y), (200, "NOT_ESTIMABLE", "NA", "NA", "NA"))

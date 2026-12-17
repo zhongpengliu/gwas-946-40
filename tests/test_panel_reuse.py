@@ -1,6 +1,6 @@
 """Round-trip the Stage03 adapters and a new trait batch without any raw VCF."""
 import argparse
-import gzip
+import pysam
 import json
 import subprocess
 import sys
@@ -31,7 +31,11 @@ class PanelTests(unittest.TestCase):
             path = folder / file
             path.parent.mkdir(parents=True)
             path.write_text("data\n")
-        qc = dict(n_samples=16, n_snps_M=1, panel30k_snps=1)
+        (self.geno / "03.variant_qc/variant_qc_stats.tsv").write_text(
+            "SNP\tN_HOM_MINOR\tF_MISS\n" "snp\t3\t0\n")
+        qc = dict(n_samples=16, n_snps_M=1, panel30k_snps=1, random_seed=2026,
+                  m_eff=1, bonf_alpha=.05, sugg_alpha=1.0, bonf_p=.05, sugg_p=1.0,
+                  p_eff=.05, variant_max_missing_geno=.25)
         (self.geno / "qc_metrics.json").write_text(json.dumps(qc))
         for stem in ("final_clean", "ldprune_30k"):
             (self.geno / f"rice946.{stem}.fam").write_text("".join(f"F {i} 0 0 0 -9\n" for i in ids))
@@ -56,9 +60,106 @@ class PanelTests(unittest.TestCase):
                                        traits=None, study_size=None, bpea=None, heritability=None)
 
     def vcf(self, stem, ids):
-        with gzip.open(self.geno / f"rice946.{stem}.vcf.gz", "wt") as f:
-            f.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(ids) + "\n")
-        (self.geno / f"rice946.{stem}.vcf.gz.tbi").write_text("index")
+        path = self.geno / f"rice946.{stem}.vcf"
+        path.write_text('##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+                        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(ids)
+                        + "\nChr1\t1\tsnp\tA\tT\t.\tPASS\t.\tGT" + "\t0/0" * len(ids) + "\n")
+        pysam.tabix_index(str(path), preset="vcf", force=True)
+
+    def test_switching_tables_needs_only_the_default_site_and_table(self):
+        cfg = yaml.safe_load(self.args.site.read_text())
+        self.assertTrue(cfg["panel_dir"].endswith("/panel"))
+        self.assertEqual(set(cfg["input"]), {"chrom_map", "ref_fasta", "ref_gff3"})
+        cfg["panel_dir"] = str(self.root)
+        del cfg["finemapping"]["susie_source_model"]
+        del cfg["consensus"]["study_wide_primary_model"], cfg["consensus"]["tier1_min_lead_r2"]
+        cfg["models"].update(blink=False, remmax=False, fast3_qtn=False, blupmrllm=False)
+        for key in ("blink_rscript", "r_libs_dir", "remmax_conda_env", "fast3_conda_env", "bpea_bin"):
+            cfg["runtime"].pop(key)
+        self.args.site = self.root / "site.yaml"
+        self.args.site.write_text(yaml.safe_dump(cfg))
+        self.args.panel = None
+        initialize(self.args, self.root / "reuse")
+        effective = yaml.safe_load((self.root / "reuse/config/config.yaml").read_text())
+        self.assertEqual(effective["panel_dir"], str(self.root))
+        self.assertEqual(effective["finemapping"]["susie_source_model"], "gemma_lmm")
+        self.assertEqual(effective["magma"]["source_model"], "gemma_lmm")
+        self.assertEqual(effective["consensus"]["study_wide_primary_model"], "gemma_lmm")
+        self.assertEqual(effective["consensus"]["tier1_min_lead_r2"], .6)
+        self.assertNotIn("host_rscript", effective["runtime"])
+
+    def test_broken_site_and_missing_enabled_paths_fail_early(self):
+        for key in ("host_plink", "r_libs_dir", "ricepilaf_dir", "susie_inf_dir", "fast3_conda_env"):
+            cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
+            del cfg["runtime"][key]
+            self.args.site = self.root / "site.yaml"
+            self.args.site.write_text(yaml.safe_dump(cfg))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                initialize(self.args, self.root / key)
+            self.assertFalse((self.root / key).exists())
+
+    def test_reuse_does_not_follow_external_panel_links(self):
+        with tempfile.TemporaryDirectory() as old:
+            for pos, path in enumerate([self.kin / "kinship.ids.tsv", self.pc / "q_gapit.tsv",
+                                        self.geno / "rice946.keep.vcf.gz", self.geno / "qc_metrics.json"]):
+                target = Path(old) / path.name
+                path.rename(target)
+                path.symlink_to(target)
+                with self.subTest(path=path.name), self.assertRaisesRegex(ValueError, "external"):
+                    initialize(self.args, self.root / str(pos))
+                path.unlink()
+                target.rename(path)
+
+    def test_disabled_model_cannot_supply_magma(self):
+        cfg = yaml.safe_load(self.args.site.read_text())
+        cfg["models"].update(emmax=False, emmax_cov=False)
+        cfg["magma"]["source_model"] = "emmax_cov"
+        self.args.site = self.root / "site.yaml"
+        self.args.site.write_text(yaml.safe_dump(cfg))
+        with self.assertRaisesRegex(ValueError, "magma.source_model"):
+            initialize(self.args, self.root / "disabled")
+
+    def test_explicit_new_panel_inputs(self):
+        self.args.vcf = self.root / "raw.vcf.gz"
+        with self.assertRaisesRegex(ValueError, "keep"):
+            initialize(self.args, self.root / "incomplete")
+        self.args.keep_samples = self.root / "keep.txt"
+        with self.assertRaisesRegex(ValueError, "panel"):
+            initialize(self.args, self.root / "conflict")
+        self.args.panel = None
+        initialize(self.args, self.root / "build")
+        cfg = yaml.safe_load((self.root / "build/config/config.yaml").read_text())
+        self.assertNotIn("panel_dir", cfg)
+        self.assertEqual(cfg["input"]["vcf"], str(self.args.vcf))
+
+    def test_missing_and_inconsistent_thresholds(self):
+        path = self.geno / "qc_metrics.json"
+        qc = json.loads(path.read_text())
+        for key in qc:
+            bad = qc.copy()
+            del bad[key]
+            path.write_text(json.dumps(bad))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                initialize(self.args, self.root / key)
+        for key, value in [("m_eff", 4), ("bonf_p", .01), ("sugg_p", 0), ("p_eff", float("nan")),
+                           ("random_seed", True), ("variant_max_missing_geno", 1.01)]:
+            path.write_text(json.dumps(dict(qc, **{key: value})))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                initialize(self.args, self.root / f"bad_{key}")
+
+    def test_bim_and_vcf_content_checked_before_init(self):
+        for stem in ("final_clean", "ldprune_30k"):
+            path = self.geno / f"rice946.{stem}.bim"
+            for bad in ("1 snp 0 1 A T\n1 s2 0 2 T C\n", "1 snp 0 2 A T\n", "1 snp 0 1 A A\n"):
+                original = path.read_text()
+                path.write_text(bad)
+                with self.subTest(stem=stem, bad=bad), self.assertRaises(ValueError):
+                    initialize(self.args, self.root / "invalid")
+                path.write_text(original)
+        index = self.geno / "rice946.keep.vcf.gz.tbi"
+        index.write_bytes(b"not a tabix index")
+        with self.assertRaisesRegex(ValueError, "VCF|index"):
+            initialize(self.args, self.root / "invalid")
 
     def test_round_trip_and_adapter_permutations(self):
         initialize(self.args, self.root / "good")
@@ -81,6 +182,56 @@ class PanelTests(unittest.TestCase):
                               + "014\tNA\n015\tNA\nextra\t3\n")
         with self.assertRaisesRegex(ValueError, "Height.*14.*15"):
             initialize(self.args, self.root / "bad")
+
+    def test_inclusion_counts_and_explicit_missing_code(self):
+        import contextlib
+        import io
+        self.table.write_text(self.table.read_text().replace("000\t0", "000\t-9")
+                              + "extra\t4\nextra2\tNA\n")
+        run = self.root / "counted"
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            initialize(self.args, run)
+        self.assertIn("input_rows=18 panel_samples=16 excluded_rows=2", log.getvalue())
+        self.assertIn("Height n_valid=16 excluded_observed=1", log.getvalue())
+        self.assertIn("000\t-9\n", (run / "input/traits.tsv").read_text())
+        self.args.missing_code = [-9.0]
+        with contextlib.redirect_stdout(log):
+            initialize(self.args, self.root / "coded")
+        self.assertIn("Height n_valid=15 excluded_observed=1", log.getvalue())
+        self.assertIn("000\tNA\n", (self.root / "coded/input/traits.tsv").read_text())
+
+    def test_reject_incomplete_records_and_wrong_metrics_shape(self):
+        for path, invalid in (
+            (self.geno / "rice946.final_clean.fam", "F 000\n"),
+            (self.geno / "rice946.ldprune_30k.fam", "F 000\n"),
+            (self.kin / "kinship.ids.tsv", "F 000 extra\n"),
+            (self.geno / "qc_metrics.json", "[]\n"),
+        ):
+            with self.subTest(path=path):
+                source = path.read_text()
+                remainder = source.partition("\n")[2] if path.suffix != ".json" else ""
+                path.write_text(invalid + remainder)
+                with self.assertRaises(ValueError):
+                    initialize(self.args, self.root / path.name.replace(".", "_"))
+                path.write_text(source)
+
+    def test_invalid_configuration_cannot_leave_partial_run(self):
+        original = self.args.site
+        self.args.site = self.root / "site.yaml"
+        for section, key, value in (("structure", "pca_num_pcs", "4"),
+                                    ("consensus", "tier1_min_lead_r2", 0),
+                                    ("fast3", "n_threads", -1),
+                                    ("ricepilaf", "top_n", 2),
+                                    ("gene_prioritization", "dim4_ricepilaf_top_n", 0),
+                                    ("gene_prioritization", "top_genes_per_qtl", -1),
+                                    ("blupmrllm", "cri_lod", None)):
+            cfg = yaml.safe_load(original.read_text())
+            cfg[section][key] = value
+            self.args.site.write_text(yaml.safe_dump(cfg))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                initialize(self.args, self.root / key)
+            self.assertFalse((self.root / key).exists())
 
     def test_vcf_order_and_corrupt_matrix(self):
         self.vcf("final_clean", self.ids[::-1])

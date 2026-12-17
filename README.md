@@ -1,45 +1,41 @@
-# 水稻定量性状 GWAS · v4.1.0
+# 水稻定量性状 GWAS · v4.2.0
 
-同一面板换性状时，只需要换批次名和表型表。每个批次写入 `runs/批次名/`，每次手动提交一个阶段。复用面板的常规顺序是 **00 → 02 → 04 至 14**，跳过 01 和 03。新建面板时按 00 至 14 顺序执行。
+在已部署的崖州湾账号下，复用同一套水稻基因型时，只需准备一张新表型表和一个未用过的批次名。默认采用 926 份材料的独立面板。每次只执行指定阶段，完成后停止。
 
-## 1. 准备数据
+## 1. 填写表型表
 
-在装有项目依赖的崖州湾账号下运行。需要 Python 3.10+、NumPy、PyYAML、Snakemake 8、cluster-generic 插件和[站点配置](config/config.yaml)中的容器、软件及 MSU7 参考数据。克隆只下载代码。
+使用 UTF-8 编码的 TSV。首行是列名，第一列用文本保存材料 ID，保留前导零。每份材料一行，顺序任意。其余列是整理好的定量性状。[示例文件](examples/traits.tsv)中的 ID 为虚构示例。
 
-```bash
-git clone --branch v4.1.0 https://github.com/zhongpengliu/gwas-946-40.git rice-gwas-v4.1.0
-cd rice-gwas-v4.1.0
-```
+- 面板内材料都要有行，未测的格子写 `NA`。面板外材料只计入排除统计。若需分析面板外材料，先复核基因型和样本质控，另建面板。
+- 性状名用英文字母开头，其余只用英文字母、数字、下划线，例如 `Height_2026` 和 `GrainWidth_BLUP`。列名不可重复，避开首列名及 `Taxa`、`NA`、`NaN`、`Inf`、`Infinity`、`TRUE`、`FALSE`、`NULL`，这些名称不区分大小写。
+- R 会改写 `if`、`else`、`repeat`、`while`、`function`、`for`、`in`、`next`、`break`、`NA_integer_`、`NA_real_`、`NA_complex_`、`NA_character_` 这些列名。请换成有实际含义的名称，例如用 `NextYear` 代替 `next`。
+- 每个性状至少 15 份面板内材料有测值，且数值有变异。这是程序下限。统计功效还取决于样本量、等位基因频率、群体结构和缺失模式。
+- 负数默认作为测值。使用数字标记缺测时需明确指定代码。若不同列采用不同编码，请先整理为 `NA`。
 
-[示例表型表](examples/traits.tsv)使用虚构样本。实际输入保存为 UTF-8 制表符分隔的 TSV，首行是列名，第一列是材料 ID。每份材料一行，其余各列是已经整理的定量性状。
+## 2. 创建批次
 
-- 使用面板全部 ID，按文本保留前导零。顺序可以不同。未测的性状填 `NA`。缺少面板材料、重复 ID、重复列名、非数值或无变化的性状会停止。多出的行不计入面板有效人数。
-- 推荐性状名以字母开头，使用英文字母、数字和下划线。不要使用 `Taxa` 或与首列相同的名字。若有地点、组别等信息，建批次时用 `--traits Height GrainWeight` 明确选择性状。
-- 每个入选性状在面板内至少有 15 个非缺失观测和两个不同数值。15 是 MAGMA 和 SuSiE 的程序下限。请结合变异频率、群体结构和缺失情况另行评估统计功效。
-
-## 2. 建立一个新批次
+在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.2.0.md)。
 
 ```bash
-# 同一面板换表型。下次换掉 height_01 和数据文件路径即可。
-~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv --panel ~/population_snp/rice_gwas_panel_v410
+cd ~/population_snp/rice_gwas_v4_2_0
+~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
-检查终端列出的性状、模型和校正分母。程序把选中的列写入 `runs/height_01/input/traits.tsv`，把本批参数写入 `runs/height_01/config/config.yaml`。建批后不要改这两个文件。已有批次、已有阶段结果或未释放的锁会阻止重复执行。
+检查 `panel_samples`、每列的 `n_valid` 和 `excluded_observed`，确认性状、启用模型及研究范围。程序把所选列和生效参数分别写入 `runs/height_01/input/traits.tsv` 和 `runs/height_01/config/config.yaml`。请保留这两个文件原样。更换表型时使用新的批次名。
 
-| 需求 | 初始化时使用的参数 |
+| 可选需求 | 初始化参数 |
 |---|---|
-| 只分析指定列 | `--traits Height GrainWeight` |
-| 跨批次计划分析 40 个性状 | 每批均加 `--study-size 40`。默认值是本批性状数，只影响 Stage08 研究范围校正 |
-| 提供外部 H² | `--heritability h2.csv`。按 [output_col,H2](examples/h2.csv) 匹配，H² 在 0 到 1 之间或为 NA。可选 source_type 填 BLUP、zBLUP、SingleEnv 或 External |
-| 开关 BPEA | `--bpea` 或 `--no-bpea`，省略时采用站点的 models.bpea |
-| 使用站点配置副本 | `--site config/site.local.yaml`。可在其中指定固定 panel_dir，以后省略 `--panel` |
-| 从原始 VCF 新建面板 | 省略 `--panel` 且站点不配置 panel_dir，检查 vcf 和 keep_samples_list。Stage01 按所选性状的观测情况保留材料 |
-
-复用面板时会核对 FAM、VCF 样本、亲缘矩阵顺序表、PC、工具协变量、亚群和矩阵维度。输入包括面板内的 `final_clean.vcf.gz` 与 `keep.vcf.gz` 及索引，后者用于深度检查。无需建面板前的原始 VCF 和原始样本清单。请保留面板及其软链接指向的文件。**没有 kinship.ids.tsv 的旧面板**需要从同一批基因型重建带顺序记录的亲缘矩阵。勿自行按当前 FAM 给未知顺序的旧矩阵补标签。崖州湾上方路径已完成此核对。
+| 有分组、地点等其他列 | `--traits Height GrainWeight` 只选择待分析列 |
+| 数字缺测码 | `--missing-code -99` 对所有选中列生效，可重复指定 |
+| 提供外部遗传力 H² | `--heritability h2.csv`，按 [output_col,H2](examples/h2.csv) 匹配，H² 在 0 到 1 之间或为 NA。可选 source_type 支持 BLUP、zBLUP、SingleEnv、External |
+| 同一研究分批分析 | 每批指定相同的 `--study-size 40`。缺省为本批性状数。只影响 Stage08 研究范围校正 |
+| 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
+| 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
+| 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 14 |
 
 ## 3. 单独提交每个阶段
 
-从仓库根目录运行。以下每个命令对应一个独立操作。等前一个主控作业在 Slurm 显示 `COMPLETED` 且退出码为 `0:0`，再执行下一条。
+**复用固定面板按 00 → 02 → 04 至 14 的顺序操作，跳过 01 和 03。** 从仓库根目录运行。以下每个命令对应一个独立操作。等前一个主控作业在 Slurm 显示 `COMPLETED` 且退出码为 `0:0`，再执行下一条。
 
 ```bash
 # 环境和调度实测。查看 slurm-作业号.out 末尾的 PASS 或 FAIL。
@@ -47,7 +43,7 @@ sbatch slurm/stage.sbatch height_01 00
 ```
 
 ```bash
-# 复用面板，检查对齐后的样本数、缺失和 H²。
+# 复用面板，完成后查看 output/Stage02_Phenotype/phenotype_audit.json 中的样本数、缺失和 H²。
 sbatch slurm/stage.sbatch height_01 02
 ```
 
@@ -87,8 +83,8 @@ sbatch slurm/stage.sbatch height_01 04
 
 ## 如何读候选结果
 
-- Stage08 的 `Model_Lead_r2` 仍来自全质控面板。新增 `Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
-- Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存全基因组扫描表。BLUPmrMLM 的标准化文件保留流程需要的坐标、效应与 LOD，原始表结构和[较早版本不同](docs/release-4.1.0.md)。
+- Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
+- Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存全基因组扫描表。BLUPmrMLM 的 `intermediate.csv` 在 Status 列区分正常、单态、异常方差与异常效应。不可估计的 P 值为 NA，不参加筛选。
 - Stage11 的 `MONOMORPHIC_OTHER` 表示共同样本中对照只剩一组。相应条件检验 P 为 NA，只能解读不含该对照的基线。
 - Stage13 的 `N_High_Mod` 为功能变异数，`N_Func_P` 为有有效 P 值的变异数。`Func_Var_Status` 区分 NO_VARIANTS、NO_VALID_P、PARTIAL 和 OK。只有确实观察到的 P 值才参与取最小值。
 - `Top_Candidate_Genes_Per_QTL.tsv` 按既有多维证据排序。默认每个入选 QTL 最多取 3 个非 TE 基因。`Top_Gene_Haplotype_Contrasts.tsv` 检验每个入选基因，性状内 BH 仅使用可检验的 P 值。失败原因保留在状态列。
@@ -98,8 +94,8 @@ sbatch slurm/stage.sbatch height_01 04
 
 ## 适用范围
 
-完整候选评分需要 GEMMA、rMVP MLM、MAGMA、SuSiE、SnpEff 和 RicePilaf。关闭这些必需模块会在初始化时报错，避免不同批次的四维评分含义改变。EMMAX 两种模式需要成对开关。LD 图和条件分析可分别关闭，关闭后不调度相应作业。SuSiE 来源可指定已启用的单点模型，条件模型基线固定来自 GEMMA。
+完整候选评分需要 GEMMA、rMVP MLM、MAGMA、SuSiE、SnpEff 和 RicePilaf。关闭这些必需模块会在初始化时报错，避免不同批次的四维评分含义改变。EMMAX 两种模式需要成对开关。LD 图和条件分析可分别关闭，关闭后不调度相应作业。MAGMA 和 SuSiE 分别由 `magma.source_model` 和 `finemapping.susie_source_model` 指定已启用的单位点模型，默认均为 GEMMA。条件模型基线固定来自 GEMMA。
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[发布说明与测试范围](docs/release-4.1.0.md)列出已验证内容。旧论文专题脚本、旧版 HTML、整批 Snakemake 入口和原来的 Stage13 出版功能保留用于历史复现，含特定项目假设。通用版只用本文的分步入口。上一版见 [v4.0.0](https://github.com/zhongpengliu/gwas-946-40/tree/v4.0.0)。
+[版本说明及站点准备](docs/release-4.2.0.md)介绍面板要求、软件与测试方法。历史论文专题、旧整批入口及配套脚本保存在 [v4.1.0](https://github.com/zhongpengliu/gwas-946-40/tree/v4.1.0)。新批次只使用本版目录。

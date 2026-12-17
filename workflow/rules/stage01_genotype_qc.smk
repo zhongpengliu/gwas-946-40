@@ -319,7 +319,7 @@ rule s01_variant_qc_and_panels:
             --keep-allele-order --allow-extra-chr --threads {threads} \
             --make-bed --out {S01_OUT}/{PRE}.ld_core
 
-        # 5) Deterministic shared 30k panel (--seed 2026) for BLINK / BLUPmrMLM / REMMAX
+        # 5) Deterministic shared 30k panel (configured seed) for BLINK / BLUPmrMLM / REMMAX
         {HOST_PLINK} --bfile {S01_OUT}/{PRE}.final_clean \
             --indep-pairwise {params.p30_w} {params.p30_s} {params.p30_r} \
             --keep-allele-order --allow-extra-chr --threads {threads} \

@@ -69,7 +69,7 @@ save_both(p2, "Fig2_FineMapping_Gene_Triangulation", 11, 6.5)
 # Fig 3: Haplotype Effects Stratified by ADMIXTURE Subpopulation
 hap <- fread(hap_f)
 if (nrow(hap) > 0) {
-  y_col <- if ("Mean_Trait" %in% names(hap)) "Mean_Trait" else "Mean_HD_BLUP"
+  y_col <- "Mean_Trait"
   y_lab <- if (nzchar(trait_nm)) paste0("Mean ", trait_nm) else "Mean Trait Value"
   p3 <- ggplot(hap[Subpop_Stratum == "All"], aes(x = Hap_Group, y = .data[[y_col]], fill = Hap_Group)) +
     geom_col(alpha = 0.85, color = "black") +

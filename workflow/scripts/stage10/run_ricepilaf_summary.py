@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -52,13 +53,32 @@ def main():
         return
 
     install = Path(args.install_dir).resolve()
+    # RicePilaf caches scores by interval. Never read or write shared static/temp.
     sys.path.insert(0, str(install))
-    script_digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    os.chdir(install)
+    # Both file_status.db and cached scores live under static/temp. Give the
+    # application a fresh working directory with access only to its input data.
+    with tempfile.TemporaryDirectory(dir=out_dir) as cache:
+        work = Path(cache)
+        (work / "static").mkdir()
+        (work / "static/app_data").symlink_to(install / "static/app_data", target_is_directory=True)
+        if (install / ".env").is_file():
+            (work / ".env").symlink_to(install / ".env")
+        previous = Path.cwd()
+        try:
+            os.chdir(work)
+            score_intervals(args, rows, out_dir, install)
+        finally:
+            os.chdir(previous)
+
+
+def score_intervals(args, rows, out_dir, install):
     import pandas as pd
     from callbacks.lift_over.util import get_genes_in_Nb, get_genomic_intervals_from_input, is_error
     from callbacks.summary.util import make_summary_table
 
+    script_digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    by_dir = out_dir / "by_interval"
+    top_out = out_dir / "ricepilaf_top_genes.tsv"
     top_rows = []
     for r in rows:
         name, qid = r["name"], r["QTL_ID"]

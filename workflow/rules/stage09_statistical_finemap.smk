@@ -132,7 +132,7 @@ rule s09_conditional_lmm:
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
         q_gemma = f"{S03_OUT}/covariates/q_gemma.txt",
-        trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
+        gemma_pheno = f"{S02_OUT}/traits_by_name/gemma.{{trait}}.txt",
         gwas_gemma = f"{S04_STD}/gemma_lmm.{{trait}}.gwas.tsv",
         depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
@@ -155,7 +155,7 @@ rule s09_conditional_lmm:
         {HOST_PY} {SCRIPTS}/stage09/run_conditional_lmm.py \
             --config {input.config_file} --master-qtl {input.master} \
             --bfile {S01_OUT}/{PRE}.final_clean --kin {input.kin} \
-            --q-gemma {input.q_gemma} --trait-file {input.trait_file} \
+            --q-gemma {input.q_gemma} --gemma-pheno {input.gemma_pheno} \
             --gwas-gemma {input.gwas_gemma} \
             --raw-vcf {input.raw_vcf} --sif {SIF} --bind {BIND} \
             --out {output.summary} > {log} 2>&1

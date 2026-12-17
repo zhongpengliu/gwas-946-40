@@ -1,30 +1,26 @@
-# 崖州湾水稻面板。路径、表型列及校正分母由 gwas.py init 填入。
+# 崖州湾的独立资源。迁移时只需按站点修改本段，与每批表型分开。
 prefix: rice946
+panel_dir: ~/population_snp/rice_gwas_resources_v420/panel
 random_seed: 2026
 runtime:
-  hite_python: ~/miniconda3/envs/HiTE/bin/python
-  sif: ~/population_snp/genek_gwas_20240328/sif/GWAS_genek2024.sif
+  sif: ~/population_snp/rice_gwas_resources_v420/site/gwas.sif
   singularity_bind: /public
   snakemake_bin: ~/miniconda3/envs/braker4_env/bin/snakemake
   host_python: ~/miniconda3/bin/python3
-  host_plink: ~/software/plink_1.9/plink
-  host_rscript: ~/software/gwas_plot_Rscript
+  host_plink: ~/population_snp/rice_gwas_resources_v420/site/plink
   blink_rscript: ~/miniconda3/envs/gwas_analysis/bin/Rscript
   conda_sh: ~/miniconda3/etc/profile.d/conda.sh
   fast3_conda_env: Fast3VmrMLM
   remmax_conda_env: remmax_gmat
   ricepilaf_conda_env: ricepilaf
-  bpea_bin: ~/software/BPEA-0.1.0-linux-x86_64/bpea
-  ricepilaf_dir: ~/software/rice-pilaf/rice-pilaf
-  susie_inf_dir: ~/population_snp/analysis_gaws_workflow_geno025/tools/fine-mapping-inf
-  r_libs_dir: ~/population_snp/analysis_gaws_workflow_geno025/tools/R_libs
+  bpea_bin: ~/population_snp/rice_gwas_resources_v420/site/BPEA/bpea
+  ricepilaf_dir: ~/population_snp/rice_gwas_resources_v420/site/ricepilaf
+  susie_inf_dir: ~/population_snp/rice_gwas_resources_v420/site/fine-mapping-inf
+  r_libs_dir: ~/population_snp/rice_gwas_resources_v420/site/R_libs
 input:
-  vcf: ~/population_snp/genek_deleterious_mutation_2026/analysis_rice946/01.filter/output/genome.del.vcf.gz
-  keep_samples_list: ~/population_snp/Phenotype_curation/output/keep.samples.946.list
-  chrom_map: ~/population_snp/analysis_gaws_workflow/data/chrom.mapid
-  genome_length: ~/population_snp/analysis_gaws_workflow/data/genome.length
-  ref_fasta: ~/population_snp/genome/msu7/msu.genome.fa
-  ref_gff3: ~/population_snp/genome/msu7/msu.gff3
+  chrom_map: ~/population_snp/rice_gwas_resources_v420/site/chrom.mapid
+  ref_fasta: ~/population_snp/rice_gwas_resources_v420/site/msu7/msu.genome.fa
+  ref_gff3: ~/population_snp/rice_gwas_resources_v420/site/msu7/msu.gff3
 qc:
   scratch_min_kb: 45000000  # 单条染色体中间 VCF，节点 /tmp，单位 KiB
   enable_sample_filter: true
@@ -55,11 +51,6 @@ qc:
 traits:
   primary_trait: null
   gwas_traits: []
-  include_blue_in_gwas: false
-  # Optional environment columns for one named GWAS trait. Annotation only.
-  qei_traits: []
-  qei_target_trait: null
-  constant_shift_sd_tol: 1.0e-06
 structure:
   pca_pcs: 10
   pca_num_pcs: 4
@@ -78,7 +69,7 @@ models:
   rmvp_mlm: true
   rmvp_farmcpu: true
   fast3_qtn: true
-  fast3_qei: false
+  fast3_qei: false  # 本版按性状分别分析，不支持打开此项
   blupmrllm: true
   blink: true
   bpea: false
@@ -100,10 +91,8 @@ blupmrllm:
   n_threads: 32
 bpea:
   p1: 1.0e-05
-  run_infer: true
   n_threads: 32
 remmax:
-  model: AA
   p_cut: 1.0e-05
   fdr_alpha: 0.05
   exploratory_p: 1.0e-08
@@ -123,6 +112,8 @@ consensus:
   remmax_match_pad_bp: 100000
   qei_match_pad_bp: 100000
   region_overrides: []
+magma:
+  source_model: gemma_lmm
 finemapping:
   susie_source_model: gemma_lmm
   L: 5
@@ -157,9 +148,9 @@ gene_prioritization:
   min_hap_samples: 5
   untyped_miss_cut: 0.2
   untyped_dp_cut: 2.0
-  known_hd_genes: {}
+  known_genes: {}
 slurm:
-  max_threads: null  # 排队困难时可设为 8 等正整数，同时限制工具线程和子作业 CPU
+  max_threads: 12  # 子作业线程上限。设为 null 可沿用各规则的原始线程数
   # 留空使用账号默认值。固定 partition 时覆盖下方按分钟分区的选择。
   account: ""
   qos: ""

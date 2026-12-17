@@ -41,7 +41,7 @@ if M_SW.get("magma", True):
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             fam = f"{S01_OUT}/{PRE}.final_clean.fam",
             annot = f"{S07_SHARED}/magma_ann.genes.annot",
-            gwas = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
+            gwas = f"{S04_STD}/{MAGMA_SOURCE_MODEL}.{{trait}}.gwas.tsv",
             trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         output:
             genes_out = f"{T_S07}/magma.{{trait}}.genes.out",

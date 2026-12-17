@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import math
+import re
 import shutil
 import statistics
 from pathlib import Path
@@ -20,6 +21,20 @@ def parse_args():
     p.add_argument("--qei-only-csv", default="")
     p.add_argument("--out-dir", required=True)
     return p.parse_args()
+
+
+def validate_traits(traits):
+    """The same name must survive TSV, R, and model output filenames."""
+    if not traits or len(set(traits)) != len(traits):
+        raise ValueError("Missing or duplicate trait names")
+    reserved = {"TAXA", "NA", "NAN", "INF", "INFINITY", "TRUE", "FALSE", "NULL"}
+    # rMVP runs R make.names() when it imports phenotypes. These names gain a dot.
+    r_keywords = {"if", "else", "repeat", "while", "function", "for", "in", "next", "break",
+                  "NA_integer_", "NA_real_", "NA_complex_", "NA_character_"}
+    for name in traits:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name.upper() in reserved or name in r_keywords:
+            raise ValueError(f"Invalid trait name {name!r}. Use a letter followed by letters, digits or _ "
+                             "and avoid Taxa and R reserved names such as NA, TRUE, if or NA_real_.")
 
 
 def number(value, context):
@@ -44,6 +59,10 @@ def trait_values(rows, taxa, trait, discovery=True):
     if discovery and len(observed) < 15:
         raise ValueError(f"{trait}: {len(observed)} observed, MAGMA and SuSiE require at least 15")
     return values, observed
+
+
+def excluded_observed(rows, taxa, trait):
+    return sum(number(rows[s][trait], f"{s} {trait}") is not None for s in rows.keys() - set(taxa))
 
 
 def read_unique(path, delimiter, key, required):
@@ -132,10 +151,10 @@ def main():
     traits = [t.strip() for t in args.traits_csv.split(",")]
     qei = [t.strip() for t in args.qei_only_csv.split(",")] if args.qei_only_csv else []
     exported = traits + qei
-    if len(set(exported)) != len(exported) or any(
-        not t or t == "Taxa" or "/" in t or any(c.isspace() for c in t) for t in exported
-    ):
-        raise SystemExit("Missing, invalid or duplicate trait in Stage 02")
+    try:
+        validate_traits(exported)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     taxa = []
     with open(args.clean_fam, encoding="utf-8") as fh:
         for line in fh:
@@ -169,7 +188,12 @@ def main():
                      f"{statistics.stdev(obs)}\t{min(obs)}\t{max(obs)}\n")
         details[t] = trait_audit(t, len(obs), herit.get(t, {}), h2_map.get(t), t in qei)
 
+        details[t]["excluded_observed"] = excluded_observed(rows, taxa, t)
+        print(f"{t} n_valid={len(obs)} excluded_observed={details[t]['excluded_observed']}")
+
     audit = {
+        "input_rows": len(rows),
+        "excluded_rows": len(rows) - len(taxa),
         "n_samples": len(taxa),
         "n_traits": len(traits),
         "qei_only_traits": qei,
@@ -202,6 +226,9 @@ def main():
     write(out / "traits.clean.tsv", matrix)
     for t in exported:
         write(by_trait / f"trait.{t}.txt", (f"{s}\t{v}\n" for s, v in zip(taxa, values[t])))
+        # GEMMA treats -9 in FAM column 6 as missing. The -p file keeps it as a measurement.
+        if t in traits:
+            write(by_trait / f"gemma.{t}.txt", (v + "\n" for v in values[t]))
     write(out / "traits_check.stats-pvalue.txt", stats)
     write(out / "PHENOTYPE_SHIFT_WARNING.txt", [
         "NOT_TESTED: Stage 02 consumes pre-curated phenotypes and cannot test raw environment offsets.\n"
