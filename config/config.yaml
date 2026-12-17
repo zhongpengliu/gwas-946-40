@@ -1,36 +1,32 @@
-project_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946
-output_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946/output
-log_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946/log
-benchmark_dir: /public/home/liuzhongpeng/population_snp/rice_gwas_946/benchmarks
-tmpdir: /public/home/liuzhongpeng/.tmp
+# 崖州湾水稻面板。路径、表型列及校正分母由 gwas.py init 填入。
 prefix: rice946
 random_seed: 2026
 runtime:
-  sif: /public/home/liuzhongpeng/population_snp/genek_gwas_20240328/sif/GWAS_genek2024.sif
+  hite_python: ~/miniconda3/envs/HiTE/bin/python
+  sif: ~/population_snp/genek_gwas_20240328/sif/GWAS_genek2024.sif
   singularity_bind: /public
-  snakemake_bin: /public/home/liuzhongpeng/miniconda3/envs/braker4_env/bin/snakemake
-  host_python: /public/home/liuzhongpeng/miniconda3/bin/python3
-  host_plink: /public/home/liuzhongpeng/software/plink_1.9/plink
-  host_rscript: /public/home/liuzhongpeng/software/gwas_plot_Rscript
-  blink_rscript: /public/home/liuzhongpeng/miniconda3/envs/gwas_analysis/bin/Rscript
-  conda_sh: /public/home/liuzhongpeng/miniconda3/etc/profile.d/conda.sh
+  snakemake_bin: ~/miniconda3/envs/braker4_env/bin/snakemake
+  host_python: ~/miniconda3/bin/python3
+  host_plink: ~/software/plink_1.9/plink
+  host_rscript: ~/software/gwas_plot_Rscript
+  blink_rscript: ~/miniconda3/envs/gwas_analysis/bin/Rscript
+  conda_sh: ~/miniconda3/etc/profile.d/conda.sh
   fast3_conda_env: Fast3VmrMLM
   remmax_conda_env: remmax_gmat
   ricepilaf_conda_env: ricepilaf
-  bpea_bin: /public/home/liuzhongpeng/software/BPEA-0.1.0-linux-x86_64/bpea
-  ricepilaf_dir: /public/home/liuzhongpeng/software/rice-pilaf/rice-pilaf
-  susie_inf_dir: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow_geno025/tools/fine-mapping-inf
-  r_libs_dir: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow_geno025/tools/R_libs
+  bpea_bin: ~/software/BPEA-0.1.0-linux-x86_64/bpea
+  ricepilaf_dir: ~/software/rice-pilaf/rice-pilaf
+  susie_inf_dir: ~/population_snp/analysis_gaws_workflow_geno025/tools/fine-mapping-inf
+  r_libs_dir: ~/population_snp/analysis_gaws_workflow_geno025/tools/R_libs
 input:
-  vcf: /public/home/liuzhongpeng/population_snp/genek_deleterious_mutation_2026/analysis_rice946/01.filter/output/genome.del.vcf.gz
-  keep_samples_list: /public/home/liuzhongpeng/population_snp/Phenotype_curation/output/keep.samples.946.list
-  traits_table: /public/home/liuzhongpeng/population_snp/Phenotype_curation/output/gwas_ready/phenotypes_946_master_recommended.tsv
-  chrom_map: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow/data/chrom.mapid
-  genome_length: /public/home/liuzhongpeng/population_snp/analysis_gaws_workflow/data/genome.length
-  ref_fasta: /public/home/liuzhongpeng/population_snp/genome/msu7/msu.genome.fa
-  ref_gff3: /public/home/liuzhongpeng/population_snp/genome/msu7/msu.gff3
-  heritability_table: /public/home/liuzhongpeng/population_snp/Phenotype_curation/output/multienv_blup/trait_family_heritability.csv
+  vcf: ~/population_snp/genek_deleterious_mutation_2026/analysis_rice946/01.filter/output/genome.del.vcf.gz
+  keep_samples_list: ~/population_snp/Phenotype_curation/output/keep.samples.946.list
+  chrom_map: ~/population_snp/analysis_gaws_workflow/data/chrom.mapid
+  genome_length: ~/population_snp/analysis_gaws_workflow/data/genome.length
+  ref_fasta: ~/population_snp/genome/msu7/msu.genome.fa
+  ref_gff3: ~/population_snp/genome/msu7/msu.gff3
 qc:
+  scratch_min_kb: 45000000  # 单条染色体中间 VCF，节点 /tmp，单位 KiB
   enable_sample_filter: true
   sample_core_geno: 0.1
   sample_core_maf: 0.05
@@ -57,48 +53,8 @@ qc:
   bonferroni_alpha: 0.05
   suggestive_alpha: 1.0
 traits:
-  primary_trait: LC_BLUP
-  gwas_traits:
-  - CSQ_field_all_BLUP
-  - CSQ_field_lowmidlat_BLUP
-  - CSQ_YD_YG_BLUP
-  - LC_BLUP
-  - LK_BLUP
-  - QLZ_BLUP
-  - CKB_BLUP
-  - LH_BLUP
-  - ZG_BLUP
-  - SC_BLUP
-  - YXFN_BLUP
-  - YXSS_BLUP
-  - YCZG_BLUP
-  - ECZG_BLUP
-  - SSLS_BLUP
-  - DSLS_BLUP
-  - JYCD_BLUP
-  - JYKD_BLUP
-  - JYJD_BLUP
-  - HYCD_zBLUP
-  - ZTCD_zBLUP
-  - MWB_BLUP
-  - ZFNS_2018_Nanning
-  - NLspad_22LiaoNing
-  - NDL_22ZheJiang
-  - NDLfns_22ZheJiang
-  - NDLcc_22ZheJiang
-  - NLhltrl_24HaiNroom
-  - NLhlard_24HaiNroom
-  - NLhltrv_24HaiNroom
-  - HNLhltrsa_24HaiNroom
-  - NLhltrpa_24HaiNroom
-  - NLhltrt_24HaiNroom
-  - NLcl1_24HaiNroom
-  - NLd_24HaiNroom
-  - P6_2018_Beijing
-  - C5_2018_Beijing
-  - T1_2018_Beijing
-  - K85_2018_Beijing
-  - NLfyl_22LiaoNing
+  primary_trait: null
+  gwas_traits: []
   include_blue_in_gwas: false
   # Optional environment columns for one named GWAS trait. Annotation only.
   qei_traits: []
@@ -165,7 +121,6 @@ consensus:
   # Direct LD support to the regional representative, for prioritization only
   tier1_min_lead_r2: 0.6
   study_wide_primary_model: gemma_lmm
-  study_wide_n_traits: 40
   remmax_match_pad_bp: 100000
   qei_match_pad_bp: 100000
   region_overrides: []

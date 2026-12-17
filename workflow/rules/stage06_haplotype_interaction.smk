@@ -125,7 +125,7 @@ if M_SW.get("remmax", True):
             f"{BENCH_DIR}/stage06/s06_remmax_{{trait}}.tsv",
         threads: config["remmax"]["n_threads"]
         resources:
-            mem_mb = 48000,
+            mem_mb = 24000,
             runtime=720,
             cpus_per_task = config["remmax"]["n_threads"],
         shell:

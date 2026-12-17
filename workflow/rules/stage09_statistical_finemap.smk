@@ -34,7 +34,7 @@ rule s09_susie_inf_finemap:
         f"{BENCH_DIR}/stage09/s09_susie_inf_{DOWNSTREAM_TAG}_{{trait}}.tsv",
     threads: config["finemapping"]["n_threads"]
     resources:
-        mem_mb = 48000,
+        mem_mb = 24000,
         runtime = 360,
         cpus_per_task = config["finemapping"]["n_threads"],
     shell:
@@ -107,7 +107,7 @@ rule s09_lead_depth_and_complete_case:
         f"{BENCH_DIR}/stage09/s09_lead_depth_{DOWNSTREAM_TAG}_{{trait}}.tsv",
     threads: 2
     resources:
-        mem_mb = 8000,
+        mem_mb = 4000,
         runtime = 60,
         cpus_per_task = 2,
     shell:
@@ -149,7 +149,7 @@ rule s09_conditional_lmm:
         f"{BENCH_DIR}/stage09/s09_conditional_lmm_{DOWNSTREAM_TAG}_{{trait}}.tsv",
     threads: 4
     resources:
-        mem_mb = 24000,
+        mem_mb = 12000,
         runtime = 240,
         cpus_per_task = 4,
     shell:

@@ -11,7 +11,7 @@ for (item in inputs) {
   sp <- strsplit(item, "=", fixed = TRUE)[[1]]
   grp_name <- sp[1]; stat_path <- sp[2]
   if (!file.exists(stat_path)) stop("Missing LD statistics: ", stat_path)
-  dt <- fread(cmd = paste("zcat", shQuote(stat_path)))
+  dt <- fread(cmd = paste("gzip -dc", shQuote(stat_path)))
   setnames(dt, c(1L, 4L), c("Dist", "Sum_r2"))
   dt <- dt[Dist > 0 & NumberPairs > 0]
   if (!nrow(dt) || any(!is.finite(dt$Sum_r2))) stop("No valid LD statistics: ", stat_path)

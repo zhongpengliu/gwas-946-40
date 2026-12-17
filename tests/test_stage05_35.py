@@ -72,13 +72,16 @@ class MultiLocusAdapters(unittest.TestCase):
 
     def test_blink_uses_panel_not_output_count(self):
         options = ("--raw", ".", "--trait", "T", "--qc-json", "qc.json")
-        raw = self.work / "GAPIT.Association.GWAS_Results.Blink.T.csv"
+        raw = self.work / "GAPIT.Association.GWAS_Results.BLINK.T(Kansas).csv"
         raw.write_text("SNP,Chromosome,Position,P.value\nx,1,100,0.04\n")
         rows, audit = self.adapter("blink", *options)
         self.assertEqual(rows, [])
         self.assertEqual(audit["bonf_30k"], 0.025)
         self.assertEqual(audit["n_valid"], 1)
-        (self.work / "GAPIT.Association.GWAS_Results.Blink.T(NYC).csv").write_text(raw.read_text())
+        (self.work / "GAPIT.Association.GWAS_Results.BLINK.T(NYC).csv").write_text(raw.read_text())
+        rows, audit = self.adapter("blink", *options)
+        self.assertEqual(audit["selection"], "Kansas")
+        raw.unlink()
         self.adapter("blink", *options, reject=True)
 
     def test_farmcpu_negative_p_and_conflicting_coordinates(self):

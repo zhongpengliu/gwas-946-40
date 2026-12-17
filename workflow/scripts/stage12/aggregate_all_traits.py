@@ -117,7 +117,7 @@ def main():
         w.writerows(ct_rows)
     tmp_ct.replace(ct_path)
 
-    print(f"[Stage12 all40] traits={len(traits)} total_qtls={len(all_qtl_rows)} tier_x_ld={ct_path}")
+    print(f"[Stage12 all traits] traits={len(traits)} total_qtls={len(all_qtl_rows)} tier_x_ld={ct_path}")
 
 
 if __name__ == "__main__":

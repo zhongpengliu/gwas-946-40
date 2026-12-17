@@ -8,7 +8,7 @@ rule s02_build_phenotypes:
     input:
         impl = f"{SCRIPTS}/stage02/align_curated_phenotypes.py",
         traits = config["input"]["traits_table"],
-        herit = config["input"]["heritability_table"],
+        herit = config["input"].get("heritability_table") or [],
         clean_fam = f"{S01_OUT}/{PRE}.final_clean.fam",
     output:
         matrix = f"{S02_OUT}/traits.clean.tsv",
@@ -18,6 +18,7 @@ rule s02_build_phenotypes:
         shift_warn = f"{S02_OUT}/PHENOTYPE_SHIFT_WARNING.txt",
         per_trait = expand(f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt", trait=ALL_EXPORT_TRAITS),
     params:
+        herit_opt = "--heritability-table" if config["input"].get("heritability_table") else "",
         traits_csv = ",".join(GWAS_TRAITS),
         qei_only_csv = ",".join(t for t in ALL_EXPORT_TRAITS if t not in GWAS_TRAITS),
     log:
@@ -35,7 +36,7 @@ rule s02_build_phenotypes:
         mkdir -p {S02_OUT}/traits_by_name $(dirname {log})
         {HOST_PY} {input.impl} \
             --traits-table {input.traits} \
-            --heritability-table {input.herit} \
+            {params.herit_opt} {input.herit:q} \
             --clean-fam {input.clean_fam} \
             --traits-csv "{params.traits_csv}" \
             --qei-only-csv "{params.qei_only_csv}" \

@@ -57,7 +57,7 @@ class WorkflowControllerTest(unittest.TestCase):
             snapshots.add(snapshot)
             check = (self.d / "checked").read_text()
             self.assertIn("--use-bpea true", check)
-            self.assertIn(snapshot, check)
+            self.assertIn(snapshot, check.replace(str(self.d), str(self.d.resolve())))
         self.assertEqual(len(snapshots), 2)
         result = self.shell(launcher, "all", "--config use_bpea=false", check=False)
         self.assertNotEqual(result.returncode, 0)
@@ -69,6 +69,8 @@ class WorkflowControllerTest(unittest.TestCase):
         stub = self.d / "singularity"
         stub.write_text(
             '#!/bin/bash\nif [[ "$5" == gemma ]]; then echo "$GEMMA_MSG" >&2; exit "$GEMMA_RC"; fi\n'
+            'if [[ "$5" == emmax-kin-intel64 ]]; then yes "$(printf "1 %.0s" {1..32})" | head -32 > "${10}"; fi\n'
+            'if [[ "$5" == emmax-intel64 ]]; then yes "snp 0 0 0.5" | head -100 > "${16}.ps"; fi\n'
             'echo "PKGS_OK= TRUE"\n'
         )
         stub.chmod(0o700)
@@ -138,7 +140,7 @@ class WorkflowControllerTest(unittest.TestCase):
         src = (ROOT / "profiles/cluster_generic/status.sh").read_text()
         status = self.d / "status.sh"
         status.write_text(src.replace("/opt/gridview/slurm/bin", str(self.d)))
-        for name, body in [("squeue", "exit 1"), ("sacct", 'echo "$MOCK_STATE"'), ("sleep", "exit 0")]:
+        for name, body in [("timeout", 'shift; exec "$@"'), ("squeue", "exit 1"), ("sacct", 'echo "$MOCK_STATE"'), ("sleep", "exit 0")]:
             exe = self.d / name
             exe.write_text("#!/bin/bash\n" + body + "\n")
             exe.chmod(0o700)

@@ -1,5 +1,5 @@
 # ============================================================================
-# Stage 12: Per-{trait} Final Delivery + All-40 Cross-Trait Summary
+# Stage 12: Per-{trait} Final Delivery + All-trait Cross-Trait Summary
 # ============================================================================
 
 import hashlib
@@ -10,6 +10,7 @@ import json
 ENV_VER_OPT = config.get("env_versions_file")
 S12_EFFECTIVE_CONFIG = dict(config, downstream_tag=DOWNSTREAM_TAG, use_bpea=USE_BPEA)
 S12_EFFECTIVE_CONFIG.pop("env_versions_file", None)
+S12_EFFECTIVE_CONFIG.pop("step", None)
 S12_CONFIG_SHA = hashlib.sha256(
     json.dumps(S12_EFFECTIVE_CONFIG, sort_keys=True, separators=(",", ":")).encode()
 ).hexdigest()
@@ -147,9 +148,9 @@ rule s12_all_traits_summary:
         figs = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Fig{{fig}}.{{ext}}", trait=GWAS_TRAITS, fig=["1_Multimodel_Consensus", "2_FineMapping_Gene_Triangulation", "3_Candidate_Haplotype_Effects"], ext=["png", "pdf"]),
         lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
     output:
-        qtl_summary = f"{OUT}/ALL40_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
-        ld_crosstab = f"{OUT}/ALL40_Tier_x_LD_CrossTab.{DOWNSTREAM_TAG}.tsv",
-        pipe_summary = f"{OUT}/ALL40_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
+        qtl_summary = f"{OUT}/{SUMMARY}_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
+        ld_crosstab = f"{OUT}/{SUMMARY}_Tier_x_LD_CrossTab.{DOWNSTREAM_TAG}.tsv",
+        pipe_summary = f"{OUT}/{SUMMARY}_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv",
     params:
         traits_csv = ",".join(GWAS_TRAITS),
         traits_dir = f"{OUT}/traits",

@@ -4,6 +4,7 @@ import re
 
 PROJ = config["project_dir"]
 OUT = config["output_dir"]
+SUMMARY = "AllTraits" if "step" in config else "ALL40"
 LOG_DIR = config.get("log_dir", f"{PROJ}/log")
 BENCH_DIR = config.get("benchmark_dir", f"{PROJ}/benchmarks")
 TMPDIR = config["tmpdir"]
@@ -23,10 +24,12 @@ CONDA_SH = RT["conda_sh"]
 R_LIBS_DIR = RT.get("r_libs_dir", "")
 
 # Shared Stage output directories (Stages 01-04 + shared MAGMA/SnpEff bases)
-S01_OUT = f"{OUT}/Stage01_GenotypeQC"
+PANEL = config.get("panel_dir", OUT)
+S01_OUT = f"{PANEL}/Stage01_GenotypeQC"
 S02_OUT = f"{OUT}/Stage02_Phenotype"
-S03_OUT = f"{OUT}/Stage03_StructureLD"
+S03_OUT = f"{PANEL}/Stage03_StructureLD"
 S04_OUT = f"{OUT}/Stage04_SingleLocus_LMM"
+S04_STD = f"{S04_OUT}/std"
 S07_SHARED = f"{OUT}/Stage07_MAGMA_Shared"
 S10_SNPEFF_DB = f"{OUT}/Stage10_SnpEff_DB"
 

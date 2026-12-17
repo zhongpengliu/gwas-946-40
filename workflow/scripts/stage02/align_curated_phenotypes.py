@@ -14,7 +14,7 @@ from pathlib import Path
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--traits-table", required=True)
-    p.add_argument("--heritability-table", required=True)
+    p.add_argument("--heritability-table")
     p.add_argument("--clean-fam", required=True)
     p.add_argument("--traits-csv", required=True)
     p.add_argument("--qei-only-csv", default="")
@@ -122,7 +122,7 @@ def main():
     absent = set(taxa) - rows.keys()
     if absent:
         raise SystemExit(f"{len(absent)} FAM samples absent from traits table: {sorted(absent)[:5]}")
-    herit = read_unique(args.heritability_table, ",", "output_col", ("H2",))
+    herit = read_unique(args.heritability_table, ",", "output_col", ("H2",)) if args.heritability_table else {}
     h2_map = {}
     for t, row in herit.items():
         v = number(row["H2"], f"{t} H2")
@@ -149,7 +149,7 @@ def main():
         "n_samples": len(taxa),
         "n_traits": len(traits),
         "qei_only_traits": qei,
-        "heritability_H2": "External_pre_QC_estimates",
+        "heritability_H2": "External_pre_QC_estimates" if args.heritability_table else "NOT_SUPPLIED",
         "heritability_by_trait": {t: h2_map.get(t) if t.endswith("BLUP") else None for t in traits},
         "phenotype_qc_by_trait": details,
         "shift_audit_status": "NOT_TESTED",
@@ -167,7 +167,10 @@ def main():
 
     h_dst = out / "traits_rep.varcor_Heritability.txt"
     tmp_h = Path(str(h_dst) + ".tmp")
-    shutil.copyfile(args.heritability_table, tmp_h)
+    if args.heritability_table:
+        shutil.copyfile(args.heritability_table, tmp_h)
+    else:
+        tmp_h.write_text("output_col,H2\n", encoding="utf-8")
     tmp_h.replace(h_dst)
     matrix = ["\t".join(["Taxa", *exported]) + "\n"]
     for i, sid in enumerate(taxa):

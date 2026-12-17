@@ -257,7 +257,7 @@ def main():
     dump_rows(args.out_all, all_rows)
     by_qtl = defaultdict(list)
     for r in all_rows:
-        if len(by_qtl[r["QTL_ID"]]) < top_n:
+        if r["Is_TE"] == "No" and len(by_qtl[r["QTL_ID"]]) < top_n:
             by_qtl[r["QTL_ID"]].append(r)
     top_recs = [r for qid in sorted(by_qtl) for r in by_qtl[qid]]
     dump_rows(args.out_top, top_recs)

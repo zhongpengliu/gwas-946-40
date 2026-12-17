@@ -83,8 +83,10 @@ for k, v in inp.items():
     versions["inputs"][k] = {"path": v, "exists": ok, "size": p.stat().st_size if p.exists() else 0}
 if "vcf" in inp:
     tbi = Path(inp["vcf"] + ".tbi")
+    if Path(inp["vcf"] + ".csi").is_file():
+        tbi = Path(inp["vcf"] + ".csi")
     ok = tbi.is_file() and tbi.stat().st_size > 0
-    record("input", "vcf_tbi", ok, str(tbi))
+    record("input", "vcf_index", ok, str(tbi))
 
 # 2. Runtime binaries & repos
 rt = cfg.get("runtime", {})
@@ -120,13 +122,43 @@ for label, cmd in [
 sif = rt["sif"]
 bind = rt["singularity_bind"]
 sing_prefix = ["singularity", "exec", "-B", bind, sif]
+# 无参数调用会异常退出。用模拟数据实际检查亲缘矩阵和关联结果。
+import random
+import math
+rng = random.Random(350)
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+    prefix = folder + "/demo"
+    with open(prefix+".tfam","w") as fam, open(prefix+".pheno","w") as ph:
+        for i in range(32):
+            print(i+1,i+1,0,0,1,-9,file=fam)
+            print(i+1,i+1,rng.random(),file=ph)
+    with open(prefix+".tped","w") as geno:
+        for j in range(100):
+            print(1,"rs"+str(j),0,j+1,*(rng.choice(["1 1","2 2"]) for _ in range(32)),file=geno)
+    for name, args, suffix, rows in [
+        ("emmax_kin", ["emmax-kin-intel64","-v","-d","10","-o",prefix+".kin",prefix], ".kin",32),
+        ("emmax", ["emmax-intel64","-v","-d","10","-t",prefix,"-p",prefix+".pheno","-k",prefix+".kin","-o",prefix], ".ps",100)
+    ]:
+        ok, out = run_cmd(sing_prefix + args)
+        result = Path(prefix+suffix)
+        lines = result.read_text().splitlines() if result.is_file() else []
+        try:
+            ok = ok and len(lines)==rows and all(
+                len(row.split())==32 and all(math.isfinite(float(x)) for x in row.split())
+                if name=="emmax_kin" else 0 <= float(row.split()[-1]) <= 1 for row in lines)
+        except (ValueError, IndexError):
+            ok = False
+        detail = f"synthetic test: {len(lines)}/{rows} rows"
+        if not ok:
+            detail += " " + out[:100] + " " + out[-300:]
+        record("container", name, ok, detail)
+        versions["container_tools"][name] = detail
+
 for tool, cmd in [
     ("bcftools", sing_prefix + ["bcftools", "--version"]),
     ("plink", sing_prefix + ["plink", "--version"]),
     ("admixture", sing_prefix + ["admixture", "--version"]),
     ("gemma", sing_prefix + ["gemma", "-h"]),
-    ("emmax", sing_prefix + ["emmax-intel64"]),
-    ("emmax_kin", sing_prefix + ["emmax-kin-intel64"]),
     ("magma", sing_prefix + ["magma", "--version"]),
     ("PopLDdecay", sing_prefix + ["PopLDdecay"]),
     ("LDBlockShow", sing_prefix + ["LDBlockShow"]),

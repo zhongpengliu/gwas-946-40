@@ -32,8 +32,9 @@ class TestDelivery(unittest.TestCase):
         shutil.copytree(ROOT / "config", self.d / "config")
         self.cfg = self.d / "config/config.yaml"
         config = yaml.safe_load(self.cfg.read_text())
-        self.traits = config["traits"]["gwas_traits"][:2]
+        self.traits = ["CSQ_field_all_BLUP", "CSQ_field_lowmidlat_BLUP"]
         config["traits"]["gwas_traits"] = self.traits
+        config["consensus"]["study_wide_n_traits"] = len(self.traits)
         self.cfg.write_text(yaml.safe_dump(config))
 
     def call(self, script, *args):

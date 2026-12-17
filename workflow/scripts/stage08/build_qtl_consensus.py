@@ -272,7 +272,7 @@ def main():
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])
     p_eff = float(qc.get("p_eff", bonf_p))
-    study_n_traits = int(ccfg.get("study_wide_n_traits", 40))
+    study_n_traits = int(ccfg.get("study_wide_n_traits", max(1, len(cfg.get("traits", {}).get("gwas_traits", [])))))
     primary_model = ccfg.get("study_wide_primary_model", "gemma_lmm")
     min_lead_r2 = float(ccfg.get("tier1_min_lead_r2", 0.6))
     if study_n_traits < len(set(cfg.get("traits", {}).get("gwas_traits", []))):

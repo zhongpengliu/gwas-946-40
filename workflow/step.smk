@@ -1,0 +1,79 @@
+# Load only the selected stage. Missing upstream files cannot schedule other stages.
+configfile: "config/config.yaml"
+include: "rules/common.smk"
+
+STEP = config["step"]
+if STEP in ("s01", "s03") and "panel_dir" in config:
+    raise ValueError("Read-only external panel")
+
+if STEP == "s01":
+    include: "rules/stage01_genotype_qc.smk"
+    targets = [f"{S01_OUT}/qc_metrics.json", f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi"]
+
+elif STEP == "s02":
+    include: "rules/stage02_phenotype_model.smk"
+    targets = [f"{S02_OUT}/phenotype_audit.json"]
+
+elif STEP == "s03":
+    include: "rules/stage03_structure_ld.smk"
+    targets = [f"{S03_OUT}/covariates/pca_covariates.tsv", f"{S03_OUT}/admixture/sample_subpop.tsv",
+               f"{S03_OUT}/ld_decay/ld_decay.summary.tsv", f"{S03_OUT}/ldblock/global_ldblock.done"]
+
+elif STEP == "s04":
+    include: "rules/stage04_single_locus_lmm.smk"
+    targets = [f"{S04_OUT}/gwas_lambda_qc.tsv"]
+    targets += expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_qq.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS)
+
+elif STEP == "s05":
+    include: "rules/stage05_multilocus_gwas.smk"
+    targets = expand(f"{T_S05}/{{model}}/done", trait=GWAS_TRAITS, model=CAMP_B_ENABLED)
+
+elif STEP == "s06":
+    include: "rules/stage06_haplotype_interaction.smk"
+    targets = []
+    if USE_BPEA:
+        targets += expand(f"{T_S06}/bpea/qtl.intervals.tsv", trait=GWAS_TRAITS)
+    if M_SW.get("remmax", True):
+        targets += expand(f"{T_S06}/remmax/epiAA_standardized.tsv", trait=GWAS_TRAITS)
+
+elif STEP == "s07":
+    include: "rules/stage07_genomewide_magma.smk"
+    targets = expand(f"{T_S07}/magma.{{trait}}.genes.fdr.tsv", trait=GWAS_TRAITS)
+
+elif STEP == "s08":
+    include: "rules/stage08_consensus_intervals.smk"
+    targets = expand(f"{T_S08}/Master_QTL_Consensus.tsv", trait=GWAS_TRAITS)
+
+elif STEP == "s09":
+    include: "rules/stage09_statistical_finemap.smk"
+    targets = expand(f"{T_S09}/{{product}}", trait=GWAS_TRAITS, product=[
+        "susie_inf/susie_summary.json", "ldblock/ldblock_manifest.tsv",
+        "audit/complete_case_sensitivity.tsv", "conditional/conditional_lmm_summary.tsv"])
+
+elif STEP == "s10":
+    include: "rules/stage10_functional_multiomics.smk"
+    targets = expand(f"{T_S10}/{{product}}", trait=GWAS_TRAITS,
+                     product=["snpeff/tier12_all.ann.vcf", "ricepilaf/ricepilaf.done"])
+
+elif STEP == "s11":
+    include: "rules/stage11_gene_haplotype_valid.smk"
+    targets = expand(f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv", trait=GWAS_TRAITS)
+
+elif STEP == "s12":
+    include: "rules/stage12_final_delivery.smk"
+    targets = [f"{OUT}/{SUMMARY}_Pipeline_Summary.{DOWNSTREAM_TAG}.tsv"]
+
+elif STEP == "s13":
+    include: "rules/stage13_candidates.smk"
+    targets = [f"{OUT}/Stage13_Candidates/Candidates.tsv"]
+
+elif STEP == "s14":
+    include: "rules/stage14_robustness.smk"
+    targets = [f"{OUT}/{SUMMARY}_Tier_Robustness.{DOWNSTREAM_TAG}.tsv"]
+
+else:
+    raise ValueError(f"Unknown stage {STEP}")
+
+localrules: selected_step
+rule selected_step:
+    input: targets

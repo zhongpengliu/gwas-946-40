@@ -114,7 +114,10 @@ class PhenotypeTests(unittest.TestCase):
         right[308] += 0.07
         right[309] -= 0.06
         # A has only three joint observations. C has a singular environment fit.
-        cols = {"A_1": left, "A_2": right, "B_1": x + err, "B_2": x - err + 2,
+        # Independent environment errors keep the positive control away from the
+        # near-perfect correlation that can trigger lme4 convergence warnings.
+        cols = {"A_1": left, "A_2": right, "B_1": x + rng.normal(0, .35, n),
+                "B_2": x + rng.normal(0, .35, n) + 2,
                 "C_1": x + err, "C_2": x - err, "D_1": x, "E_1": x}
         with (se / "phenotypes_946_all255_clean.tsv").open("w") as fh:
             fh.write("Taxa\t" + "\t".join(cols) + "\n")

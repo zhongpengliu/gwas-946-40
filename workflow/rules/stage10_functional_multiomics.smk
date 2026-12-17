@@ -89,7 +89,7 @@ rule s10_ricepilaf_score:
         f"{BENCH_DIR}/stage10/s10_ricepilaf_{DOWNSTREAM_TAG}_{{trait}}.tsv",
     threads: config["ricepilaf"]["n_threads"]
     resources:
-        mem_mb = 49152,
+        mem_mb = 16000,
         runtime = 720,
         cpus_per_task = config["ricepilaf"]["n_threads"],
     shell:

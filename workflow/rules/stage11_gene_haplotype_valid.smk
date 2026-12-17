@@ -49,6 +49,8 @@ rule s11_haplotype_validation:
         impl = f"{SCRIPTS}/stage11/validate_gene_haplotypes.py",
         config_file = "config/config.yaml",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
+        pair_impl = f"{SCRIPTS}/stage11/compare_candidates.py",
+        master = f"{T_S08}/Master_QTL_Consensus.tsv",
         raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
         depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
@@ -59,6 +61,7 @@ rule s11_haplotype_validation:
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
     output:
         strat = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
+        pairs = f"{T_S11}/Candidate_Pairs.tsv",
         contrasts = f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv",
     wildcard_constraints:
         trait = TRAIT_REGEX,
@@ -81,5 +84,6 @@ rule s11_haplotype_validation:
             --subpop-tsv {input.subpop} --q-uni {input.q_uni} --kin {input.kin} \
             --primary-trait {wildcards.trait} \
             --sif {SIF} --bind {BIND} \
+            --master-qtl {input.master:q} --out-pairs {output.pairs:q} \
             --out-strat {output.strat} --out-contrasts {output.contrasts} > {log} 2>&1
         """

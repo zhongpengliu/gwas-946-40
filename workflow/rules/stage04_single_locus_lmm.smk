@@ -3,7 +3,6 @@
 # Models: rMVP MLM, GEMMA LMM, EMMAX (K), EMMAX_cov (Q+K) using unified Q
 # ============================================================================
 
-S04_STD = f"{S04_OUT}/std"
 S04_FIG = f"{S04_OUT}/figures"
 
 
@@ -22,7 +21,7 @@ rule s04_emmax_prep:
         f"{BENCH_DIR}/stage04/s04_emmax_prep.tsv",
     threads: 8
     resources:
-        mem_mb = 32000,
+        mem_mb = 16000,
         runtime = 240,
         cpus_per_task = 8,
     shell:
@@ -171,7 +170,7 @@ rule s04_rmvp_mlm_all_traits:
         f"{BENCH_DIR}/stage04/s04_rmvp_mlm.tsv",
     threads: 48
     resources:
-        mem_mb = 32000,
+        mem_mb = 42000,
         runtime=720,
         cpus_per_task = 48,
     shell:

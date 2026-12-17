@@ -29,7 +29,7 @@ rule s03_admixture_k:
         f"{BENCH_DIR}/stage03/s03_admixture_k{{k}}.tsv",
     threads: 12
     resources:
-        mem_mb = 16000,
+        mem_mb = 6000,
         runtime = 180,
         cpus_per_task = 12,
     shell:
@@ -114,7 +114,7 @@ rule s03_kinship_and_pca:
         f"{BENCH_DIR}/stage03/s03_kinship_and_pca.tsv",
     threads: 16
     resources:
-        mem_mb = 32000,
+        mem_mb = 16000,
         runtime = 120,
         cpus_per_task = 16,
     shell:
@@ -169,7 +169,7 @@ rule s03_poplddecay:
     threads: 12
     resources:
         mem_mb = 24000,
-        runtime = 120,
+        runtime = 240,
         cpus_per_task = 12,
     shell:
         r"""

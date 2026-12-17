@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from stage05_io import check_panel, column, coordinate, marker_columns, number, one_file, write_audit
+from stage05_io import check_panel, column, coordinate, marker_columns, number, write_audit
 
 
 def main():
@@ -24,7 +24,13 @@ def main():
                   if re.search(r"GWAS[._]Results", p.name, re.I)
                   and "blink" in p.name.lower() and trait.search(p.name)
                   and not re.search(r"Filter[._]GWAS|StdErr", p.name, re.I))
-    raw = one_file(candidates, f"BLINK result for {args.trait}")
+    files = sorted(candidates)
+    # 仅使用本性状的 Kansas，缺失或有其他来源时停止，不回退到 NYC。
+    stem = f"GAPIT.Association.GWAS_Results.BLINK.{args.trait}"
+    raw = args.raw / f"{stem}(Kansas).csv"
+    alternate = args.raw / f"{stem}(NYC).csv"
+    if files not in ([raw], [raw, alternate]):
+        raise ValueError(f"Expected Kansas with optional NYC for {args.trait}, found {files}")
     positions = {}
     scores = []
     with raw.open(encoding="utf-8-sig", newline="") as fh:
@@ -72,6 +78,8 @@ def main():
     tmp_m.replace(args.out_manht)
     tmp_s.replace(args.out_sig)
     write_audit(args.out_audit, {"model": "blink", "raw_csv": str(raw), "trait": args.trait,
+                                "alternate_csv": str(alternate) if alternate in files else None,
+                                "selection": "Kansas",
                                 "n_snps_30k": n_panel, "n_reported": len(positions),
                                 "n_valid": len(scores), "bonf_30k": threshold,
                                 "n_sig": n_sig, "pca_external_cv": True})

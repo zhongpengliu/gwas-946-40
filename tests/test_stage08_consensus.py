@@ -24,6 +24,7 @@ class ConsensusTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.tmp = Path(temp.name)
         self.config = yaml.safe_load((ROOT / "config/config.yaml").read_text())
+        self.config["consensus"]["study_wide_n_traits"] = 40
         self.config["runtime"]["host_plink"] = str(self.tmp / "missing_plink")
         (self.tmp / "qc").write_text('{"bonf_p":5e-8,"p_eff":1e-7,"n_snps_M":1000000,"panel30k_snps":30000,"sugg_p":1e-6}')
         (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\n"
@@ -106,6 +107,7 @@ class ConsensusTests(unittest.TestCase):
 
     @unittest.skipUnless(PLINK, "needs PLINK 1.9")
     def test_real_ld_distinguishes_linked_and_unlinked_models(self):
+        self.config["consensus"]["study_wide_n_traits"] = 40
         self.config["runtime"]["host_plink"] = PLINK
         (self.tmp / "tiny.map").write_text("1 x 0 200000\n1 y 0 590000\n")
         for linked, tier in ((True, "Tier 1"), (False, "Tier 2")):
@@ -176,6 +178,9 @@ class ConsensusTests(unittest.TestCase):
             cfg["models"][name] = name in ("gemma_lmm", "fast3_qtn", "fast3_qei")
         for name in ("output_dir", "log_dir", "benchmark_dir", "tmpdir"):
             cfg[name] = str(self.tmp / name)
+        cfg["input"]["chrom_map"] = str(self.tmp / "map")
+        Path(cfg["input"]["chrom_map"]).write_text("Chr1\t1\n")
+        cfg["input"]["traits_table"] = "phe"
         cfg["prefix"] = "p"
         (self.tmp / "config").mkdir()
         (self.tmp / "config/config.yaml").write_text(yaml.safe_dump(cfg))

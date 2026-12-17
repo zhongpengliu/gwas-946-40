@@ -8,13 +8,17 @@ import gc
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 
 def chrom_to_nb(chrom: str) -> str:
-    n = int(float(str(chrom).replace("Chr", "").replace("chr", "")))
-    return f"Nb_{n:02d}"
+    match = re.fullmatch(r"(?:chr)?0*([1-9][0-9]*)(?:\.0+)?", str(chrom), re.I)
+    if not match or int(match[1]) > 12:
+        raise ValueError(f"Expected a rice nuclear chromosome, got {chrom!r}")
+    n = int(match[1])
+    return f"Chr{n:02d}"
 
 
 def main():

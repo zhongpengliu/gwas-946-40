@@ -130,7 +130,10 @@ def write_lod_results(args, model, rows, intermediate, audit):
         reader = csv.reader(f)
         header = next(reader, [])
         sid, ch, bp = marker_columns(header)
-        p = column(header, "pval", "P", "Pvalue", "-log10(P)", "-log10(P-value)")
+        aliases = ["pval", "P", "Pvalue", "-log10(P)", "-log10(P-value)"]
+        if model == "blupmrllm":
+            aliases.append("-log10(P) (BLUPmrMLM)")
+        p = column(header, *aliases)
         is_log = "log10" in header[p].lower()
         g.write("SNP\tCHR\tBP\tP\n")
         for row in reader:

@@ -41,12 +41,66 @@ rule s01_align_samples_pre_qc:
         """
 
 
-rule s01_extract_raw_vcf:
+# 按映射表拆分，按数字顺序合并，避免 Chr10 排在 Chr2 前面。
+S01_SPLIT = f"{S01_RAW}/parts"
+with open(config["input"]["chrom_map"]) as map_file:
+    S01_MAP = [row.split() for row in map_file if row.strip()]
+S01_CHROMS = [chrom for chrom, number in S01_MAP]
+if (not S01_CHROMS or len(set(S01_CHROMS)) != len(S01_CHROMS)
+        or any(not re.fullmatch(r"[A-Za-z0-9_-]+", c) for c in S01_CHROMS)
+        or [int(n) for c, n in S01_MAP] != list(range(1, len(S01_MAP)+1))):
+    raise ValueError("需要唯一染色体名，映射到连续的 1..N")
+
+
+rule s01_chrom:
     input:
+        impl = f"{SCRIPTS}/stage01/filter_chrom.py",
         vcf = config["input"]["vcf"],
         vcf_index = config["input"]["vcf"] + (".csi" if os.path.isfile(config["input"]["vcf"] + ".csi") else ".tbi"),
         aligned = f"{S01_RAW}/aligned_samples.list",
         chrom_map = config["input"]["chrom_map"],
+    output:
+        vcf = temp(f"{S01_SPLIT}/{{chrom}}.vcf.gz"),
+        counts = temp(f"{S01_SPLIT}/{{chrom}}.counts"),
+        bed = temp(f"{S01_SPLIT}/{{chrom}}.bed"),
+        bim = temp(f"{S01_SPLIT}/{{chrom}}.bim"),
+        fam = temp(f"{S01_SPLIT}/{{chrom}}.fam"),
+    params:
+        prefix = f"{S01_SPLIT}/{{chrom}}",
+        scratch_kb = int(config["qc"].get("scratch_min_kb", 45000000)),
+        compress = lambda wildcards, threads: max(1, threads-5),
+    log:
+        f"{LOG_DIR}/stage01/s01_{{chrom}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage01/s01_{{chrom}}.tsv",
+    threads: 14
+    resources:
+        mem_mb = 7000,
+        runtime = 180,
+        cpus_per_task = 14,
+    shell:
+        r"""
+        set -euo pipefail
+        exec 2> {log:q}
+        # 每条染色体只读一次。数字版仅供本节点 PLINK 使用，异常退出也清理自己的大临时文件。
+        # 提前检查节点暂存空间，避免处理大染色体时写满磁盘。
+        test "$(df -Pk /tmp | awk 'END{{print $4}}')" -gt {params.scratch_kb} || {{ echo "Insufficient node scratch space" >&2; exit 1; }}
+        numeric=$(mktemp /tmp/r946.{wildcards.chrom}.XXXXXXXX.vcf)
+        trap 'rm -f -- "$numeric"' EXIT
+        {SING} bcftools view --threads 2 -S {input.aligned:q} -r {wildcards.chrom:q} -m2 -M2 -v snps -Ov {input.vcf:q} \
+          | {HOST_PY} {input.impl:q} {wildcards.chrom:q} {input.chrom_map:q} "$numeric" {output.counts:q} \
+          | {SING} bgzip -l 1 -@ {params.compress} -c > {output.vcf:q}
+        {SING} plink --vcf "$numeric" --double-id --keep-allele-order --allow-extra-chr \
+            --memory 4096 --threads {threads} --make-bed --out {params.prefix:q} >> {log:q} 2>&1
+        """
+
+
+rule s01_extract_raw_vcf:
+    input:
+        impl = f"{SCRIPTS}/stage01/merge_raw.py",
+        chrom_map = config["input"]["chrom_map"],
+        vcfs = expand(f"{S01_SPLIT}/{{chrom}}.vcf.gz", chrom=S01_CHROMS),
+        parts = expand(f"{S01_SPLIT}/{{chrom}}.{{ext}}", chrom=S01_CHROMS, ext=["counts","bed","bim","fam"]),
     output:
         filter_counts = f"{S01_RAW}/vcf_filter_counts.tsv",
         keep_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
@@ -60,48 +114,17 @@ rule s01_extract_raw_vcf:
         f"{BENCH_DIR}/stage01/s01_extract_raw_vcf.tsv",
     threads: 16
     resources:
-        mem_mb = 32000,
+        mem_mb = 8000,
         runtime = 180,
         cpus_per_task = 16,
     shell:
         r"""
         set -euo pipefail
-        mkdir -p {S01_OUT} {S01_RAW} $(dirname {log})
-        CHROMS=$(cut -f1 {input.chrom_map} | paste -sd, -)
-
-        # Keep PASS and unfiltered (.) records only. Number all input alleles before
-        # filtering to keep duplicate-position IDs stable. Preserve the unimputed GTs.
-        {SING} bcftools view --threads {threads} \
-            -S {input.aligned} -r "$CHROMS" -m2 -M2 -v snps -O v {input.vcf} \
-            | awk -v audit={output.filter_counts:q} 'BEGIN{{FS=OFS="\t"}}
-                 /^#/ {{print; next}}
-                 {{
-                     id=$1"__"$2; c[id]++; if(c[id]>1) id=id"_"c[id]
-                     if ($7=="PASS") pass++
-                     else if ($7==".") unfiltered++
-                     else {{rejected++; next}}
-                     $3=id; print
-                 }}
-                 END {{
-                     print "PASS", "Unfiltered", "Rejected" > audit
-                     print pass+0, unfiltered+0, rejected+0 > audit
-                     if (pass+unfiltered == 0) exit 1
-                 }}' \
-            | {SING} bgzip -@ {threads} -c > {output.keep_vcf}.tmp
-        mv -f {output.keep_vcf}.tmp {output.keep_vcf}
-        {SING} bcftools index --threads {threads} --tbi --force {output.keep_vcf}
-
-        # Numeric-chrom PLINK binary for Stage 01 QC
-        {SING} bcftools view -O v {output.keep_vcf} | awk 'BEGIN{{OFS="\t"}} NR==FNR{{m[$1]=$2; next}} /^##contig=<ID=/{{for(k in m){{sub("##contig=<ID="k",","##contig=<ID="m[k]","); sub("##contig=<ID="k">","##contig=<ID="m[k]">")}} print; next}} /^#/{{print; next}} {{if($1 in m) $1=m[$1]; print}}' \
-            {input.chrom_map} - > {S01_RAW}/{PRE}.num.vcf
-        {SING} plink --vcf {S01_RAW}/{PRE}.num.vcf \
-            --double-id --keep-allele-order --allow-extra-chr --threads {threads} \
-            --make-bed --out {S01_RAW}/{PRE}.raw.tmp
-        rm -f {S01_RAW}/{PRE}.num.vcf
-        mv -f {S01_RAW}/{PRE}.raw.tmp.bed {output.raw_bed}
-        mv -f {S01_RAW}/{PRE}.raw.tmp.bim {output.raw_bim}
-        mv -f {S01_RAW}/{PRE}.raw.tmp.fam {output.raw_fam}
-        echo "RAW_EXTRACT_OK snps=$(wc -l < {output.raw_bim})" > {log}
+        exec > {log:q} 2>&1
+        {SING} bcftools concat --naive -Oz -o {output.keep_vcf:q} {input.vcfs:q}
+        {SING} bcftools index --threads {threads} --tbi {output.keep_vcf:q}
+        {HOST_PY} {input.impl:q} {S01_SPLIT} {S01_RAW}/{PRE}.raw {input.chrom_map:q} {output.filter_counts:q}
+        test "$({SING} bcftools index -n {output.keep_vcf:q})" -eq "$(wc -l < {output.raw_bim:q})"
         """
 
 
@@ -235,7 +258,7 @@ rule s01_variant_qc_and_panels:
         f"{BENCH_DIR}/stage01/s01_variant_qc_and_panels.tsv",
     threads: 32
     resources:
-        mem_mb = 64000,
+        mem_mb = 24000,
         runtime = 240,
         cpus_per_task = 32,
     shell:

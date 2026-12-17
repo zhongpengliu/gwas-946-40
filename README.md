@@ -1,94 +1,82 @@
-# gwas-946-40: Multi-Model Rice GWAS & Downstream Fine-Mapping Pipeline
+# 水稻定量性状 GWAS · v4.0.0
 
-**v3.5.0** · [中文升级、测试和验收指南](docs/release-3.5.0.md)
+为崖州湾现有水稻面板设计。新表型只需要一个批次名和一张 TSV 表，可以复用基因型质控、亲缘矩阵、PC 和亚群结果。每次只提交一个阶段。**新批次从 `gwas.py init` 开始**，分析结果保存在 `runs/批次名/`，不进入 Git。
 
-Version 3.5.0 rechecks evidence against observed genotypes for each trait, validates upstream model outputs and links publication tables to run manifests. Upgrade in an isolated project and output directory. A new downstream tag still shares Stages 01–07.
+## 第一次使用
 
-A reproducible Snakemake + Slurm pipeline for **946 rice accessions before QC × 40 agronomic, grain-quality, abiotic-stress, and disease-resistance traits**, combining single-locus LMMs, multi-locus GWAS, haplotype/epistasis scans, gene-level MAGMA, SuSiE statistical fine-mapping, SnpEff functional annotation, and multi-tier QTL auditing (Stages 01–14).
+在已安装本项目依赖的崖州湾账号下，从仓库根目录操作。需要 Python、PyYAML、Snakemake 8 和 cluster-generic 插件，以及[站点配置](config/config.yaml)中指定的容器、统计程序和水稻 MSU7 数据库。已实测的 Snakemake 版本为 8.18.2 和 8.30.0。克隆仓库不会安装外部软件和面板数据。
 
----
-
-## Pipeline Architecture (Stages 01–14)
-
-| Stage | Module / Rule | Core Tools & Purpose |
-|---:|---|---|
-| **01** | `workflow/rules/stage01_genotype_qc.smk` | PLINK 1.9 sample & selfing-species SNP QC, effective marker count ($M_{\text{eff}}$) & Bonferroni thresholds |
-| **02** | `workflow/rules/stage02_phenotype_model.smk` | Align precomputed phenotypes and audit supplied H². Optional upstream BLUP scripts in (`workflow/scripts/phenotype_curation/`) |
-| **03** | `workflow/rules/stage03_structure_ld.smk` | PCA, ADMIXTURE subpopulation inference, PopLDdecay genome-wide LD decay |
-| **04** | `workflow/rules/stage04_single_locus_lmm.smk` | **Camp A** Single-locus LMMs: GEMMA, rMVP MLM, EMMAX+PCA, EMMAX ($\lambda_{\text{GC}}$ QC) |
-| **05** | `workflow/rules/stage05_multilocus_gwas.smk` | **Camp B** Multi-locus models: rMVP FarmCPU, BLINK, 3VmrMLM/FAST3-QTN, BLUPmrMLM |
-| **06** | `workflow/rules/stage06_haplotype_interaction.smk` | Optional haplotype-based BPEA (`no_bpea` / `with_bpea` isolated downstream) & REMMAX epistasis |
-| **07** | `workflow/rules/stage07_genomewide_magma.smk` | MSU7 GFF3 gene mapping & genome-wide MAGMA gene-level association + FDR |
-| **08** | `workflow/rules/stage08_consensus_intervals.smk` | Trait-specific genotype checks and direct lead LD support for Tier 1 and inter-chromosomal LD (`WARN_InterChrLD`) filtering |
-| **09** | `workflow/rules/stage09_statistical_finemap.smk` | Conditional LMM, local LD blocks, SuSiE-inf PSD 95% credible sets |
-| **10** | `workflow/rules/stage10_functional_multiomics.smk` | SnpEff functional effect annotation (MSU7) & multi-omics/RicePilaf summarization |
-| **11** | `workflow/rules/stage11_gene_haplotype_valid.smk` | 4-dimensional gene triangulation & QK-adjusted gene haplotype validation |
-| **12** | `workflow/rules/stage12_final_delivery.smk` | Master 40-trait QTL aggregation, publication figures, and delivery manifest |
-| **13** | `workflow/scripts/stage13/` | Publication synthesis, shared regions, descriptive allele scores and bilingual methods |
-| **14** | `workflow/rules/stage14_robustness.smk` | Fixed-region Tier 1 sensitivity to LD, QC and individual model omission |
-
----
-
-## Repository Structure
-
-```text
-gwas-946-40/
-├── Snakefile                  # Main Snakemake entry point
-├── config/config.yaml         # Pipeline parameters, thresholds & resource settings
-├── env/                       # Environment setup & verification scripts
-├── profiles/cluster_generic/  # Snakemake Slurm cluster submission profile
-├── slurm/                     # Slurm sbatch entry scripts (no_bpea / with_bpea / Stage 13)
-├── workflow/
-│   ├── rules/                 # Snakemake rules (stage01–stage12, stage14 + common.smk)
-│   └── scripts/               # Stage-specific Python, R, and Bash scripts + phenotype curation & Stage 13
-├── plotting/                  # Self-service YAML + CLI modular GWAS plotting engine (v2)
-│   ├── run_plots.py           # 5-module engine (Tier 1/2/3 color+marker encoding, skyline collision avoidance, // broken Y)
-│   ├── plot_config.yaml       # User-editable trait, tier, model & plot toggles
-│   ├── run_on_slurm.sh        # One-command Slurm compute-node launcher
-│   ├── pull_plots_from_yazhou.sh
-│   └── 00_自主可控绘图流程使用指南.md
-└── docs/
-    └── rice_gwas_946_workflow_documentation.html   # Interactive HTML technical workflow documentation
+```bash
+git clone --branch v4.0.0 https://github.com/zhongpengliu/gwas-946-40.git rice-gwas-v4
+cd rice-gwas-v4
 ```
 
----
+### 1. 换表型，建批次
 
-## Quick Start (Slurm HPC)
+[表格样例](examples/traits.tsv)只展示格式。实际分析请填入与基因型一致的样本 ID。第一列为 ID，其后每列为一个已整理的定量性状。首行写列名，文件使用 UTF-8 和制表符，缺失值推荐写 `NA`。保留样本 ID 前导零。不要把分组、地点或品种名当作性状。性状名建议以字母开头，使用英文、数字和下划线。
 
-1. **Configure paths & software** in `config/config.yaml` and verify environments:
-   ```bash
-   mkdir -p log
-   bash env/check_env.sh config/config.yaml --use-bpea false
-   snakemake --profile profiles/cluster_generic -n --config use_bpea=false downstream_tag=v350_no_bpea -- all
-   ```
-2. **Run the full pipeline (`no_bpea` default version)** via Slurm:
-   ```bash
-   sbatch slurm/submit_pipeline.sbatch all --config use_bpea=false downstream_tag=v350_no_bpea
-   ```
-3. **Run the optional `with_bpea` isolated downstream branch**:
-   ```bash
-   sbatch slurm/submit_pipeline_bpea.sbatch all --config use_bpea=true downstream_tag=v350_with_bpea
-   ```
-4. **Run Stage 13 publication synthesis after the matching all job succeeds**:
-   ```bash
-   sbatch slurm/submit_stage13.sbatch v350_no_bpea
-   ```
-5. **Run the self-service modular plotting pipeline (`plotting/`, YAML + CLI override)** for any trait subset without rerunning GWAS:
-   ```bash
-   # List all 40 valid trait IDs & indices
-   bash plotting/run_on_slurm.sh --list-traits
+```bash
+# 同一水稻面板换性状。面板路径指向含 Stage01 和 Stage03 的目录。
+~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv --panel ~/population_snp/rice_gwas_panel_v4
+```
 
-   # Run from plotting/plot_config.yaml
-   bash plotting/run_on_slurm.sh
+- 默认读取 ID 以外的全部列。若表中有元数据，用 `--traits Height Weight` 指定列。输入至少要有两个不同的有效数值，统计模型还需要足够的样本量。
+- 复用面板时保留所有面板材料的行，未测的值写 `NA`。程序检查文件、样本 ID 和矩阵维度。亲缘矩阵没有行名，必须与 FAM 来自同一批、同一顺序。切勿混用不同来源的矩阵。
+- 研究范围默认等于本批选择的性状数。若分批执行已计划的 40 个性状，每次显式加 `--study-size 40`，避免缩小 Stage08 的 Bonferroni 分母。该参数不合并不同批次的候选检验。
+- 可选 `--heritability h2.csv`，至少含 `output_col,H2` 两列。未提供时不读取旧项目的 H²。可选 `--bpea` 须在初始化时指定。
+- 首次从原始 VCF 建面板时省略 `--panel`。Stage01 根据所选性状是否有观测值筛选样本，跨批次比较时应复用同一个已完成的面板。
+- 初始化只将所选列写入本批的 `input/traits.tsv`，并生成独立配置。此后不要原地改表或配置。下一次换数据，使用新批次名即可。程序遇到已有批次或已有阶段输出会停止。
 
-   # Or override traits, tiers, model, and modules directly from CLI
-   bash plotting/run_on_slurm.sh \
-     --job-name my_xoo_4races \
-     --traits 36-39 \
-     --tiers 1,2,3 \
-     --model gemma_lmm \
-     --plots phenotype,manhattan,grid,model_compare,locus
-   ```
-   See `plotting/00_自主可控绘图流程使用指南.md` for full parameter documentation (distinct Tier 1 ★ / Tier 2 ◆ / Tier 3 ▲ / InterChr-LD ✖ markers, trait-matched known-gene filtering, pixel-exact skyline collision avoidance, and automatic `//` broken Y-axis).
+### 2. 分步提交
 
-> **Note**: Raw genotypes (`.vcf.gz` / PLINK `.bed/.bim/.fam`), phenotype tables, and intermediate GWAS summary statistics (`output/`, `resources/`) are excluded via `.gitignore`.
+```bash
+# 只检查本批环境。查看 slurm-作业号.out 末尾的 PASS 或 FAIL。
+sbatch slurm/stage.sbatch height_01 00
+```
+
+每次等上一条**主控作业**在 Slurm 显示 `COMPLETED`、退出码 `0:0` 后再提交下一步。主控尚未退出时可能持有工作目录锁。可以用 `sacct -X -j 作业号 -o JobID,State,ExitCode,Elapsed` 查询。失败时先看主控日志，再看批次的 `log/stage编号/` 和 `log/slurm-*`。不要删除锁或强制覆盖结果。
+
+```bash
+# 复用面板时跳过 01 和 03。02 只对齐表型。
+sbatch slurm/stage.sbatch height_01 02
+```
+
+```bash
+# 查看将要执行的任务，不提交计算。缺少上游文件时会报错。
+~/miniconda3/bin/python3 gwas.py step height_01 04 --dry-run
+```
+
+确认后用 `sbatch slurm/stage.sbatch height_01 04` 执行。其余步骤只换末尾两位数字。默认主控使用 Normal、Low，限时 12 小时。预计较长的阶段可使用 `sbatch --partition=Low --time=4-00:00:00 slurm/stage.sbatch height_01 06`。各子作业按其规则申请资源。
+
+| 阶段 | 完成后查看 | 需要 |
+|---|---|---|
+| 00 | 工具实测、配置与输入检查 | 初始化 |
+| 01 | 样本筛选、分染色体提取、变异质控、全量与稀疏面板 | 新建面板时执行 |
+| 02 | `Stage02_Phenotype/traits.clean.tsv` 和表型审计 | 01 或外部面板 |
+| 03 | 亲缘矩阵、PC、亚群、LD 衰减与局部 LD 图 | 01，复用面板时跳过 |
+| 04 | 单位点 GWAS、λ、QQ 图和曼哈顿图 | 01–03 |
+| 05 | 多位点模型和 BLINK Kansas 来源记录 | 04 |
+| 06 | REMMAX 和可选 BPEA | 04 |
+| 07 | MAGMA 基因水平统计 | 04 |
+| 08 | 各性状共识区间、分级和 QC | 04–06 |
+| 09 | 精细定位、条件模型与缺失敏感性 | 08 |
+| 10 | SnpEff、RicePilaf | 08 |
+| 11 | 候选、单倍型、同样本比较 | 07–10 |
+| 12 | 按性状的报告、图和 `AllTraits_*.tsv` | 00–11 |
+| 13 | `Stage13_Candidates/Candidates.tsv` | 08、11 |
+| 14 | `AllTraits_Tier_Robustness.*.tsv` | 04、12 |
+
+所有输出相对于 `runs/批次名/output/`。05–07 在 `traits/性状/` 下，08–12 再分为 `no_bpea` 或 `with_bpea`。阶段之间不会自动补跑。多个性状可在同一阶段调度并行作业。已有阶段目录包括失败后留下的部分结果均受保护，重新分析请另建批次。复用面板可省去重复的 01 和 03。
+
+## 如何读候选结果
+
+- `Top_Candidate_Genes_Per_QTL.tsv` 按既有多维证据排序。默认每个入选 QTL 最多取 3 个非 TE 基因。`Top_Gene_Haplotype_Contrasts.tsv` 检验每个入选基因，性状内 BH 仅使用可检验的 P 值。失败原因保留在状态列。
+- `Candidate_Pairs.tsv` 比较同一区间内的候选。共同样本必须通过两边的分组要求，少于阈值的组反复剔除直至稳定。`shared` 和 `given_other` 分别对应同样本基线和控制另一基因。完整检验遇到共线性保留 `PARTIAL_ALIAS`。`extra_given_other` 只检验剩余可估计维度。检查样本数和自由度后再解释。
+- `given_peak` 使用 Stage08 的 **Rep_SNP**，它可能不同于单个模型的主峰或最高 PIP 位点。对照列为 `shared_peak_called`，仅纳入主峰有分型的共同样本。重复坐标、单态及缺失标记明确标记。条件分析为探索性检验，未纳入候选主检验 BH。
+- Stage13 的 `BH_Planned` 以本批全部入选的性状、区间及基因组合为分母，不可估计项保留 NA，不计额外锚点。`Coverage` 为可用分组人数占该性状有效样本的比例。候选从同一批 GWAS 中筛出，排名、单倍型关联和变异 PIP 不能证明因果。
+
+## 适用范围
+
+当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
+
+[发布说明与测试范围](docs/release-4.0.0.md)列出已验证内容。旧论文专题脚本、旧版 HTML、整批 Snakemake 入口和原来的 Stage13 出版功能保留用于历史复现，含特定项目假设。通用版只用本文的分步入口。历史版本见 [v3.5.0](https://github.com/zhongpengliu/gwas-946-40/tree/v3.5.0)。

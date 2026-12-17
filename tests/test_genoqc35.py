@@ -120,6 +120,7 @@ stopifnot(x$best_k == 3, identical(x$samples,c("01","02")))'''
         self.invoke("bcftools", "view", "-Oz", "-o", "raw.gz", "raw")
         self.invoke("bcftools", "index", "-t", "raw.gz")
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
+        cfg["qc"]["scratch_min_kb"] = 1024  # 504 simulated records
         cfg["project_dir"] = str(ROOT)
         for key in ("output_dir", "log_dir", "benchmark_dir", "tmpdir"):
             cfg[key] = str(self.w / key)

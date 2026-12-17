@@ -38,7 +38,7 @@ def main():
 
     md = []
     tr_lbl = args.trait or "Multi-Trait"
-    md.append(f"# 水稻 946 份群体 GWAS 与多维候选基因整合报告 — {tr_lbl}（v3.5.0）\n\n")
+    md.append(f"# 水稻群体 GWAS 与多维候选基因整合报告 — {tr_lbl}（v4.0.0）\n\n")
     md.append("## 一、要解决的实际问题\n\n")
     md.append(f"- 本群体包含 `{qc['n_samples']}` 份锁定样本、`M = {qc['n_snps_M']:,}` 个 SNP（`--geno {qc['variant_max_missing_geno']}`、`MAF >= 0.05`、`O(HET) <= 0.20`、`N_Hom_Minor >= 3`、`F >= 0.20`；严格 Bonferroni `P < {qc['bonf_p']:.4e}`，有效独立标记参考 `M_eff = {qc['m_eff']:,}`、`P_eff < {qc['p_eff']:.4e}`）。\n")
     md.append("- 全量发现软件（`rMVP MLM/FarmCPU`, `GEMMA`, `EMMAX`, `Fast3VmrMLM`, `BPEA`）与共享 30k 位点软件（`BLINK`, `BLUPmrMLM`, `REMMAX`）因密度不同不可按单 SNP 坐标机械交集，且高连锁着丝粒区段与自交群体旁系同源假杂合峰极易误报独立信号。\n\n")

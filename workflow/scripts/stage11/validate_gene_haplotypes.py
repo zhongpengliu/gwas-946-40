@@ -17,8 +17,10 @@ import yaml
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from stage11.compare_candidates import write_pairs
     from vcf_depth import has_format_dp, region_calls, call_group
 else:
+    from .compare_candidates import write_pairs
     from ..vcf_depth import has_format_dp, region_calls, call_group
 
 
@@ -144,7 +146,11 @@ def main():
     p.add_argument("--primary-trait", required=True)
     p.add_argument("--out-strat", required=True)
     p.add_argument("--out-contrasts", required=True)
+    p.add_argument("--master-qtl")
+    p.add_argument("--out-pairs")
     args = p.parse_args()
+    if bool(args.master_qtl) != bool(args.out_pairs):
+        p.error("Supply --master-qtl and --out-pairs together")
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     gcfg = cfg["gene_prioritization"]
@@ -179,12 +185,17 @@ def main():
     if K_mat.shape != (len(fam_iids), len(fam_iids)) or not np.isfinite(K_mat).all():
         raise ValueError("Expected one finite kinship row and column per FAM sample")
 
-    # Targets: Top 1 non-TE candidate per QTL + configured anchor genes
+    # Targets: Every selected non-TE candidate per QTL + configured anchor genes
     targets = []
     seen_g = set()
+    seen_pairs = set()
     with open(args.top_genes, newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
-            if r["Is_TE"] == "No" and r["QTL_ID"] not in {t["QTL_ID"] for t in targets}:
+            if r["Is_TE"] == "No":
+                key = r["QTL_ID"], r["Gene_ID"]
+                if key in seen_pairs:
+                    raise ValueError(f"Duplicate QTL/gene: {key}")
+                seen_pairs.add(key)
                 st_g, en_g, strand = int(r["Start"]), int(r["End"]), r.get("Strand", "+")
                 lo_p = max(1, st_g - down_bp) if strand == "-" else max(1, st_g - up_bp)
                 hi_p = en_g + up_bp if strand == "-" else en_g + down_bp
@@ -206,6 +217,7 @@ def main():
         "Design_Condition_Number\tUntyped_Test_Status\tDepth_Status\tN_Depth_Missing_Pheno\n"
     )
     con_records = []
+    by_qtl = defaultdict(dict)
 
     pheno_sids = [s for s in fam_iids if s in phe and math.isfinite(phe[s])]
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
@@ -219,6 +231,8 @@ def main():
             reg_p = f"{t['Chrom']}:{t['Prom_Start']}-{t['Prom_End']}"
             calls, depths, sites = region_calls(prefix, args.raw_vcf, reg_p, fam_iids, has_dp)
         raw_hap = haplotype_groups(calls, depths, miss_cut, dp_cut)
+        if args.out_pairs and (t["QTL_ID"], t["Gene_ID"]) in seen_pairs:
+            by_qtl[t["QTL_ID"]][t["Gene_ID"]] = np.asarray([raw_hap[s] for s in fam_iids])
         n_depth_missing = sum(raw_hap[s] == "Depth_Missing" for s in pheno_sids)
         if not sites:
             depth_status = "NO_VARIANTS"
@@ -344,6 +358,24 @@ def main():
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text("".join(content), encoding="utf-8")
         tmp.replace(path)
+    if args.out_pairs:
+        with open(args.master_qtl, encoding="utf-8") as stream:
+            leads = {r["QTL_ID"]: r for r in csv.DictReader(stream, delimiter="\t")}
+
+        def get_peak(qtl):
+            r = leads[qtl]
+            chrom, bp, marker = r["CHR"], r["Rep_BP"], r["Rep_SNP"]
+            # Duplicate positions cannot be safely resolved by position alone.
+            if marker != f"Chr{chrom}__{bp}":
+                return marker, None
+            calls, _, sites = region_calls(prefix, args.raw_vcf, f"Chr{chrom}:{bp}-{bp}", fam_iids, has_dp)
+            if sites != 1:
+                return marker, None
+            dosage = {"0": 0, "H": 1, "2": 2, ".": np.nan}
+            return marker, np.array([dosage[calls[s][0]] for s in fam_iids])
+
+        y = np.array([phe.get(s, math.nan) for s in fam_iids])
+        write_pairs(args.out_pairs, args.primary_trait, by_qtl, y, Q_mat, K_mat, min_hap, get_peak, test_contrast)
     print(f"[Stage11 haps] validated {len(targets)} candidate/anchor genes.")
 
 
