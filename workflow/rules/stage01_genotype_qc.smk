@@ -27,7 +27,6 @@ rule s01_align_samples_pre_qc:
     resources:
         mem_mb = 4000,
         runtime = 20,
-        cpus_per_task = 1,
     shell:
         r"""
         set -euo pipefail
@@ -77,7 +76,6 @@ rule s01_chrom:
     resources:
         mem_mb = 7000,
         runtime = 180,
-        cpus_per_task = 14,
     shell:
         r"""
         set -euo pipefail
@@ -116,7 +114,6 @@ rule s01_extract_raw_vcf:
     resources:
         mem_mb = 8000,
         runtime = 180,
-        cpus_per_task = 16,
     shell:
         r"""
         set -euo pipefail
@@ -163,7 +160,6 @@ rule s01_sample_qc_decoupled:
     resources:
         mem_mb = 32000,
         runtime = 120,
-        cpus_per_task = 16,
     shell:
         r"""
         set -euo pipefail
@@ -260,7 +256,6 @@ rule s01_variant_qc_and_panels:
     resources:
         mem_mb = 24000,
         runtime = 240,
-        cpus_per_task = 32,
     shell:
         r"""
         set -euo pipefail

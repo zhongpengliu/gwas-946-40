@@ -28,7 +28,7 @@ rule s12_backfill_and_manifest:
         pheno_json = f"{S02_OUT}/phenotype_audit.json",
         lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
         ld_decay = f"{S03_OUT}/ld_decay/ld_decay.summary.tsv",
-        global_blk = f"{S03_OUT}/ldblock/global_ldblock.done",
+        global_blk = f"{S03_OUT}/ldblock/global_ldblock.done" if M_SW.get("ldblockshow", True) else [],
     output:
         master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
@@ -48,7 +48,6 @@ rule s12_backfill_and_manifest:
     resources:
         mem_mb = 4000,
         runtime = 30,
-        cpus_per_task = 1,
     shell:
         r"""
         set -euo pipefail
@@ -89,7 +88,6 @@ rule s12_plot_figures:
     resources:
         mem_mb = 12000,
         runtime = 60,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail
@@ -110,9 +108,11 @@ rule s12_write_report:
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
         complete_case = f"{T_S09}/audit/complete_case_sensitivity.tsv",
         depth_audit = f"{T_S09}/audit/lead_raw_depth_audit.tsv",
-        cond_lmm = f"{T_S09}/conditional/conditional_lmm_summary.tsv",
+        cond_lmm = f"{T_S09}/conditional/conditional_lmm_summary.tsv" if M_SW.get("conditional_lmm", True) else [],
         hap_contrasts = f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv",
-        ldblock_man = f"{T_S09}/ldblock/ldblock_manifest.tsv",
+        ldblock_man = f"{T_S09}/ldblock/ldblock_manifest.tsv" if M_SW.get("ldblockshow", True) else [],
+    params:
+        cond_opt = "--cond-lmm" if M_SW.get("conditional_lmm", True) else "",
     output:
         report = f"{T_S12}/Final_Integrated_GWAS_Report.md",
     wildcard_constraints:
@@ -125,7 +125,6 @@ rule s12_write_report:
     resources:
         mem_mb = 4000,
         runtime = 30,
-        cpus_per_task = 1,
     shell:
         r"""
         set -euo pipefail
@@ -133,7 +132,7 @@ rule s12_write_report:
         {HOST_PY} {SCRIPTS}/stage12/write_final_report.py \
             --manifest {input.manifest} --master-qtl {input.master} \
             --top-genes {input.top_genes} --depth-audit {input.depth_audit} --complete-case {input.complete_case} \
-            --cond-lmm {input.cond_lmm} --hap-contrasts {input.hap_contrasts} \
+            {params.cond_opt} {input.cond_lmm:q} --hap-contrasts {input.hap_contrasts} \
             --trait {wildcards.trait} \
             --out-md {output.report} > {log} 2>&1
         """
@@ -162,7 +161,6 @@ rule s12_all_traits_summary:
     resources:
         mem_mb = 8000,
         runtime = 30,
-        cpus_per_task = 1,
     shell:
         r"""
         set -euo pipefail

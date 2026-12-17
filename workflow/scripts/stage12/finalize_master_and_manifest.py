@@ -45,11 +45,11 @@ def main():
     p.add_argument("--out-manifest", required=True)
     args = p.parse_args()
     cfg_sha = hashlib.sha256(Path(args.config).read_bytes()).hexdigest()
+    cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     use_bpea = args.use_bpea == "true"
     effective_sha = args.effective_config_sha256
     if effective_sha is None:
         # Standalone invocation with the base YAML and explicit mode/tag.
-        cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
         cfg.update(downstream_tag=args.downstream_tag, use_bpea=use_bpea)
         cfg.pop("env_versions_file", None)
         effective_sha = hashlib.sha256(json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -90,7 +90,13 @@ def main():
         t.replace(dst)
 
     manifest = {
-        "pipeline_version": "3.5.0",
+        "pipeline_version": "4.1.0",
+        "enabled_models": sorted(name for name, enabled in dict(cfg["models"], bpea=use_bpea).items()
+                                 if enabled),
+        "susie_source_model": cfg["finemapping"]["susie_source_model"],
+        "study_wide_n_traits": cfg["consensus"].get("study_wide_n_traits", len(cfg["traits"]["gwas_traits"])),
+        "study_wide_primary_model": cfg["consensus"]["study_wide_primary_model"],
+        "tier1_min_lead_r2": cfg["consensus"]["tier1_min_lead_r2"],
         "trait": args.trait,
         "downstream_tag": args.downstream_tag,
         "use_bpea": use_bpea,

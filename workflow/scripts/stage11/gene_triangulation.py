@@ -41,7 +41,7 @@ def main():
     known = gcfg.get("known_hd_genes", {}) or {}
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
-    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_95CS\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
+    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_95CS\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
     if not windows:
         for op in (args.out_all, args.out_top):
             t = Path(op + ".tmp"); t.parent.mkdir(parents=True, exist_ok=True); t.write_text(hdr_all, encoding="utf-8"); t.replace(op)
@@ -148,14 +148,19 @@ def main():
                         wanted_func_snps.add(sid)
 
     mlm_p_map = {}
-    if wanted_func_snps and Path(args.gwas_mlm).is_file():
+    if wanted_func_snps:
         with open(args.gwas_mlm, newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh, delimiter="\t"):
-                if r["SNP"] in wanted_func_snps:
-                    try:
-                        mlm_p_map[r["SNP"]] = float(r["P"])
-                    except Exception:
-                        pass
+                snp = r["SNP"]
+                if snp not in wanted_func_snps:
+                    continue
+                if snp in mlm_p_map:
+                    raise ValueError(f"Duplicate functional SNP in GWAS: {snp}")
+                value = r["P"].strip()
+                pval = None if value in ("", "NA", ".") else float(value)
+                if pval is not None and not 0 <= pval <= 1:
+                    raise ValueError(f"Invalid functional SNP P for {snp}: {value}")
+                mlm_p_map[snp] = pval
 
     # Only the declared Stage 10 output is current. The cache can contain obsolete windows.
     rp_best = {}
@@ -211,14 +216,21 @@ def main():
         magma_fdr_sig = ("Yes" if mfdr < 0.05 else "No") if gid in magma_fdr else "NA"
         fsnps = func_snps_by_gene.get(gid, set())
         n_hm = len(fsnps)
-        f_mlm_p = min((mlm_p_map.get(s, 1.0) for s in fsnps), default=1.0)
+        observed = [mlm_p_map[s] for s in fsnps if mlm_p_map.get(s) is not None]
+        f_mlm_p = min(observed, default=None)
+        if not n_hm:
+            func_status = "NO_VARIANTS"
+        elif not observed:
+            func_status = "NO_VALID_P"
+        else:
+            func_status = "OK" if len(observed) == n_hm else "PARTIAL"
         rp_rk, rp_sc = rp_best.get((qid, gid), (999999, 0.0))
 
         is_te = g["Is_TE"]
         d1 = 1 if (is_te == "No" and susie_conv_lbl == "Yes" and (in_cs == "Yes" or max_pip >= d1_pip)) else 0
         d2 = 1 if (is_te == "No" and mp < d2_mag) else 0
         d2_strict = 1 if (is_te == "No" and mfdr < 0.05) else 0
-        d3 = 1 if (is_te == "No" and n_hm >= 1 and f_mlm_p < d3_mlm) else 0
+        d3 = 1 if (is_te == "No" and f_mlm_p is not None and f_mlm_p < d3_mlm) else 0
         d4 = 1 if (is_te == "No" and rp_rk <= d4_top and rp_sc >= d4_sc) else 0
         dims = d1 + d2 + d3 + d4
 
@@ -227,7 +239,8 @@ def main():
             "Start": g["Start"], "End": g["End"], "Strand": g["Strand"], "Is_TE": is_te,
             "SuSiE_Converged": susie_conv_lbl, "Max_PIP": max_pip, "In_95CS": in_cs,
             "MAGMA_P": mp, "MAGMA_FDR": mfdr, "MAGMA_FDR_Sig": magma_fdr_sig,
-            "N_High_Mod": n_hm, "Func_Var_MLM_P": f_mlm_p,
+            "N_High_Mod": n_hm, "N_Func_P": len(observed), "Func_Var_Status": func_status,
+            "Func_Var_MLM_P": "NA" if f_mlm_p is None else f"{f_mlm_p:.4e}",
             "RicePilaf_Rank": rp_rk if rp_rk < 999999 else "NA", "RicePilaf_Score": rp_sc,
             "Dim1": d1, "Dim2": d2, "Dim2_Strict_FDR": d2_strict, "Dim3": d3, "Dim4": d4,
             "Evidence_Dimensions_Met": dims, "MSU7_Note": g["Note"],
@@ -247,7 +260,7 @@ def main():
                     f"{r['Max_PIP']:.4f}" if r["SuSiE_Converged"] == "Yes" else "NA", r["In_95CS"],
                     f"{r['MAGMA_P']:.4e}" if r["Gene_ID"] in magma_p else "NA",
                     f"{r['MAGMA_FDR']:.4e}" if r["Gene_ID"] in magma_fdr else "NA", r["MAGMA_FDR_Sig"],
-                    r["N_High_Mod"], f"{r['Func_Var_MLM_P']:.4e}",
+                    r["N_High_Mod"], r["N_Func_P"], r["Func_Var_Status"], r["Func_Var_MLM_P"],
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],
                     r["Evidence_Dimensions_Met"], r["MSU7_Note"]

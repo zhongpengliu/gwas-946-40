@@ -52,10 +52,19 @@ myGD <- data.frame(Taxa = fam_ids, gmat, check.names = FALSE, stringsAsFactors =
 colnames(myGD)[-1] <- bim$V2
 rm(gmat); gc()
 
-# Enforce PCA.total = 0 when external CV is supplied (prevents double structure adjustment)
-GAPIT(
+# Kansas is the whole-genome result before the optional regional NYC reruns.
+# GAPIT can omit its Kansas CSV when nothing crosses its threshold. Read the
+# primary fit directly for both cases, preserving the normal BLINK iterations.
+fit <- GAPIT(
   Y = myY, GD = myGD, GM = myGM, CV = myCV,
   model = "Blink", PCA.total = 0,
-  file.output = TRUE, Random.model = FALSE,
+  file.output = FALSE, Multi_iter = FALSE, Random.model = FALSE,
   Geno.View.output = FALSE, PCA.View.output = FALSE, Phenotype.View = FALSE
 )
+tab <- fit$GWAS
+if (!is.data.frame(tab) || !all(c("SNP", "P.value", "effect") %in% names(tab)) ||
+    nrow(tab) != nrow(myGM) || !setequal(tab$SNP, myGM$SNP)) {
+  stop("Incomplete GAPIT primary BLINK table")
+}
+write.csv(tab, paste0("BLINK.Kansas.", tr, ".csv"), row.names = FALSE)
+cat("BLINK Kansas primary scan:", nrow(tab), "markers. Check blink_audit.json.\n")

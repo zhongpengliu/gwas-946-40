@@ -131,7 +131,7 @@ stopifnot(x$best_k == 3, identical(x$samples,c("01","02")))'''
         # Exercise actual Stage 01 shell rules with local binaries in place of the HPC container.
         (self.w / "Snakefile").write_text(f'configfile: "cfg"\ninclude: "{RULES}/common.smk"\n'
                                           f'SING = ""\ninclude: "{RULES}/stage01_genotype_qc.smk"\n')
-        self.invoke("snakemake", "--cores", "2", "s01_variant_qc_and_panels")
+        self.invoke("snakemake", "--cores", "2", "--scheduler", "greedy", "s01_variant_qc_and_panels")
         out = self.w / "output_dir/Stage01_GenotypeQC"
         self.assertEqual((out / "01.raw_subset/vcf_filter_counts.tsv").read_text().splitlines()[1], "502\t1\t1")
         bim = [x.split()[1] for x in (out / "rice946.final_clean.bim").read_text().splitlines()]

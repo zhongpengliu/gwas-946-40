@@ -39,7 +39,6 @@ rule s08_build_qtl_consensus:
     resources:
         mem_mb = 16000,
         runtime = 90,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail

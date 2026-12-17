@@ -9,7 +9,6 @@ export PATH="/opt/gridview/slurm/bin:$PATH"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python"
 CPUS="${PLOT_CPUS:-8}"
-MEM="${PLOT_MEM:-24G}"
 PARTITION="${PLOT_PARTITION:-Fast,Normal,Low}"
 
 # 如果仅查询 40 性状列表 (--list-traits) 或 --help，直接在当前节点秒回，无需排队申请计算节点
@@ -23,10 +22,9 @@ if [[ -n "${SLURM_JOB_ID:-}" ]]; then
   echo "[run_on_slurm] Detected active Slurm job ($SLURM_JOB_ID), running directly..."
   exec "$PYTHON_BIN" "$SCRIPT_DIR/run_plots.py" --threads "$CPUS" "$@"
 else
-  echo "[run_on_slurm] Requesting Slurm compute slot (partition=$PARTITION, cpus=$CPUS, mem=$MEM)..."
+  echo "[run_on_slurm] Requesting Slurm compute slot (partition=$PARTITION, cpus=$CPUS)..."
   exec srun --partition="$PARTITION" \
             --cpus-per-task="$CPUS" \
-            --mem="$MEM" \
             --time=00:40:00 \
             --job-name=r946_plot \
             "$PYTHON_BIN" "$SCRIPT_DIR/run_plots.py" --threads "$CPUS" "$@"

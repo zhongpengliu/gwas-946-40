@@ -60,13 +60,18 @@ def write_pairs(path, trait, by_qtl, y, pcs, kin, minimum, get_peak, test):
                     if n < 15 or not h.shape[1]:
                         writer.writerow(key + [n, "NA", "NA", "INSUFFICIENT_DATA"])
                         continue
+                    condition_peak = mode in ("given_peak", "extra_given_other_and_peak")
+                    if condition_peak and np.ptp(dosage[m]) == 0:
+                        writer.writerow(key + [n, "NA", "NA", "MONOMORPHIC_MARKER"])
+                        continue
                     x = np.column_stack([np.ones(n), pcs[m]])
                     if "other" in mode:
-                        x = np.column_stack([x, indicators(b[m])])
-                    if mode in ("given_peak", "extra_given_other_and_peak"):
-                        if np.ptp(dosage[m]) == 0:
-                            writer.writerow(key + [n, "NA", "NA", "MONOMORPHIC_MARKER"])
+                        other_groups = indicators(b[m])
+                        if not other_groups.shape[1]:
+                            writer.writerow(key + [n, "NA", "NA", "MONOMORPHIC_OTHER"])
                             continue
+                        x = np.column_stack([x, other_groups])
+                    if condition_peak:
                         x = np.column_stack([x, dosage[m]])
                     if mode.startswith("extra_"):
                         h = increment(x, h)

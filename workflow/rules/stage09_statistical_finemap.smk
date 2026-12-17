@@ -36,7 +36,6 @@ rule s09_susie_inf_finemap:
     resources:
         mem_mb = 24000,
         runtime = 360,
-        cpus_per_task = config["finemapping"]["n_threads"],
     shell:
         r"""
         set -euo pipefail
@@ -72,7 +71,6 @@ rule s09_local_ldblock:
     resources:
         mem_mb = 16000,
         runtime = 240,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail
@@ -109,7 +107,6 @@ rule s09_lead_depth_and_complete_case:
     resources:
         mem_mb = 4000,
         runtime = 60,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail
@@ -136,7 +133,7 @@ rule s09_conditional_lmm:
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
         q_gemma = f"{S03_OUT}/covariates/q_gemma.txt",
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
-        gwas_gemma = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
+        gwas_gemma = f"{S04_STD}/gemma_lmm.{{trait}}.gwas.tsv",
         depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
     output:
@@ -151,7 +148,6 @@ rule s09_conditional_lmm:
     resources:
         mem_mb = 12000,
         runtime = 240,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail

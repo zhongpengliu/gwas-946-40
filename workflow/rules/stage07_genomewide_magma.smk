@@ -23,7 +23,6 @@ if M_SW.get("magma", True):
         resources:
             mem_mb = 8000,
             runtime = 60,
-            cpus_per_task = 2,
         shell:
             r"""
             set -euo pipefail
@@ -59,7 +58,6 @@ if M_SW.get("magma", True):
         resources:
             mem_mb = 8000,
             runtime=480,
-            cpus_per_task = 2,
         shell:
             r"""
             set -euo pipefail

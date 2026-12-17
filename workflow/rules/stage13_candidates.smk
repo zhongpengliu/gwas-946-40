@@ -15,7 +15,6 @@ rule s13_candidates:
     resources:
         mem_mb = 2000,
         runtime = 30,
-        cpus_per_task = 1,
     shell:
         r"""
         {HOST_PY:q} {input.impl:q} --traits {params.traits:q} --root {OUT:q}/traits \

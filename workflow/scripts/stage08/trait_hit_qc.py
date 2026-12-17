@@ -56,12 +56,14 @@ def count_variants(args, offsets, m, vstats, minimum):
             # Little-endian pairs: 00=A1/A1, 01=missing, 10=het, 11=A2/A2.
             calls = [(block[i // 4] >> (2 * (i % 4))) & 3 for i in range(n)]
             panel = Counter(calls)
-            c = Counter(calls[i] for i in obs)
+            observed = bytes(calls[i] for i in obs)
+            c = Counter(observed)
             called = len(obs) - c[1]
             minor = min(c[0], c[3])
             maf = (2 * minor + c[2]) / (2 * called) if called else "NA"
             values = [len(obs), called, c[0], c[2], c[3], minor, maf, c[1] / len(obs)]
             info = dict(zip(COUNT_FIELDS, values))
+            info["observed_calls"] = observed
             info["GT_QC"] = "PASS"
             if snp not in vstats:
                 info["GT_QC"] = "WARN_MissingVariantQC"
@@ -77,6 +79,24 @@ def count_variants(args, offsets, m, vstats, minimum):
                     info["GT_QC"] = "WARN_LowHomMinorPheno"
             stats[snp] = info
     return stats
+
+
+def dosage_r2(left, right):
+    """BED codes on observed samples. Use pairwise complete genotypes only."""
+    dose = (0, None, 1, 2)
+    n = sx = sy = xx = yy = xy = 0
+    for a, b in zip(left, right):
+        x, y = dose[a], dose[b]
+        if x is None or y is None:
+            continue
+        n += 1
+        sx += x
+        sy += y
+        xx += x*x
+        yy += y*y
+        xy += x*y
+    denominator = (n*xx - sx*sx) * (n*yy - sy*sy)
+    return n, (n*xy - sx*sy)**2 / denominator if denominator else None
 
 
 def signal_status(hit, cfg, qc):

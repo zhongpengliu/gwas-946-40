@@ -1,22 +1,55 @@
 #!/usr/bin/env Rscript
-suppressPackageStartupMessages({
-  library(mrMLM); library(gaston); library(abess)
-})
-args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 4) stop("Usage: run_blupmrmlm.R <geno_csv> <phe_csv> <out_dir> <n_threads> [svmlod] [svrad] [support] [seed=2026]")
-fileGen <- normalizePath(args[1], mustWork = TRUE)
-filePhe <- normalizePath(args[2], mustWork = TRUE)
-outDir <- args[3]; dir.create(outDir, recursive = TRUE, showWarnings = FALSE)
-outDir <- normalizePath(outDir, mustWork = TRUE)
-svmlod <- if (length(args) >= 5) as.numeric(args[5]) else 3
-svrad <- if (length(args) >= 6) as.numeric(args[6]) else 20
-support <- if (length(args) >= 7) as.integer(args[7]) else 50
-seed <- if (length(args) >= 8) as.integer(args[8]) else 2026L
-set.seed(seed)
+# Stage05, single quantitative trait. Read the pruned panel and aligned table.
+# Check the number of retained samples and the final hits in blupmrllm_audit.json.
+args <- commandArgs(trailingOnly=TRUE)
+if (length(args) != 9) stop("Expected: model.R panel traits.tsv trait raw_dir max_snps lod radius_kb seed")
+source(args[1])
+prefix <- args[2]
+trait <- args[4]
+out <- args[5]
+limit <- as.integer(args[6])
+lod <- as.numeric(args[7])
+radius <- as.numeric(args[8])
+set.seed(as.integer(args[9]))
+if (!is.finite(lod) || lod <= 0 || !is.finite(radius) || radius < 0) stop("Invalid LOD or radius")
 
-setwd(outDir)
-BLUPmrMLM(fileGen = fileGen, filePhe = filePhe, fileKin = NULL, trait = 1, trait_NA = FALSE,
-          fileCov = NULL, PopStrType = NULL, dir = paste0(outDir, "/"), LDmove = TRUE,
-          svrad = svrad, svpal = 0.01, svmlod = svmlod, Calc_para = FALSE, Fixed_select = FALSE,
-          support.size = support, adequate_fit = TRUE, midresult.output = TRUE)
-cat("BLUPMRMLM_DONE\n")
+# The original input was A1 count minus one, with missing genotypes coded 0.
+bim <- data.table::fread(paste0(prefix, ".bim"), header=FALSE, colClasses=list(character=2))
+if (!nrow(bim) || nrow(bim) > limit) stop("Invalid pruned marker count")
+map <- data.frame(SNP=bim$V2, CHR=bim$V1, BP=bim$V4)
+bed <- BEDMatrix::BEDMatrix(prefix, simple_names=TRUE)
+phe <- data.table::fread(args[3], select=c("Taxa", trait), colClasses=list(character="Taxa"))
+if (!identical(rownames(bed), phe$Taxa) || !identical(colnames(bed), map$SNP)) {
+  stop("BLUPmrMLM sample or marker order differs from the panel")
+}
+use <- !is.na(phe[[trait]])
+y <- as.matrix(phe[[trait]][use])
+g <- as.matrix(bed[use, , drop=FALSE]) - 1
+g[is.na(g)] <- 0
+if (nrow(g) < 15 || any(!is.finite(y)) || var(y)[1] <= 0) stop("Invalid BLUP phenotype")
+cat(trait, "samples:", nrow(g), "markers:", ncol(g), "mrMLM:", as.character(packageVersion("mrMLM")), "\n")
+
+# Use the original mrMLM and gaston kernels for the full pruned scan.
+big <- bigmemory::as.big.matrix(g, type="double")
+kin <- mrMLM::Kbm(big@address)
+kin <- kin / mean(diag(kin))
+vc <- gaston::lmm.aireml(Y=y, X=matrix(1, nrow(g), 1), K=list(kin),
+                         EMsteps=3L, verbose=FALSE, get.P=TRUE)
+scan <- mrMLM::LMM_bm(big@address, vc$P, as.matrix(vc$Py), vc$tau)
+wald <- scan$snp_eff^2 / scan$var_snp
+p <- as.numeric(pchisq(wald, df=1, lower.tail=FALSE))
+if (length(p) != nrow(map) || !any(is.finite(p))) stop("Invalid BLUP marker statistics")
+p[is.na(p)] <- 1
+write.csv(data.frame(map, P=p), file.path(out, "intermediate.csv"), row.names=FALSE)
+
+# Adaptive abess selection per chromosome, then empirical Bayes and LOD tests.
+idx <- screen_markers(p, map$CHR, map$BP, radius)
+chosen <- idx[select_by_chr(g[, idx, drop=FALSE], map$CHR[idx], y)]
+hits <- blup_hits(y, g[, chosen, drop=FALSE], lod)
+stats <- map[chosen[hits$index], , drop=FALSE]
+# Match the reported precision of mrMLM's final association table.
+reported <- function(x) ifelse(abs(x) < 1e-4, signif(x, 5), round(x, 4))
+stats$Effect <- reported(hits$effect)
+stats$LOD <- reported(hits$lod)
+write.csv(stats, file.path(out, "final_results.csv"), row.names=FALSE)
+cat("BLUPMRMLM_DONE screened:", length(idx), "selected:", length(chosen), "hits:", nrow(stats), "\n")

@@ -2,6 +2,7 @@
 """Create one independent rice GWAS run, or execute just one numbered step."""
 import argparse
 import csv
+import hashlib
 import re
 import shutil
 import subprocess
@@ -9,7 +10,10 @@ from pathlib import Path
 
 import yaml
 
-from workflow.scripts.stage02.align_curated_phenotypes import number, read_unique
+from workflow.models import validate_models
+from workflow.scripts.stage02.align_curated_phenotypes import read_heritability, read_unique, trait_values
+from workflow.scripts.stage03.panel import check_panel
+from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 ROOT = Path(__file__).resolve().parent
 STEPS = [f"{i:02}" for i in range(15)]
@@ -30,70 +34,56 @@ def select_traits(table, selected):
     if any(any(c.isspace() for c in sid) for sid in rows):
         raise ValueError("Sample IDs cannot contain whitespace")
     for trait in traits:
-        values = {number(row[trait], f"{sid} {trait}") for sid, row in rows.items()}
-        if len(values - {None}) < 2:
-            raise ValueError(f"Missing or constant trait: {trait}")
+        trait_values(rows, rows, trait)
     return traits, rows
 
 
-def check_panel(panel, prefix, samples):
-    """Reuse only an explicitly selected, matching Stage 01/03 panel."""
-    geno = panel / "Stage01_GenotypeQC"
-    structure = panel / "Stage03_StructureLD"
-    required = [geno / "qc_metrics.json", geno / "03.variant_qc/variant_qc_stats.tsv"]
-    required.extend(geno / f"{prefix}.{suffix}" for suffix in (
-        "final_clean.bed", "final_clean.bim", "final_clean.fam", "final_clean.vcf.gz",
-        "final_clean.vcf.gz.tbi", "keep.vcf.gz", "keep.vcf.gz.tbi",
-        "ldprune_30k.bed", "ldprune_30k.bim", "ldprune_30k.fam"))
-    required.extend(structure / name for name in (
-        "covariates/pca_covariates.tsv", "covariates/q_emmax.txt", "covariates/q_gapit.tsv",
-        "covariates/q_gemma.txt", "covariates/q_rmvp.tsv", "admixture/sample_subpop.tsv",
-        "kinship/kinship.sXX.txt", "ld_decay/ld_decay.summary.tsv", "ldblock/global_ldblock.done"))
-    missing = [str(path) for path in required if not path.is_file() or path.stat().st_size == 0]
-    if missing:
-        raise ValueError("Missing or empty panel input(s): " + ", ".join(missing))
-    ids = [row.split()[1] for row in (geno / f"{prefix}.final_clean.fam").read_text().splitlines()]
-    pcs = read_unique(structure / "covariates/pca_covariates.tsv", "\t", "IID", ("PC1",))
-    subpop = read_unique(structure / "admixture/sample_subpop.tsv", "\t", "Sample", ("Subpop",))
-    if not ids or len(set(ids)) != len(ids) or not set(ids) == set(pcs) == set(subpop):
-        raise ValueError("FAM, PC and subpopulation sample IDs must match and be unique")
-    absent = set(ids) - samples.keys()
-    if absent:
-        raise ValueError(f"{len(absent)} panel samples absent. Keep their rows with NA phenotypes.")
-    with (structure / "kinship/kinship.sXX.txt").open() as stream:
-        sizes = [len(line.split()) for line in stream]
-    if sizes != [len(ids)] * len(ids):
-        raise ValueError("Kinship dimensions do not match FAM")
-
-
 def initialize(args, run):
+    if run.exists() or run.is_symlink():
+        raise FileExistsError(f"Run already exists: {run}. Choose another name.")
     traits, rows = select_traits(args.table, args.traits)
     total = len(traits) if args.study_size is None else args.study_size
     if total < len(traits):
         raise ValueError("Study size cannot be smaller than the number of selected traits")
     cfg = yaml.safe_load(args.site.read_text())
+    if not isinstance(cfg.get("prefix"), str) or not NAME.fullmatch(cfg["prefix"]):
+        raise ValueError("Use a filename prefix without directory components for the genotype panel")
     for section in ("runtime", "input"):
         for key, value in cfg[section].items():
             if isinstance(value, str) and value.startswith("~/"):
                 cfg[section][key] = str(Path(value).expanduser())
-    if cfg["models"].get("fast3_qei"):
-        raise ValueError("This entry accepts independent quantitative traits only. Disable fast3_qei.")
+    if "use_bpea" in cfg:
+        raise ValueError("Remove the legacy use_bpea setting. Use models.bpea or --bpea/--no-bpea.")
+    if args.bpea is not None:
+        cfg["models"]["bpea"] = args.bpea
+    validate_models(cfg)
+    limit = cfg["slurm"].get("max_threads")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("slurm.max_threads must be a positive integer or null")
     cfg["traits"].update(primary_trait=traits[0], gwas_traits=traits)
     cfg["consensus"]["study_wide_n_traits"] = total
-    cfg["models"]["bpea"] = args.bpea
     cfg.update(project_dir=str(ROOT), output_dir=str(run / "output"), log_dir=str(run / "log"),
                tmpdir=str(run / "tmp"), benchmark_dir=str(run / "benchmarks"),
                env_versions_file=str(run / "Stage00/env_versions.json"))
     cfg["input"]["traits_table"] = str(run / "input/traits.tsv")
     cfg["input"].pop("heritability_table", None)
     if args.heritability:
-        read_unique(args.heritability, ",", "output_col", ("H2",))
+        read_heritability(args.heritability, traits)
         cfg["input"]["heritability_table"] = str(run / "input/h2.csv")
     panel_source = args.panel or cfg.get("panel_dir")
     if panel_source:
         panel = Path(panel_source).expanduser().resolve()
-        check_panel(panel, cfg["prefix"], rows)
+        ids = check_panel(panel, cfg["prefix"], cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
+        absent = set(ids) - rows.keys()
+        if absent:
+            raise ValueError(f"{len(absent)} panel samples absent. Keep their rows with NA phenotypes.")
+        for trait in traits:
+            trait_values(rows, ids, trait)
+        cfg["input"].pop("vcf", None)
+        cfg["input"].pop("keep_samples_list", None)
         cfg["panel_dir"] = str(panel)
+    else:
+        cfg.pop("panel_dir", None)
     # Legacy tool commands use unquoted paths. Reject shell metacharacters early.
     for value in [ROOT, run, cfg.get("panel_dir", ""), *cfg["input"].values(), *cfg["runtime"].values()]:
         if str(value) and not re.fullmatch(r"[\w./+-]+", str(value)):
@@ -113,6 +103,7 @@ def initialize(args, run):
     (run / "config/config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
     print(f"{run} | samples={len(rows)} traits={len(traits)} study_size={total}")
     print("Selected:", ", ".join(traits))
+    print("Enabled:", ", ".join(k for k, v in cfg["models"].items() if v))
 
 
 def execute(args, run):
@@ -142,12 +133,22 @@ def execute(args, run):
         (run / "Stage00").mkdir()
         cmd = ["bash", str(ROOT / "env/check_env.sh"), str(config), "--out-json", cfg["env_versions_file"]]
     else:
+        if not args.dry_run:
+            if not Path(cfg["env_versions_file"]).is_file():
+                raise ValueError("Run Stage 00 and check its log first")
+            read_preflight(cfg["env_versions_file"], hashlib.sha256(config.read_bytes()).hexdigest(),
+                           cfg["models"]["bpea"])
+            if step in {"04", "05", "09", "11"}:
+                check_panel(Path(cfg.get("panel_dir", out)), cfg["prefix"],
+                            cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
         cmd = [cfg["runtime"]["snakemake_bin"], "-s", str(ROOT / "workflow/step.smk"),
-               "selected_step", "--config", "step=s" + step]
-        if args.local:
+               "selected_step", "--scheduler", "greedy", "--config", "step=s" + step]
+        if args.local is not None:
             cmd.extend(["--cores", str(args.local)])
         else:
             cmd.extend(["--profile", "profiles/cluster_generic"])
+            if cfg["slurm"].get("max_threads"):
+                cmd.extend(["--max-threads", str(cfg["slurm"]["max_threads"])])
         if args.dry_run:
             cmd.append("--dry-run")
     raise SystemExit(subprocess.run(cmd, cwd=run).returncode)
@@ -164,13 +165,16 @@ def main():
     init.add_argument("--panel", type=Path, help="Previous output directory containing Stage01 and Stage03")
     init.add_argument("--site", type=Path, default=ROOT / "config/config.yaml")
     init.add_argument("--heritability", type=Path, help="Optional CSV with output_col,H2")
-    init.add_argument("--bpea", action="store_true")
-    stage = commands.add_parser("step", help="Run one stage without scheduling earlier or later stages")
+    init.add_argument("--bpea", action=argparse.BooleanOptionalAction, default=None)
+    stage = commands.add_parser("step", allow_abbrev=False,
+                                help="Run one stage without scheduling earlier or later stages")
     stage.add_argument("name")
     stage.add_argument("step", choices=STEPS)
     stage.add_argument("--dry-run", action="store_true")
     stage.add_argument("--local", type=int, metavar="CORES", help="Run on this node without Slurm")
     args = parser.parse_args()
+    if args.command == "step" and args.local is not None and args.local < 1:
+        parser.error("--local requires a positive number of CPU cores")
     if not NAME.fullmatch(args.name):
         parser.error("Unsafe run name")
     run = ROOT / "runs" / args.name

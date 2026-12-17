@@ -29,7 +29,6 @@ rule s02_build_phenotypes:
     resources:
         mem_mb = 8000,
         runtime = 30,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail

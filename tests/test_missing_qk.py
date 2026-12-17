@@ -29,6 +29,16 @@ class CompleteCaseTest(unittest.TestCase):
         return audit.complete_case([], self.tmp, self.kin, self.cov, self.q,
                                    "Chr1__100", "A", "T", x, y)
 
+    def test_conditional_baseline_is_always_gemma(self):
+        path = self.tmp / "baseline.tsv"
+        qtls = [dict(CHR="1", QTL_ID="q", Start=1, End=50)]
+        gemma = "SNP\tCHR\tBP\tP\tMODEL\nx\t1\t10\t0.05\tgemma_lmm\n"
+        path.write_text(gemma)
+        self.assertEqual(cond.load_gemma_baseline(path, qtls, 0)["q"], ("x", 0.05))
+        path.write_text(gemma + "y\t1\t20\t0.001\trmvp_mlm\n")
+        with self.assertRaisesRegex(ValueError, "gemma_lmm"):
+            cond.load_gemma_baseline(path, qtls, 0)
+
     def test_non_estimable_returns_na(self):
         for x in (self.group, np.zeros(200)):
             self.assertEqual(self.fit(x, self.y), (200, "NOT_ESTIMABLE", "NA", "NA", "NA"))

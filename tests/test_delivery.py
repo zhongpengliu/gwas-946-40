@@ -67,6 +67,33 @@ class TestDelivery(unittest.TestCase):
         a, b = table(d / "top")
         self.assertEqual((a["Dim1"], b["Dim1"], b["Max_PIP"]), ("1", "0", "NA"))
         self.assertEqual(a["MAGMA_FDR"], "NA")
+        self.assertEqual((a["Func_Var_MLM_P"], a["Func_Var_Status"]), ("NA", "NO_VARIANTS"))
+
+    def test_functional_variant_p_one_and_missing_are_distinct(self):
+        d = self.d
+        (d / "windows").write_text("name\tQTL_ID\tchrom\tstart\tend\nw\tq\t1\t1\t500\n")
+        (d / "genes").write_text("".join(
+            f"Chr1\t.\tgene\t{i}\t{i+10}\t.\t+\t.\tID=G{i}\n" for i in (10, 30, 50)))
+        (d / "susie_summary.json").write_text('[{"window":"w","status":"NO_DATA"}]')
+        (d / "pip").write_text("window\tQTL_ID\tPIP\n")
+        (d / "ricepilaf_top_genes.tsv").write_text("name\tQTL_ID\trank\tGene\tcombined_score\n")
+        (d / "ann").write_text("".join(
+            f"Chr1\t{i}\ts{i}\tA\tT\t.\t.\tANN=T|missense|MODERATE|g|G{gene}\n"
+            for i, gene in [(10,10), (30,30), (50,50), (51,50)]))
+        def run(values):
+            (d / "mlm").write_text("SNP\tP\n" + values)
+            self.call("stage11/gene_triangulation.py", "--config", self.cfg, "--windows-tsv", "windows",
+                      "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "empty",
+                      "--ann-vcf", "ann", "--gwas-mlm", "mlm", "--ricepilaf-dir", ".",
+                      "--out-all", "all", "--out-top", "top")
+        run("s10\t1\ns50\t0.002\ns51\tNA\n")
+        rows = {r["Gene_ID"]: (r["Func_Var_MLM_P"], r["N_Func_P"], r["Func_Var_Status"], r["Dim3"])
+                for r in table(d / "top")}
+        self.assertEqual(rows["G10"], ("1.0000e+00", "1", "OK", "0"))
+        self.assertEqual(rows["G30"], ("NA", "0", "NO_VALID_P", "0"))
+        self.assertEqual(rows["G50"], ("2.0000e-03", "1", "PARTIAL", "1"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            run("s10\t1.2\n")
 
     def test_fdr_does_not_reward_invalid_tests(self):
         rows = {i: dict(QK_Net_Contrast_P=p, Hap_Test_Status=status) for i, (p, status) in
@@ -130,6 +157,12 @@ class TestDelivery(unittest.TestCase):
                       "--top-genes", "genes", "--depth-audit", "depth", "--complete-case", "cc",
                       "--cond-lmm", "cond", "--hap-contrasts", con, "--trait", t, "--out-md", report)
             self.assertIn("FAILED_GEMMA=1", report.read_text())
+            mf = json.loads((s12 / "run_manifest.json").read_text())
+            self.assertEqual(mf["pipeline_version"], "4.1.0")
+            self.assertIn("v4.1.0", report.read_text())
+            self.assertIn("计划性状数为 2", report.read_text())
+            self.assertNotIn("MAF >= 0.05", report.read_text())
+            self.assertNotIn("bpea", mf["enabled_models"])
         master = out / "ALL40_Master_QTL_Summary.no_bpea.tsv"
         self.call("stage12/aggregate_all_traits.py", "--traits-dir", out / "traits",
                   "--traits-csv", ",".join(self.traits), "--downstream-tag", "no_bpea",

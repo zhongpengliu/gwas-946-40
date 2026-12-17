@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from gwas import ROOT, initialize, select_traits
+from gwas import ROOT, initialize, select_traits, execute
 from workflow.scripts.stage10.run_ricepilaf_summary import chrom_to_nb
 from workflow.scripts.stage11.compare_candidates import shared_mask, write_pairs
 from workflow.scripts.stage11.validate_gene_haplotypes import test_contrast as contrast
@@ -24,17 +24,20 @@ class GeneralTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.table = self.root / "traits.tsv"
-        self.table.write_text("ID\tRootLength\tMass_BLUP\nS1\t1.2\t2\nS2\tNA\t4\nS3\t3\tNA\n")
+        self.table.write_text("ID\tRootLength\tMass_BLUP\nS1\t1.2\t2\nS2\tNA\t4\nS3\t3\tNA\n"
+                              + "".join(f"S{i}\t{i}\t{i*2}\n" for i in range(4, 17)))
 
-    def create(self, name, selected=None, total=None, panel=None):
+    def create(self, name, selected=None, total=None, panel=None, models=None, bpea=None, prefix="rice946"):
         run = self.root / name
         site = self.root / "site.yaml"
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
+        cfg["models"].update(models or {})
+        cfg["prefix"] = prefix
         cfg["runtime"]["host_python"] = sys.executable
         cfg["runtime"]["snakemake_bin"] = shutil.which("snakemake") or "snakemake"
         site.write_text(yaml.safe_dump(cfg))
         args = argparse.Namespace(site=site, table=self.table, traits=selected, study_size=total,
-                                  panel=panel, bpea=False, heritability=None)
+                                  panel=panel, bpea=bpea, heritability=None)
         initialize(args, run)
         return run
 
@@ -52,6 +55,17 @@ class GeneralTests(unittest.TestCase):
             self.assertEqual(config["input"]["traits_table"], str(run / "input/traits.tsv"))
         self.assertEqual((b / "input/traits.tsv").read_text().splitlines()[0], "Taxa\tMass_BLUP")
 
+    def test_model_contract_before_initialization(self):
+        for name, explicit, expected in [("default", None, True), ("off", False, False)]:
+            run = self.create(name, models={"bpea": True}, bpea=explicit)
+            cfg = yaml.safe_load((run / "config/config.yaml").read_text())
+            self.assertIs(cfg["models"]["bpea"], expected)
+        for key in ("gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "ricepilaf", "snpeff",
+                    "emmax", "typo_model"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.create("invalid", models={key: False})
+            self.assertFalse((self.root / "invalid").exists())
+
     def test_bad_tables(self):
         for content in ("ID\tA\tA\n", "ID\tA\nx\t1\nx\t2\n", "ID\tA\nx\t1\ny\t1\n",
                         "ID\t../T\nx\t1\ny\t2\n", "ID\tA\nx\t1\ny\tInf\n", "ID\tA\nx\t1\ny\n"):
@@ -64,11 +78,44 @@ class GeneralTests(unittest.TestCase):
             self.create("bad", panel=self.root)
         self.assertFalse((self.root / "bad").exists())
 
+    def test_controller_protects_existing_outputs_before_scheduling(self):
+        run = self.create("guard")
+        args = argparse.Namespace(step="02", dry_run=False, local=None)
+        with self.assertRaisesRegex(ValueError, "Stage 00"):
+            execute(args, run)
+        for step, dest in [("02", "Stage02_Phenotype"), ("05", "traits/Height/Stage05_MultiLocus_GWAS"),
+                           ("09", "traits/Mass/no_bpea/Stage09_FineMapping_Audit"),
+                           ("12", "AllTraits_Pipeline_Summary.no_bpea.tsv"),
+                           ("14", "AllTraits_Tier_Robustness.no_bpea.tsv")]:
+            path = run / "output" / dest
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("keep this result")
+            args.step = step
+            with self.subTest(step=step), self.assertRaisesRegex(ValueError, "Stage output exists"):
+                execute(args, run)
+            self.assertEqual(path.read_text(), "keep this result")
+        (run / "Stage00").mkdir()
+        args.step = "00"
+        with self.assertRaises(FileExistsError):
+            execute(args, run)
+
+    def test_genotype_prefix_cannot_escape_the_batch(self):
+        for prefix in ("../other", "/tmp/external", ".", "", "x y"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(ValueError, "prefix"):
+                self.create("invalid_prefix", prefix=prefix)
+            self.assertFalse((self.root / "invalid_prefix").exists())
+
+    def test_underpowered_trait_stops_before_run_creation(self):
+        self.table.write_text("ID\tMass\n" + "".join(f"S{i}\t{i}\n" for i in range(14)))
+        with self.assertRaisesRegex(ValueError, "Mass.*15"):
+            self.create("too_small")
+        self.assertFalse((self.root / "too_small").exists())
+
     @unittest.skipUnless(shutil.which("snakemake"), "needs Snakemake")
     def test_stage02_is_standalone(self):
         run = self.create("align")
         cmd = ["snakemake", "-s", str(ROOT / "workflow/step.smk"), "selected_step",
-               "--cores", "2", "--config", "step=s02"]
+               "--cores", "2", "--scheduler", "greedy", "--config", "step=s02"]
         def invoke():
             return subprocess.run(cmd, cwd=run, text=True, capture_output=True, timeout=60)
         result = invoke()
@@ -76,7 +123,7 @@ class GeneralTests(unittest.TestCase):
         self.assertFalse((run / "output/Stage01_GenotypeQC").exists())
         fam = run / "output/Stage01_GenotypeQC/rice946.final_clean.fam"
         fam.parent.mkdir(parents=True)
-        fam.write_text("F S3\nF S2\nF S1\n")
+        fam.write_text("F S3\nF S2\nF S1\n" + "".join(f"F S{i}\n" for i in range(4, 17)))
         result = invoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         clean = run / "output/Stage02_Phenotype/traits.clean.tsv"
@@ -105,6 +152,32 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(rows["g1", "given_peak"]["P"], "NA")
         b[:10] = "Untyped"
         self.assertEqual(shared_mask(np.ones(36, bool), a, b, 5).sum(), 24)
+
+    def test_single_other_group_is_not_a_conditional_test(self):
+        a = np.repeat(["Hap_1", "Hap_2"], 20)
+        b = np.repeat(["Hap_1", "Hap_2"], [36, 4])  # second group drops out
+        path = self.root / "pairs"
+        write_pairs(path, "Height", {"q": {"a": a, "b": b}},
+                    np.random.default_rng(3).normal(size=40), np.zeros((40, 0)),
+                    np.eye(40), 5, lambda _: ("s", np.arange(40) % 2), contrast)
+        with path.open() as f:
+            results = {r["Model"]: r for r in csv.DictReader(f, delimiter="\t") if r["Gene_ID"] == "a"}
+        for model in ("shared", "given_peak", "shared_peak_called"):
+            self.assertEqual(results[model]["Status"], "OK")
+        for model in ("given_other", "extra_given_other", "extra_given_other_and_peak"):
+            self.assertEqual(results[model]["Status"], "MONOMORPHIC_OTHER")
+            self.assertEqual(results[model]["N"], "36")
+            self.assertEqual(results[model]["P"], "NA")
+
+        # A constant peak already prevented the old joint test. Keep that diagnostic.
+        both = self.root / "joint"
+        write_pairs(both, "Height", {"q": {"a": a, "b": b}},
+                    np.random.default_rng(4).normal(size=40), np.zeros((40, 0)),
+                    np.eye(40), 5, lambda _: ("s", np.ones(40)), contrast)
+        with both.open() as f:
+            joint = next(r for r in csv.DictReader(f, delimiter="\t")
+                         if r["Gene_ID"] == "a" and r["Model"] == "extra_given_other_and_peak")
+        self.assertEqual(joint["Status"], "MONOMORPHIC_MARKER")
 
     def test_bh_denominator_includes_unavailable(self):
         rows = [dict(Hap_Test_Status=s, QK_Net_Contrast_P=p, BH_Planned="NA")

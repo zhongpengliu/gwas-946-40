@@ -1,5 +1,9 @@
 # Load only the selected stage. Missing upstream files cannot schedule other stages.
 configfile: "config/config.yaml"
+import sys
+sys.path.insert(0, config["project_dir"])
+from workflow.models import validate_models
+validate_models(config)
 include: "rules/common.smk"
 
 STEP = config["step"]
@@ -16,8 +20,11 @@ elif STEP == "s02":
 
 elif STEP == "s03":
     include: "rules/stage03_structure_ld.smk"
-    targets = [f"{S03_OUT}/covariates/pca_covariates.tsv", f"{S03_OUT}/admixture/sample_subpop.tsv",
-               f"{S03_OUT}/ld_decay/ld_decay.summary.tsv", f"{S03_OUT}/ldblock/global_ldblock.done"]
+    targets = [f"{S03_OUT}/covariates/pca_covariates.tsv", f"{S03_OUT}/kinship/kinship.ids.tsv",
+               f"{S03_OUT}/admixture/sample_subpop.tsv",
+               f"{S03_OUT}/ld_decay/ld_decay.summary.tsv"]
+    if M_SW["ldblockshow"]:
+        targets.append(f"{S03_OUT}/ldblock/global_ldblock.done")
 
 elif STEP == "s04":
     include: "rules/stage04_single_locus_lmm.smk"
@@ -46,9 +53,12 @@ elif STEP == "s08":
 
 elif STEP == "s09":
     include: "rules/stage09_statistical_finemap.smk"
-    targets = expand(f"{T_S09}/{{product}}", trait=GWAS_TRAITS, product=[
-        "susie_inf/susie_summary.json", "ldblock/ldblock_manifest.tsv",
-        "audit/complete_case_sensitivity.tsv", "conditional/conditional_lmm_summary.tsv"])
+    products = ["susie_inf/susie_summary.json", "audit/complete_case_sensitivity.tsv"]
+    if M_SW["ldblockshow"]:
+        products.append("ldblock/ldblock_manifest.tsv")
+    if M_SW["conditional_lmm"]:
+        products.append("conditional/conditional_lmm_summary.tsv")
+    targets = expand(f"{T_S09}/{{product}}", trait=GWAS_TRAITS, product=products)
 
 elif STEP == "s10":
     include: "rules/stage10_functional_multiomics.smk"

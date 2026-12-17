@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 05/06: Build Fast3VmrMLM / BLUPmrMLM phenotype CSV aligned to PLINK .fam order."""
+"""Stage 05/06: Build Fast3VmrMLM phenotype CSV aligned to PLINK .fam order."""
 from __future__ import annotations
 
 import csv

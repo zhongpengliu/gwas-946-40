@@ -97,7 +97,6 @@ fast3:
 blupmrllm:
   cri_lod: 3
   search_radius: 20
-  select_variable: 50
   n_threads: 32
 bpea:
   p1: 1.0e-05
@@ -133,7 +132,6 @@ finemapping:
   meansq: 1.0
   min_maf: 0.01
   n_threads: 16
-  enable_conditional_lmm: true
   conditional_tiers:
     - Tier 1
     - Tier 2
@@ -161,8 +159,32 @@ gene_prioritization:
   untyped_dp_cut: 2.0
   known_hd_genes: {}
 slurm:
-  partition: Low
-  account: liuzhongpeng
-  qos: user_liuzhongpeng_3171
-  exclude: comput3
+  max_threads: null  # 排队困难时可设为 8 等正整数，同时限制工具线程和子作业 CPU
+  # 留空使用账号默认值。固定 partition 时覆盖下方按分钟分区的选择。
+  account: ""
+  qos: ""
+  partition: ""
+  exclude: comput3,comput9,comput10
+  partitions:
+    240: Fast,Normal,Low
+    720: Normal,Low
+    14460: Low
+  # 仅已验证兼容的规则允许进入 fat 和另外两台计算节点。
+  extra_partition: fat
+  extra_exclude: comput3
+  extra_rules:
+    - s02_build_phenotypes
+    - s04_lambda_qc
+    - s05_fast3_qtn
+    - s05_blink
+    - s05_blupmrllm
+    - s06_bpea
+    - s06_remmax
+    - s08_build_qtl_consensus
+    - s09_susie_inf_finemap
+    - s10_ricepilaf_score
+    - s11_gene_prioritization
+    - s12_backfill_and_manifest
+    - s12_write_report
+    - s12_all_traits_summary
 downstream_tag: auto

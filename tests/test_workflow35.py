@@ -35,6 +35,43 @@ class WorkflowControllerTest(unittest.TestCase):
         return subprocess.run(["bash", str(ROOT / file), *args], cwd=self.d, env=self.env,
                               capture_output=True, text=True, check=check, timeout=30)
 
+    def test_stage_controller_cannot_lose_dry_run(self):
+        self.env["HOME"] = str(self.d)
+        bindir = self.d / "miniconda3/bin"
+        bindir.mkdir(parents=True)
+        stub = bindir / "python3"
+        stub.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        stub.chmod(0o700)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
+        run = self.shell("slurm/stage.sbatch", "demo", "04", "--dry-run")
+        self.assertEqual(run.stdout.splitlines(), ["gwas.py", "step", "demo", "04", "--dry-run"])
+        run = subprocess.run([sys.executable, ROOT / "gwas.py", "step", "not_a_run", "04", "--local", "0"],
+                             capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("positive", run.stderr)
+
+    def test_cluster_submission_uses_site_values_and_no_memory_flags(self):
+        profile = yaml.safe_load((self.d / "profiles/cluster_generic/config.yaml").read_text())
+        self.cfg["slurm"] = dict(account="my_account", qos="standard", partition="short", exclude="test3")
+        self.config.write_text(yaml.safe_dump(self.cfg))
+        fake = self.d / "sbatch"
+        fake.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        fake.chmod(0o700)
+        self.env["PATH"] = str(self.d) + os.pathsep + self.env["PATH"]
+        command = profile["cluster-generic-submit-cmd"]
+        self.assertNotIn("mem_mb", command)
+        import shlex
+        for key, value in (("threads", "8"), ("resources.runtime", "60"), ("rule", "s05_blink")):
+            command = command.replace("{" + key + "}", value)
+        result = subprocess.run(shlex.split(command) + ["job.sh"], cwd=self.d, env=self.env,
+                                check=True, text=True, capture_output=True)
+        for option in ("--account=my_account", "--qos=standard", "--partition=short", "--exclude=test3",
+                       "--cpus-per-task=8", "--time=60"):
+            self.assertIn(option, result.stdout.splitlines())
+        self.assertNotIn("--mem", result.stdout)
+        for path in (ROOT / "slurm").glob("*.sbatch"):
+            self.assertNotIn("--mem", path.read_text(), path.name)
+
     def test_bpea_mode_and_overrides_reach_controller(self):
         # Stub both external commands. The wrapper and argv handling are real.
         (self.d / "env/check_env.sh").write_text('echo "$@" > checked\n')
@@ -68,7 +105,9 @@ class WorkflowControllerTest(unittest.TestCase):
         # Stand in for the site-specific executables. The full gate still runs.
         stub = self.d / "singularity"
         stub.write_text(
-            '#!/bin/bash\nif [[ "$5" == gemma ]]; then echo "$GEMMA_MSG" >&2; exit "$GEMMA_RC"; fi\n'
+            '#!/bin/bash\nif [[ "$1" == --directory ]]; then\n'
+            '  [[ "$SCHED_OK" == yes ]] && echo ready > "$2/ready"\n  exit 0\nfi\n'
+            'if [[ "$5" == gemma ]]; then echo "$GEMMA_MSG" >&2; exit "$GEMMA_RC"; fi\n'
             'if [[ "$5" == emmax-kin-intel64 ]]; then yes "$(printf "1 %.0s" {1..32})" | head -32 > "${10}"; fi\n'
             'if [[ "$5" == emmax-intel64 ]]; then yes "snp 0 0 0.5" | head -100 > "${16}.ps"; fi\n'
             'echo "PKGS_OK= TRUE"\n'
@@ -89,6 +128,11 @@ class WorkflowControllerTest(unittest.TestCase):
         runtime.pop("bpea_bin", None)
         self.config.write_text(yaml.safe_dump(self.cfg))
         snapshot = self.d / "env.json"
+        self.env.update(GEMMA_RC="1", GEMMA_MSG="Usage: GEMMA -h", SCHED_OK="no")
+        failure = self.shell("env/check_env.sh", "--out-json", snapshot, check=False)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertRegex(failure.stdout, r"\[FAIL\]\s+host\.snakemake_job")
+        self.env["SCHED_OK"] = "yes"
         for rc, text, expected in [(1, "Usage: GEMMA -h", True),
                                    (127, "Usage: GEMMA -h", False),
                                    (1, "FATAL: gemma --version not found", False),
@@ -99,6 +143,14 @@ class WorkflowControllerTest(unittest.TestCase):
             status = json.loads(snapshot.read_text())
             self.assertEqual(status["status"], "PASS" if expected else "FAIL")
             self.assertFalse(status["use_bpea"])
+            self.assertIn("BLUPmrMLM", status["conda_envs"])
+        self.cfg["models"].update(fast3_qtn=False, blink=False, remmax=False)
+        self.config.write_text(yaml.safe_dump(self.cfg))
+        self.env.update(GEMMA_RC="1", GEMMA_MSG="Usage: GEMMA -h")
+        self.shell("env/check_env.sh", "--out-json", snapshot)
+        envs = json.loads(snapshot.read_text())["conda_envs"]
+        self.assertIn("BLUPmrMLM", envs)
+        self.assertTrue({"Fast3VmrMLM", "blink_gapit", "remmax_gmat"}.isdisjoint(envs))
 
     def test_preflight_snapshot_validation(self):
         f = self.d / "snapshot.json"
@@ -137,9 +189,8 @@ class WorkflowControllerTest(unittest.TestCase):
 
     def test_status_retries_are_bounded(self):
         # Stub commands in a temporary search path, regardless of local Slurm installation.
-        src = (ROOT / "profiles/cluster_generic/status.sh").read_text()
-        status = self.d / "status.sh"
-        status.write_text(src.replace("/opt/gridview/slurm/bin", str(self.d)))
+        status = ROOT / "profiles/cluster_generic/status.sh"
+        self.env["PATH"] = str(self.d) + os.pathsep + self.env["PATH"]
         for name, body in [("timeout", 'shift; exec "$@"'), ("squeue", "exit 1"), ("sacct", 'echo "$MOCK_STATE"'), ("sleep", "exit 0")]:
             exe = self.d / name
             exe.write_text("#!/bin/bash\n" + body + "\n")

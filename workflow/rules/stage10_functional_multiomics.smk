@@ -20,7 +20,6 @@ rule s10_snpeff_build_db:
     resources:
         mem_mb = 16000,
         runtime = 90,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail
@@ -55,7 +54,6 @@ rule s10_snpeff_annotate_tier12:
     resources:
         mem_mb = 16000,
         runtime = 120,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail
@@ -91,7 +89,6 @@ rule s10_ricepilaf_score:
     resources:
         mem_mb = 16000,
         runtime = 720,
-        cpus_per_task = config["ricepilaf"]["n_threads"],
     shell:
         r"""
         set -euo pipefail

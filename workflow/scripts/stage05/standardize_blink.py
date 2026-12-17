@@ -19,17 +19,20 @@ def main():
     parser.add_argument("--out-manht", required=True)
     parser.add_argument("--out-audit", required=True)
     args = parser.parse_args()
-    trait = re.compile(r"(?<![A-Za-z0-9])" + re.escape(args.trait) + r"(?![A-Za-z0-9])")
-    candidates = (p for p in args.raw.glob("*.csv")
-                  if re.search(r"GWAS[._]Results", p.name, re.I)
-                  and "blink" in p.name.lower() and trait.search(p.name)
-                  and not re.search(r"Filter[._]GWAS|StdErr", p.name, re.I))
-    files = sorted(candidates)
+    # Match the association table structure, without filtering words inside the trait.
+    result = re.compile(r"GAPIT\.Association\.GWAS[._]Results\.BLINK\."
+                        + re.escape(args.trait) + r"(?:\(.*)?\.csv")
+    files = sorted(p for p in args.raw.glob("*.csv") if result.fullmatch(p.name))
     # 仅使用本性状的 Kansas，缺失或有其他来源时停止，不回退到 NYC。
     stem = f"GAPIT.Association.GWAS_Results.BLINK.{args.trait}"
     raw = args.raw / f"{stem}(Kansas).csv"
     alternate = args.raw / f"{stem}(NYC).csv"
-    if files not in ([raw], [raw, alternate]):
+    primary = args.raw / f"BLINK.Kansas.{args.trait}.csv"
+    if primary.is_file():
+        if files:
+            raise ValueError(f"Mixed BLINK result sources for {args.trait}")
+        raw = primary
+    elif files not in ([raw], [raw, alternate]):
         raise ValueError(f"Expected Kansas with optional NYC for {args.trait}, found {files}")
     positions = {}
     scores = []
@@ -55,6 +58,8 @@ def main():
 
     n_panel, refs = check_panel(args.bim, positions)
     qc = json.loads(args.qc_json.read_text(encoding="utf-8"))
+    if raw == primary and n_panel != len(positions):
+        raise ValueError("Incomplete primary BLINK result")
     if not scores or n_panel != int(qc["panel30k_snps"]):
         raise ValueError("Empty BLINK output or panel size inconsistent with Stage 01")
     alpha = float(qc["bonf_alpha"])
@@ -80,6 +85,7 @@ def main():
     write_audit(args.out_audit, {"model": "blink", "raw_csv": str(raw), "trait": args.trait,
                                 "alternate_csv": str(alternate) if alternate in files else None,
                                 "selection": "Kansas",
+                                "source": "GAPIT_primary_return" if raw == primary else "GAPIT_Kansas_csv",
                                 "n_snps_30k": n_panel, "n_reported": len(positions),
                                 "n_valid": len(scores), "bonf_30k": threshold,
                                 "n_sig": n_sig, "pca_external_cv": True})

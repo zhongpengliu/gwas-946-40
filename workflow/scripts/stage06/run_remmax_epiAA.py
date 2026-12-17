@@ -69,7 +69,9 @@ def main():
     args.out_prefix.parent.mkdir(parents=True, exist_ok=True)
     # Some GMAT builds require a phenotype for every FAM member and exit
     # successfully if one is missing. Avoid consuming files from earlier runs.
-    with tempfile.TemporaryDirectory(dir=args.out_prefix.parent) as tmp:
+    # GMAT keeps file handles open. Use the node's scratch space so the shared
+    # filesystem cannot leave pending-unlink files in the output directory.
+    with tempfile.TemporaryDirectory(prefix="remmax-") as tmp:
         bed = str(Path(tmp) / "panel")
         # Remove variants that became monomorphic after phenotype subsetting.
         # Multiple-testing denominators still use the original panel size.

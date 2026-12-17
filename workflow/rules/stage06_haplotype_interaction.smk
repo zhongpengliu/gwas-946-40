@@ -30,7 +30,6 @@ if USE_BPEA:
         resources:
             mem_mb = 16000,
             runtime = 4320,
-            cpus_per_task = config["bpea"]["n_threads"],
         shell:
             r"""
             set -euo pipefail
@@ -75,7 +74,6 @@ if QEI_TARGET_TRAIT:
         resources:
             mem_mb = 64000,
             runtime = 1440,
-            cpus_per_task = config["fast3"]["n_threads"],
         shell:
             r"""
             set -euo pipefail
@@ -127,7 +125,6 @@ if M_SW.get("remmax", True):
         resources:
             mem_mb = 24000,
             runtime=720,
-            cpus_per_task = config["remmax"]["n_threads"],
         shell:
             r"""
             set -euo pipefail

@@ -1,30 +1,12 @@
-# Yazhou Slurm controller
+# v4.1.0 的 Slurm 提交方式
 
-Run from the project root named in `config/config.yaml`. Create `log/` before
-submission so Slurm can open the controller log. The bootstrap interpreter
-uses the site Python or `python3` and requires PyYAML. Override it with
-`GWAS_BOOTSTRAP_PYTHON` when needed.
+从仓库根目录逐阶段运行 [slurm/stage.sbatch](../../slurm/stage.sbatch)。00 执行环境检查，其他阶段由 Snakemake 仅读取所选阶段的规则。只想查看任务时，直接执行 `~/miniconda3/bin/python3 gwas.py step height_01 04 --dry-run`。通过 sbatch 传入 `--dry-run` 仍会创建一个主控作业，但不提交计算子作业。
 
-```bash
-mkdir -p log
-snakemake --profile profiles/cluster_generic -n --config use_bpea=false downstream_tag=v350_no_bpea -- all
-sbatch slurm/submit_pipeline.sbatch all --config use_bpea=false downstream_tag=v350_no_bpea
-```
+- 主控使用 Slurm 默认账号、分区和 QOS，申请 2 核，限时 12 小时。可在 sbatch 命令中显式改动主控参数。主控需要等所有子作业退出，时限应包含排队时间。
+- 子作业按本批 `config/config.yaml` 中的 slurm 选项申请。固定 partition 优先，其次按 runtime 分钟数选分区。仅 extra_rules 指定的规则可增加 extra_partition。迁移站点时核对分区表、排除节点、账号、QOS 以及 Slurm 的 PATH。
+- 主控与子作业都省略内存请求，未使用 `--mem=0`。规则里的 mem_mb 是 Snakemake 内部资源值，不传给 sbatch。站点可按 CPU 数量计算默认额度。省略内存参数不能保证作业会随用量扩容。用 `sacct -j 作业号 -o JobID,State,ReqMem,AllocCPUS,MaxRSS,Elapsed` 核对实际分配和用量。
+- `max_threads: null` 沿用各规则的线程数。若大作业长期等待，可在站点副本中设定每个子作业的上限，如 `max_threads: 8`，新建批次时加 `--site config/site.local.yaml`。减少 CPU 也可能减少默认内存额度。不要直接修改已初始化的批次。
+- 在单个计算节点内验证小数据时，可以使用 `sbatch --cpus-per-task=8 slurm/stage.sbatch height_01 04 --local 8`。此时 Snakemake 在主控的 8 核内执行该阶段，不再提交子作业。不要在登录节点直接执行耗时的本地计算。
+- Snakemake 采用 greedy 调度。查询状态遇到短暂的计费延迟会重试，持续查不到作业时停止并报错。检查主控的 `slurm-作业号.out`、批次内的 `log/slurm-*` 和阶段日志。
 
-Use `submit_pipeline_bpea.sbatch` and a distinct tag for the BPEA branch.
-Both launchers accept individual arguments or one quoted options string.
-The controller combines configuration groups and rejects conflicting values.
-Keep site paths and tools in `config/config.yaml` so the preflight and
-workflow use the same installation.
-
-The profile tracks dates, input lists, parameters, rule code and software
-environment metadata. A first run after an upgrade may include upstream work.
-Review the dry-run before submitting. Each submission writes a separate
-`Stage00_Env/env_versions.*.json` under the configured output root. Stage 12
-receives that file as an input, so its delivery and dependent summaries can
-refresh even if the scans are current. Direct Snakemake runs leave this field
-unrecorded unless given an explicit `env_versions_file` snapshot.
-
-The status helper tolerates short accounting delays and stops with a
-diagnostic after four inconclusive attempts. Verify scheduler records before
-resubmission if a controller loses contact with Slurm.
+旧版的 submit_pipeline 与 submit_pipeline_bpea 只用于历史复现。v4.1.0 的批次不使用这两个入口。

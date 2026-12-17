@@ -35,6 +35,17 @@ def number(value, context):
     return v
 
 
+def trait_values(rows, taxa, trait, discovery=True):
+    """Validate only the analysis samples. Other IDs cannot supply missing observations."""
+    values = [number(rows[s][trait], f"{s} {trait}") for s in taxa]
+    observed = [v for v in values if v is not None]
+    if len(set(observed)) < 2:
+        raise ValueError(f"Missing or constant trait: {trait}")
+    if discovery and len(observed) < 15:
+        raise ValueError(f"{trait}: {len(observed)} observed, MAGMA and SuSiE require at least 15")
+    return values, observed
+
+
 def read_unique(path, delimiter, key, required):
     records = {}
     with open(path, newline="", encoding="utf-8-sig") as fh:
@@ -54,12 +65,31 @@ def read_unique(path, delimiter, key, required):
     return records
 
 
+def read_heritability(path, traits):
+    rows = read_unique(path, ",", "output_col", ("H2",)) if path else {}
+    if path and not set(rows).intersection(traits):
+        raise SystemExit("No output_col in the heritability table matches the selected traits")
+    values = {}
+    for trait, row in rows.items():
+        h2 = number(row["H2"], f"{trait} H2")
+        if h2 is not None and not 0 <= h2 <= 1:
+            raise SystemExit(f"H2 outside [0,1] for {trait}: {h2}")
+        if row.get("source_type", "").strip() not in ("", "BLUP", "zBLUP", "SingleEnv", "External"):
+            raise SystemExit(f"Unknown source_type for {trait}")
+        values[trait] = h2
+    return rows, values
+
+
 def trait_audit(trait, n_valid, row, h2, qei):
-    blup = trait.endswith("BLUP")
-    source = "zBLUP" if trait.endswith("_zBLUP") else ("BLUP" if blup else "SingleEnv")
+    source = row.get("source_type", "").strip()
+    if not source:
+        if trait.endswith("BLUP"):
+            source = "zBLUP" if trait.endswith("_zBLUP") else "BLUP"
+        else:
+            source = "External" if h2 is not None else "SingleEnv"
     info = {"source_type": source, "n_valid": n_valid, "scope": "QEI_ONLY" if qei else "GWAS"}
-    if not blup or qei:
-        info["H2_status"] = "SINGLE_ENV_NA"
+    if source not in ("BLUP", "zBLUP") or qei:
+        info["H2_status"] = "EXTERNAL_UNVERIFIED" if h2 is not None else "SINGLE_ENV_NA"
         return info
 
     # These are upstream diagnostics, potentially from a larger pre-QC panel.
@@ -122,23 +152,17 @@ def main():
     absent = set(taxa) - rows.keys()
     if absent:
         raise SystemExit(f"{len(absent)} FAM samples absent from traits table: {sorted(absent)[:5]}")
-    herit = read_unique(args.heritability_table, ",", "output_col", ("H2",)) if args.heritability_table else {}
-    h2_map = {}
-    for t, row in herit.items():
-        v = number(row["H2"], f"{t} H2")
-        if v is not None and not 0 <= v <= 1:
-            raise SystemExit(f"H2 outside [0,1] for {t}: {v}")
-        h2_map[t] = v
+    herit, h2_map = read_heritability(args.heritability_table, traits)
 
     # Validate the post-QC subset before replacing any outputs.
     values = {}
     details = {}
     stats = ["phenotype\tn_non_missing\tn_missing\tmean\tsd\tmin\tmax\n"]
     for t in exported:
-        vals = [number(rows[s][t], f"{s} {t}") for s in taxa]
-        obs = [v for v in vals if v is not None]
-        if len(set(obs)) < 2:
-            raise SystemExit(f"Phenotype {t} is missing or constant on the QC panel")
+        try:
+            vals, obs = trait_values(rows, taxa, t, discovery=t in traits)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
         # Round-trip precision is needed for closely spaced BLUP estimates.
         values[t] = ["NA" if v is None else repr(v) for v in vals]
         stats.append(f"{t}\t{len(obs)}\t{len(vals)-len(obs)}\t{statistics.mean(obs)}\t"
@@ -150,7 +174,7 @@ def main():
         "n_traits": len(traits),
         "qei_only_traits": qei,
         "heritability_H2": "External_pre_QC_estimates" if args.heritability_table else "NOT_SUPPLIED",
-        "heritability_by_trait": {t: h2_map.get(t) if t.endswith("BLUP") else None for t in traits},
+        "heritability_by_trait": {t: h2_map.get(t) for t in traits},
         "phenotype_qc_by_trait": details,
         "shift_audit_status": "NOT_TESTED",
     }

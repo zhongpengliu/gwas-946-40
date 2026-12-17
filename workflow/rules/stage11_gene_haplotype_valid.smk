@@ -30,7 +30,6 @@ rule s11_gene_prioritization:
     resources:
         mem_mb = 16000,
         runtime = 90,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail
@@ -73,7 +72,6 @@ rule s11_haplotype_validation:
     resources:
         mem_mb = 16000,
         runtime = 90,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail

@@ -13,7 +13,6 @@ rule s14_audit_robustness:
     resources:
         mem_mb = 4000,
         runtime = 30,
-        cpus_per_task = 1,
     shell:
         r"""
         set -euo pipefail

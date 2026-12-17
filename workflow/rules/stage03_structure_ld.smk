@@ -31,12 +31,12 @@ rule s03_admixture_k:
     resources:
         mem_mb = 6000,
         runtime = 180,
-        cpus_per_task = 12,
     shell:
         r"""
         set -euo pipefail
         wdir="{S03_ADM}/work_k{wildcards.k}"
-        rm -rf "$wdir" && mkdir -p "$wdir" {S03_ADM} $(dirname {log})
+        mkdir -p {S03_ADM} $(dirname {log})
+        mkdir "$wdir"
         cd "$wdir"
         ln -sf {input.bed} {PRE}.ld_core.bed
         ln -sf {input.bim} {PRE}.ld_core.bim
@@ -72,7 +72,6 @@ rule s03_infer_subpop:
     resources:
         mem_mb = 8000,
         runtime = 60,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail
@@ -95,6 +94,7 @@ rule s03_kinship_and_pca:
         inferred_pop = f"{S03_ADM}/structure.inferred.pop",
     output:
         gemma_kin = f"{S03_KIN}/kinship.sXX.txt",
+        kin_ids = f"{S03_KIN}/kinship.ids.tsv",
         eigenvec = f"{S03_PCA}/plink_PCA.eigenvec",
         eigenval = f"{S03_PCA}/plink_PCA.eigenval",
         q_uni = f"{S03_PCA}/pca_covariates.tsv",
@@ -116,7 +116,6 @@ rule s03_kinship_and_pca:
     resources:
         mem_mb = 16000,
         runtime = 120,
-        cpus_per_task = 16,
     shell:
         r"""
         set -euo pipefail
@@ -124,12 +123,13 @@ rule s03_kinship_and_pca:
 
         # Standardized GEMMA kinship (-gk 2) on clean panel with dummy col6=1
         gk_dir="{S03_KIN}/gk_tmp"
-        mkdir -p "$gk_dir"
+        mkdir "$gk_dir"
         ln -sf {input.clean_bed} "$gk_dir/gk.bed"
         ln -sf {input.clean_bim} "$gk_dir/gk.bim"
         awk '{{print $1, $2, $3, $4, $5, 1}}' {input.clean_fam} > "$gk_dir/gk.fam"
         {SING} gemma -bfile "$gk_dir/gk" -gk 2 -miss {params.gemma_miss} -maf 0.01 -hwe 0 \
             -outdir {S03_KIN} -o kinship > {log} 2>&1
+        awk 'BEGIN{{OFS="\t"}} {{print $1,$2}}' "$gk_dir/gk.fam" > {output.kin_ids}
         rm -rf "$gk_dir"
 
         # Request the full spectrum: PC percentages need a whole-panel denominator.
@@ -170,7 +170,6 @@ rule s03_poplddecay:
     resources:
         mem_mb = 24000,
         runtime = 240,
-        cpus_per_task = 12,
     shell:
         r"""
         set -euo pipefail
@@ -198,7 +197,6 @@ rule s03_global_ldblock:
     resources:
         mem_mb = 12000,
         runtime = 60,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail

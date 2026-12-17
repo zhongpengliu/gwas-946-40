@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=r946_stage13
 #SBATCH --partition=Fast,Normal
-#SBATCH --account=liuzhongpeng
-#SBATCH --qos=user_liuzhongpeng_3171
 #SBATCH --exclude=comput3
 #SBATCH --cpus-per-task=16
-#SBATCH --mem=32G
 #SBATCH --time=02:00:00
 #SBATCH --output=log/stage13-%j.out
 #SBATCH --error=log/stage13-%j.err

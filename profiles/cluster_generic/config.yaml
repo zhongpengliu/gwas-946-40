@@ -1,4 +1,5 @@
 executor: cluster-generic
+scheduler: greedy
 jobs: 40
 cores: 198
 latency-wait: 60
@@ -8,12 +9,8 @@ keep-going: true
 printshellcmds: true
 
 default-resources:
-  slurm_partition: "Low"
-  slurm_account: "liuzhongpeng"
-  mem_mb: 32000
   runtime: 720
-  cpus_per_task: 8
 
-cluster-generic-submit-cmd: "bash profiles/cluster_generic/submit.sh {resources.mem_mb} {resources.cpus_per_task} {resources.runtime} {rule}"
+cluster-generic-submit-cmd: "python3 profiles/cluster_generic/submit.py {threads} {resources.runtime} {rule}"
 cluster-generic-status-cmd: "bash profiles/cluster_generic/status.sh"
-cluster-generic-cancel-cmd: "/opt/gridview/slurm/bin/scancel"
+cluster-generic-cancel-cmd: "scancel"

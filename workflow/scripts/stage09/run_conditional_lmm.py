@@ -92,7 +92,7 @@ def extract_snp_dosage_plink(bfile: str, snp: str, fam_iids: list[str], tmpd: Pa
 def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int) -> dict[str, tuple[str, float | None]]:
     """Compute same-model (GEMMA) baseline minimum P inside each QTL's local window [Start-pad, End+pad]."""
     out: dict[str, tuple[str, float | None]] = {q["QTL_ID"]: ("NA", None) for q in target_qtls}
-    if not gwas_path or not Path(gwas_path).is_file() or not target_qtls:
+    if not target_qtls:
         return out
     by_chr: dict[str, list[tuple[str, int, int]]] = {}
     for q in target_qtls:
@@ -103,7 +103,11 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
 
     with open(gwas_path, newline="", encoding="utf-8") as fh:
         rd = csv.DictReader(fh, delimiter="\t")
+        if not {"SNP", "CHR", "BP", "P", "MODEL"} <= set(rd.fieldnames or []):
+            raise ValueError("Incomplete gemma_lmm baseline table")
         for row in rd:
+            if row["MODEL"] != "gemma_lmm":
+                raise ValueError(f"Expected gemma_lmm baseline at line {rd.line_num}, got {row['MODEL']}")
             ch = str(row.get("CHR", "")).replace("Chr", "").replace("chr", "")
             if ch not in by_chr:
                 continue
@@ -172,7 +176,7 @@ def main():
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     fcfg = cfg.get("finemapping", {})
-    enable = fcfg.get("enable_conditional_lmm", True)
+    enable = cfg.get("models", {}).get("conditional_lmm", fcfg.get("enable_conditional_lmm", True))
     cond_tiers = set(fcfg.get("conditional_tiers", ["Tier 1", "Tier 2"]))
     local_pad = int(fcfg.get("conditional_local_pad_bp", 500000))
     scan_pad = max(local_pad, int(fcfg.get("conditional_scan_pad_bp", 1000000)))

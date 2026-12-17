@@ -5,7 +5,6 @@ set -euo pipefail
 jobid="${1:-}"
 jobid="${jobid%%;*}"
 if [[ ! "$jobid" =~ ^[0-9]+$ ]]; then echo "Invalid Slurm job id" >&2; exit 1; fi
-export PATH="/opt/gridview/slurm/bin:${PATH}"
 for cmd in timeout squeue sacct; do
     command -v "$cmd" >/dev/null || { echo "Missing scheduler tool: $cmd" >&2; exit 1; }
 done

@@ -63,6 +63,26 @@ class ConsensusTests(unittest.TestCase):
         self.assertIn("blink:NA", q["Model_Lead_r2"])
         self.assertEqual(q["Pass_StudyWide_Bonf"], "Yes")
 
+    def test_anchor_cannot_move_a_distant_gene_into_a_wide_qtl(self):
+        self.config["finemapping"]["conditional_anchors"] = [
+            dict(chrom="1", start=10000000, end=10000500),
+            dict(chrom="1", start=410000, end=410100)]
+        q = self.run_case()
+        with (self.tmp / "win").open() as f:
+            windows = list(csv.DictReader(f, delimiter="\t"))
+        self.assertTrue(any(int(w["start"]) <= 410000 <= int(w["end"]) for w in windows))
+        self.assertTrue(all(int(q["Start"]) <= int(w["start"]) <= int(w["end"]) <= int(q["End"])
+                            for w in windows))
+
+    def test_phenotyped_ld_is_a_separate_sensitivity_estimate(self):
+        self.phenotypes(n_missing=4)
+        q = self.run_case()
+        # 6 A1 homozygotes at both markers, 10 only at y, 20 at neither.
+        self.assertIn("blink:0.25", q["Model_Lead_r2_Pheno"])
+        self.assertIn("blink:36", q["Model_Lead_N_Pheno"])
+        self.assertIn("blink:NA", q["Model_Lead_r2"])
+        self.assertEqual(q["Evidence_Tier"], "Tier 2")
+
     def test_same_lead_and_lod_only_count_once(self):
         b = "x\t1\t200000\tNA\tblupmrllm\t8\n"
         q = self.run_case(b=b * 2)
@@ -201,7 +221,7 @@ class ConsensusTests(unittest.TestCase):
         (qei / "qei_hits.tsv").write_text("SNP\tCHR\tBP\tCLASS\tTarget_Trait\tQEI_Supported\tP\tSTAT\tSIGNIFICANCE\n"
                                            "x\t1\t200000\tQEI_Sheet\tT\tYes\t0.001\t8\t**\n")
         folder = out / "traits/T/no_bpea/Stage08_Consensus"
-        cmd = ["snakemake", "-s", str(ROOT / "Snakefile"), str(folder / "Master_QTL_Consensus.tsv"),
+        cmd = ["snakemake", "--scheduler", "greedy", "-s", str(ROOT / "Snakefile"), str(folder / "Master_QTL_Consensus.tsv"),
                "--cores", "1", "--allowed-rules", "s08_build_qtl_consensus"]
         res = subprocess.run(cmd, cwd=self.tmp, text=True, capture_output=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

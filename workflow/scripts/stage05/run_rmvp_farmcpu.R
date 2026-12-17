@@ -33,10 +33,12 @@ if (nzchar(precomp) && file.exists(file.path(precomp, "mvp.geno.desc"))) {
   phenotype <- data.frame(Taxa = ind_vec, Val = as.numeric(phe_raw[[tr]][idx]), stringsAsFactors = FALSE)
   colnames(phenotype) <- c("Taxa", tr)
 } else {
+  if (length(Sys.glob("mvp.geno.*")) || file.exists("mvp.phe")) {
+    stop("FarmCPU output already exists. Use a new batch.")
+  }
   vcf_file <- normalizePath(vcf_or_dir, mustWork = TRUE)
   phe_in <- file.path(out_dir, "rmvp_farmcpu_phe.tsv")
   fwrite(phe_raw[, c("Taxa", tr), with = FALSE], file = phe_in, sep = "\t", quote = FALSE, na = "NA")
-  if (file.exists("mvp.geno.desc")) unlink(c("mvp.geno.bin", "mvp.geno.desc", "mvp.geno.ind", "mvp.geno.map", "mvp.phe"))
   MVP.Data(fileVCF = vcf_file, filePhe = phe_in, fileKin = FALSE, filePC = FALSE, out = "mvp", ncpus = ncpus)
   genotype  <- attach.big.matrix("mvp.geno.desc")
   map       <- read.table("mvp.geno.map", header = TRUE, stringsAsFactors = FALSE)

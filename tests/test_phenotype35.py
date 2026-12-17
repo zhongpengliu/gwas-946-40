@@ -32,8 +32,9 @@ class PhenotypeTests(unittest.TestCase):
         self.fam = self.root / "clean.fam"
         self.table = self.root / "input.tsv"
         self.herit = self.root / "herit.csv"
-        self.fam.write_text("f S2\nf S1\n")
-        self.table.write_text("Taxa\tA_BLUP\tB\tEnv\nS1\t1.00000001\t3\t4\nS2\t1.00000002\t1\t5\n")
+        self.fam.write_text("f S2\nf S1\n" + "".join(f"f S{i}\n" for i in range(3, 16)))
+        self.table.write_text("Taxa\tA_BLUP\tB\tEnv\nS1\t1.00000001\t3\t4\nS2\t1.00000002\t1\t5\n"
+                              + "".join(f"S{i}\t{i}\t{i}\t{i}\n" for i in range(3, 16)))
         self.herit.write_text("output_col,H2\nA_BLUP,0.7111111\n")
 
     def stage02(self, traits="A_BLUP,B", extra=""):
@@ -43,6 +44,17 @@ class PhenotypeTests(unittest.TestCase):
         with patch.object(sys, "argv", args):
             align.main()
         return json.loads((self.out / "phenotype_audit.json").read_text())
+
+    def test_heritability_is_keyed_by_column_not_suffix(self):
+        self.herit.write_text("output_col,H2,source_type\nB,0.8,BLUP\nA_BLUP,0.5,SingleEnv\n")
+        audit = self.stage02()
+        self.assertEqual(audit["heritability_by_trait"], {"B": .8, "A_BLUP": .5})
+        info = audit["phenotype_qc_by_trait"]
+        self.assertEqual(info["B"]["source_type"], "BLUP")
+        self.assertEqual(info["A_BLUP"]["source_type"], "SingleEnv")
+        self.assertNotEqual(info["A_BLUP"]["H2_status"], "SINGLE_ENV_NA")
+        self.herit.write_text("output_col,H2\nB,0.8\n")
+        self.assertEqual(self.stage02()["heritability_by_trait"]["B"], .8)
 
     def test_pre_qc_only_counts_discovery_traits(self):
         keep = self.root / "keep"
@@ -71,11 +83,20 @@ class PhenotypeTests(unittest.TestCase):
         self.assertEqual(qc["B"]["H2_status"], "SINGLE_ENV_NA")
         self.assertEqual(qc["Env"]["scope"], "QEI_ONLY")
         rows = read(self.out / "traits.clean.tsv", "\t")
-        self.assertEqual([r["Taxa"] for r in rows], ["S2", "S1"])
-        self.assertEqual([float(r["A_BLUP"]) for r in rows], [1.00000002, 1.00000001])
-        self.assertEqual((self.out / "traits_by_name/trait.Env.txt").read_text(), "S2\t5.0\nS1\t4.0\n")
+        self.assertEqual([r["Taxa"] for r in rows], ["S2", "S1"] + [f"S{i}" for i in range(3, 16)])
+        self.assertEqual([float(r["A_BLUP"]) for r in rows[:2]], [1.00000002, 1.00000001])
+        self.assertEqual((self.out / "traits_by_name/trait.Env.txt").read_text(),
+                         "S2\t5.0\nS1\t4.0\n" + "".join(f"S{i}\t{i}.0\n" for i in range(3, 16)))
+
+    def test_low_post_qc_coverage(self):
+        self.fam.write_text("".join(f"f S{i}\n" for i in range(1,15)))
+        with self.assertRaisesRegex(SystemExit, "A_BLUP.*14.*15"):
+            self.stage02()
+        self.assertFalse(self.out.exists())
 
     def test_duplicate_and_invalid_phenotypes(self):
+        self.fam.write_text("f S2\nf S1\n")
+        self.herit.write_text("output_col,H2\nB,0.5\n")
         for text in ("Taxa\tB\nS1\t5\nS2\t7\nS1\t999\n", "Taxa\tB\tB\nS1\t1\t2\n",
                      "Taxa\tB\nS1\t1\n", "Taxa\tB\nS1\t2\nS2\t2\n",
                      "Taxa\tB\nS1\tNA\nS2\tNA\n", "Taxa\tB\nS1\tbad\nS2\t2\n"):

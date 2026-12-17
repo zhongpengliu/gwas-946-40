@@ -23,7 +23,6 @@ rule s04_emmax_prep:
     resources:
         mem_mb = 16000,
         runtime = 240,
-        cpus_per_task = 8,
     shell:
         r"""
         set -euo pipefail
@@ -63,7 +62,6 @@ rule s04_emmax_trait:
     resources:
         mem_mb = 8000,
         runtime=180,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail
@@ -118,13 +116,12 @@ rule s04_gemma_trait:
     resources:
         mem_mb = 12000,
         runtime=240,
-        cpus_per_task = 4,
     shell:
         r"""
         set -euo pipefail
         mkdir -p {S04_OUT}/gemma {S04_STD} $(dirname {log})
         tdir="{S04_OUT}/gemma/work_{wildcards.trait}"
-        rm -rf "$tdir" && mkdir -p "$tdir"
+        mkdir "$tdir"
         ln -sf {input.bed} "$tdir/geno.bed"
         ln -sf {input.bim} "$tdir/geno.bim"
         awk 'NR==FNR{{P[$1]=$2; next}} {{val=($2 in P)?P[$2]:"NA"; print $1, $2, $3, $4, $5, val}}' \
@@ -172,7 +169,6 @@ rule s04_rmvp_mlm_all_traits:
     resources:
         mem_mb = 42000,
         runtime=720,
-        cpus_per_task = 48,
     shell:
         r"""
         set -euo pipefail
@@ -217,7 +213,6 @@ rule s04_lambda_qc:
     resources:
         mem_mb = 8000,
         runtime = 60,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail
@@ -248,7 +243,6 @@ rule s04_plot_trait:
     resources:
         mem_mb = 16000,
         runtime = 60,
-        cpus_per_task = 2,
     shell:
         r"""
         set -euo pipefail

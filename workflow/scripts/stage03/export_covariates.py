@@ -7,6 +7,24 @@ import math
 from pathlib import Path
 
 
+def covariate_tables(fam_order, pcs_by_iid, num_pcs):
+    """Tool adapters are positional. Use the same definition to export and check them."""
+    cols = [f"PC{i}" for i in range(1, num_pcs + 1)]
+    tables = {"pca_covariates.tsv": [["FID", "IID", *cols]],
+              "q_emmax.txt": [], "q_gemma.txt": [],
+              "q_rmvp.tsv": [cols], "q_gapit.tsv": [["Taxa", *cols]]}
+    for fid, iid in fam_order:
+        pcs = pcs_by_iid[iid]
+        if len(pcs) != num_pcs or not all(math.isfinite(float(x)) for x in pcs):
+            raise ValueError(f"Expected {num_pcs} finite PCs for {iid}")
+        tables["pca_covariates.tsv"].append([fid, iid, *pcs])
+        tables["q_emmax.txt"].append([fid, iid, "1", *pcs])
+        tables["q_gemma.txt"].append(["1", *pcs])
+        tables["q_rmvp.tsv"].append(pcs)
+        tables["q_gapit.tsv"].append([iid, *pcs])
+    return tables
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--eigenvec", required=True)
@@ -45,35 +63,12 @@ def main():
         raise ValueError("PCA and clean FAM sample IDs differ")
     pcs_by_iid = {iid: pcs for iid, (_, pcs) in pcs_by_iid.items()}
 
-    pc_cols = [f"PC{i}" for i in range(1, args.num_pcs + 1)]
-
-    def write_atomic(fname: str, lines: list[str]):
-        target = out_dir / fname
-        tmp = out_dir / f"{fname}.tmp"
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        tmp.replace(target)
-
-    # 1. Unified human-readable Q matrix
-    uni = ["\t".join(["FID", "IID", *pc_cols])]
-    for fid, iid in fam_order:
-        uni.append("\t".join([fid, iid, *pcs_by_iid[iid]]))
-    write_atomic("pca_covariates.tsv", uni)
-
-    # 2. EMMAX format: FID IID 1 PC1..k (no header, intercept 1 required)
-    emx = ["\t".join([fid, iid, "1", *pcs_by_iid[iid]]) for fid, iid in fam_order]
-    write_atomic("q_emmax.txt", emx)
-
-    # 3. GEMMA format: 1 PC1..k (no IDs, no header, intercept 1 required)
-    gem = ["\t".join(["1", *pcs_by_iid[iid]]) for _, iid in fam_order]
-    write_atomic("q_gemma.txt", gem)
-
-    # 4. rMVP format: numeric PC1..k ONLY (no intercept 1, no Taxa; aligned to fam/vcf order)
-    rmvp = ["\t".join(pc_cols)] + ["\t".join(pcs_by_iid[iid]) for _, iid in fam_order]
-    write_atomic("q_rmvp.tsv", rmvp)
-
-    # 5. GAPIT format: Taxa PC1..k (header required, paired with PCA.total=0)
-    gapit = ["\t".join(["Taxa", *pc_cols])] + ["\t".join([iid, *pcs_by_iid[iid]]) for _, iid in fam_order]
-    write_atomic("q_gapit.tsv", gapit)
+    for name, rows in covariate_tables(fam_order, pcs_by_iid, args.num_pcs).items():
+        tmp = out_dir / f"{name}.tmp"
+        with tmp.open("w", encoding="utf-8") as stream:
+            for row in rows:
+                stream.write("\t".join(row) + "\n")
+        tmp.replace(out_dir / name)
 
     print(f"[Stage03 covariates] Exported unified Q + adapters n={len(fam_order)} k={args.num_pcs}")
 

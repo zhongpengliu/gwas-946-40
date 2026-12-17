@@ -5,7 +5,7 @@
 # ============================================================================
 set -euo pipefail
 
-bootstrap="${GWAS_BOOTSTRAP_PYTHON:-/public/home/liuzhongpeng/miniconda3/bin/python3}"
+bootstrap="${GWAS_BOOTSTRAP_PYTHON:-python3}"
 if [ ! -x "$bootstrap" ]; then bootstrap=python3; fi
 "$bootstrap" - "$@" << 'PY'
 import argparse
@@ -29,6 +29,7 @@ args = parser.parse_args()
 cfg_path = args.config.resolve()
 out_json = args.out_json
 cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+models = cfg["models"]
 mode = args.use_bpea or cfg.get("use_bpea", cfg["models"].get("bpea", False))
 use_bpea = str(mode).lower() in {"true", "yes", "1"}
 errors = []
@@ -91,15 +92,16 @@ if "vcf" in inp:
 # 2. Runtime binaries & repos
 rt = cfg.get("runtime", {})
 for k in ("sif", "snakemake_bin", "host_python", "host_plink", "host_rscript", "blink_rscript", "conda_sh", "bpea_bin", "ricepilaf_dir"):
-    if k == "bpea_bin" and not use_bpea:
+    if (k == "bpea_bin" and not use_bpea) or (k == "blink_rscript" and not models["blink"]):
         continue
     p = Path(rt.get(k, ''))
     ok = p.is_dir() if k == "ricepilaf_dir" else p.is_file()
     record("runtime", k, ok, str(p))
 susie_py = Path(rt["susie_inf_dir"]) / "susieinf" / "susieinf.py"
 record("runtime", "susieinf_py", susie_py.is_file(), str(susie_py))
-rlibs_dir = Path(rt["r_libs_dir"])
-record("runtime", "r_libs_dir", rlibs_dir.is_dir(), str(rlibs_dir))
+if models["blink"]:
+    rlibs_dir = Path(rt["r_libs_dir"])
+    record("runtime", "r_libs_dir", rlibs_dir.is_dir(), str(rlibs_dir))
 
 # 3. Host tool execution checks
 for label, cmd in [
@@ -118,6 +120,16 @@ for label, cmd in [
     record("host", label, ok and bool(line), line)
     versions["host_tools"][label] = line
 
+# A version banner does not exercise Snakemake's scheduler or job execution.
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+    snakefile = Path(tmp) / "Snakefile"
+    snakefile.write_text('rule probe:\n    output: "ready"\n    shell: "echo ready > {output}"\n')
+    ok, log = run_cmd([rt["snakemake_bin"], "--directory", tmp, "--snakefile", str(snakefile),
+                       "--cores", "1", "--scheduler", "greedy", "--executor", "local"])
+    marker = Path(tmp) / "ready"
+    ok = ok and marker.is_file() and marker.read_text().strip() == "ready"
+    record("host", "snakemake_job", ok, "greedy local probe" if ok else log[-600:])
+
 # 4. Singularity container checks
 sif = rt["sif"]
 bind = rt["singularity_bind"]
@@ -126,33 +138,34 @@ sing_prefix = ["singularity", "exec", "-B", bind, sif]
 import random
 import math
 rng = random.Random(350)
-with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
-    prefix = folder + "/demo"
-    with open(prefix+".tfam","w") as fam, open(prefix+".pheno","w") as ph:
-        for i in range(32):
-            print(i+1,i+1,0,0,1,-9,file=fam)
-            print(i+1,i+1,rng.random(),file=ph)
-    with open(prefix+".tped","w") as geno:
-        for j in range(100):
-            print(1,"rs"+str(j),0,j+1,*(rng.choice(["1 1","2 2"]) for _ in range(32)),file=geno)
-    for name, args, suffix, rows in [
-        ("emmax_kin", ["emmax-kin-intel64","-v","-d","10","-o",prefix+".kin",prefix], ".kin",32),
-        ("emmax", ["emmax-intel64","-v","-d","10","-t",prefix,"-p",prefix+".pheno","-k",prefix+".kin","-o",prefix], ".ps",100)
-    ]:
-        ok, out = run_cmd(sing_prefix + args)
-        result = Path(prefix+suffix)
-        lines = result.read_text().splitlines() if result.is_file() else []
-        try:
-            ok = ok and len(lines)==rows and all(
-                len(row.split())==32 and all(math.isfinite(float(x)) for x in row.split())
-                if name=="emmax_kin" else 0 <= float(row.split()[-1]) <= 1 for row in lines)
-        except (ValueError, IndexError):
-            ok = False
-        detail = f"synthetic test: {len(lines)}/{rows} rows"
-        if not ok:
-            detail += " " + out[:100] + " " + out[-300:]
-        record("container", name, ok, detail)
-        versions["container_tools"][name] = detail
+if models["emmax"]:
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+        prefix = folder + "/demo"
+        with open(prefix+".tfam","w") as fam, open(prefix+".pheno","w") as ph:
+            for i in range(32):
+                print(i+1,i+1,0,0,1,-9,file=fam)
+                print(i+1,i+1,rng.random(),file=ph)
+        with open(prefix+".tped","w") as geno:
+            for j in range(100):
+                print(1,"rs"+str(j),0,j+1,*(rng.choice(["1 1","2 2"]) for _ in range(32)),file=geno)
+        for name, args, suffix, rows in [
+            ("emmax_kin", ["emmax-kin-intel64","-v","-d","10","-o",prefix+".kin",prefix], ".kin",32),
+            ("emmax", ["emmax-intel64","-v","-d","10","-t",prefix,"-p",prefix+".pheno","-k",prefix+".kin","-o",prefix], ".ps",100)
+        ]:
+            ok, out = run_cmd(sing_prefix + args)
+            result = Path(prefix+suffix)
+            lines = result.read_text().splitlines() if result.is_file() else []
+            try:
+                ok = ok and len(lines)==rows and all(
+                    len(row.split())==32 and all(math.isfinite(float(x)) for x in row.split())
+                    if name=="emmax_kin" else 0 <= float(row.split()[-1]) <= 1 for row in lines)
+            except (ValueError, IndexError):
+                ok = False
+            detail = f"synthetic test: {len(lines)}/{rows} rows"
+            if not ok:
+                detail += " " + out[:100] + " " + out[-300:]
+            record("container", name, ok, detail)
+            versions["container_tools"][name] = detail
 
 for tool, cmd in [
     ("bcftools", sing_prefix + ["bcftools", "--version"]),
@@ -165,6 +178,10 @@ for tool, cmd in [
     ("snpEff", sing_prefix + ["java", "-jar", "/opt/snpEff/snpEff.jar", "-version"]),
     ("R_container", sing_prefix + ["Rscript", "-e", 'pkgs=c("rMVP","lme4","emmeans","data.table","ggplot2","CMplot","pophelper","car","RColorBrewer","scatterplot3d","gridExtra"); ok=all(sapply(pkgs, requireNamespace, quietly=TRUE)); cat("R=", R.version.string, "PKGS_OK=", ok, "\n"); quit(status=ifelse(ok,0,1))']),
 ]:
+    if tool == "LDBlockShow" and not models["ldblockshow"]:
+        continue
+    if cfg.get("panel_dir") and tool in ("admixture", "PopLDdecay"):
+        continue
     help_tool = tool.split("_")[0] if tool in ("admixture", "gemma", "emmax", "emmax_kin", "PopLDdecay", "LDBlockShow") else None
     ok, out = run_cmd(cmd, help_tool)
     first = " | ".join(l.strip() for l in out.splitlines()[:2] if l.strip()) if out else ""
@@ -175,13 +192,32 @@ for tool, cmd in [
 # 5. Conda environments & R/Python imports
 conda_sh = rt["conda_sh"]
 env_checks = [
-    ("blink_gapit", f'{rt["blink_rscript"]} -e \'.libPaths(c("{rt["r_libs_dir"]}", .libPaths())); ok=requireNamespace("GAPIT", quietly=TRUE) && requireNamespace("BEDMatrix", quietly=TRUE); cat("GAPIT_OK=", ok, "\n"); quit(status=ifelse(ok,0,1))\''),
-    ("Fast3VmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && export LD_LIBRARY_PATH="${{CONDA_PREFIX}}/lib/R/lib:${{CONDA_PREFIX}}/lib:${{LD_LIBRARY_PATH:-}}" && export LD_PRELOAD="${{CONDA_PREFIX}}/lib/libtbb.so.2" && Rscript -e \'library(Fast3VmrMLM); library(mrMLM); library(gaston); library(abess); cat("FAST3_MRMLM_OK=TRUE\n")\''),
+    ("blink_gapit", f'{rt["blink_rscript"]} -e \''
+        f'.libPaths(c("{rt["r_libs_dir"]}", .libPaths())); library(GAPIT); library(BEDMatrix); library(data.table); '
+        'stopifnot("Multi_iter" %in% names(formals(GAPIT))); cat("GAPIT_OK=", as.character(packageVersion("GAPIT")), "\\n")\''),
+    ("Fast3VmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && '
+        'export LD_LIBRARY_PATH="${CONDA_PREFIX}/lib/R/lib:${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH:-}" && '
+        'export LD_PRELOAD="${CONDA_PREFIX}/lib/libtbb.so.2" && '
+        'Rscript -e \'library(Fast3VmrMLM); cat("FAST3_OK=TRUE\\n")\''),
+    ("BLUPmrMLM", f'source "{conda_sh}" && conda activate {rt["fast3_conda_env"]} && '
+        'Rscript -e \'library(mrMLM); library(gaston); library(abess); library(BEDMatrix); library(data.table); '
+        'library(bigmemory); stopifnot(all(c("Kbm","LMM_bm","ebayes_EM") %in% getNamespaceExports("mrMLM"))); '
+        'cat("MRMLM_OK=", as.character(packageVersion("mrMLM")), "\\n")\''),
     ("remmax_gmat", f'source "{conda_sh}" && conda activate {rt["remmax_conda_env"]} && python -c "import gmat, numpy; print(\x27GMAT_OK=\x27, getattr(gmat, \x27__version__\x27, \x27unreported\x27), \x27numpy=\x27, numpy.__version__)"'),
     ("ricepilaf", f'source "{conda_sh}" && conda activate {rt["ricepilaf_conda_env"]} && python -c "import pandas; print(\x27RICEPILAF_PY_OK=\x27, pandas.__version__)"'),
     ("HiTE_plotting", f'"{rt.get("hite_python", "/public/home/liuzhongpeng/miniconda3/envs/HiTE/bin/python")}" -c "import matplotlib, openpyxl, scipy, yaml, pandas; print(\x27HITE_PLOT_OK=\x27, matplotlib.__version__)"'),
 ]
 for ename, sh_cmd in env_checks:
+    if ename == "blink_gapit" and not models["blink"]:
+        continue
+    if ename == "BLUPmrMLM" and not models["blupmrllm"]:
+        continue
+    if ename == "Fast3VmrMLM" and not (models["fast3_qtn"] or models["fast3_qei"]):
+        continue
+    if ename == "remmax_gmat" and not models["remmax"]:
+        continue
+    if ename == "HiTE_plotting" and cfg.get("env_versions_file"):
+        continue  # only the historical publication scripts use this environment
     ok, out = run_cmd(["bash", "-c", sh_cmd])
     line = [l for l in out.splitlines() if "OK=" in l or "OK" in l]
     msg = line[-1] if line else (out.splitlines()[-1] if out else "")

@@ -2,6 +2,7 @@
 import csv
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,48 @@ class MultiLocusAdapters(unittest.TestCase):
         self.assertEqual((rows[0]["SNP"], rows[0]["P"]), ("y", "NA"))
         self.assertAlmostEqual(float((self.work / "manht").read_text().split()[-1]), 10 ** -0.4)
 
+    @unittest.skipUnless(shutil.which("Rscript"), "requires R")
+    def test_blup_zero_one_and_multiple_hits(self):
+        code = """
+        source(commandArgs(TRUE)[1])
+        set.seed(18)
+        g <- matrix(sample(-1:1, 240, replace=TRUE), nrow=80)
+        y <- as.matrix(3*g[,1] + 2*g[,2] + rnorm(80))
+        fit <- function(y, g) rep(1, ncol(g))
+        empty <- blup_hits(y, g, 1000, fit)
+        one <- blup_hits(y, g[,1,drop=FALSE], 3, fit)
+        many <- blup_hits(y, g, 3, fit)
+        stopifnot(nrow(empty) == 0, nrow(one) == 1, identical(many$index, 1:2))
+        expected <- length(y)/2 * log10(sum((y-mean(y))^2) / sum(resid(lm(y ~ g[,1]))^2))
+        stopifnot(isTRUE(all.equal(one$lod, expected, tolerance=1e-10)))
+        # A residual pass may only contribute a previously unselected marker.
+        rounds <- 0L
+        first <- function(y, g) {
+            rounds <<- rounds + 1L
+            c(3, rep(0, ncol(g)-1))
+        }
+        second <- blup_hits(y, g[,1:2,drop=FALSE], 3, first)
+        stopifnot(rounds == 2, identical(second$index, 1:2))
+        stopifnot(inherits(try(blup_hits(y, g, 3, function(y,g) rep(NA,3)),
+                               silent=TRUE), "try-error"))
+        """
+        result = subprocess.run(["Rscript", "--vanilla", "-e", code, SCRIPTS / "blup_model.R"],
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_blink_preserves_trait_tokens_and_rejects_unknown_source(self):
+        for trait in ("Height_StdErr", "Leaf_Filter_GWAS"):
+            options = ("--raw", ".", "--trait", trait, "--qc-json", "qc.json")
+            stem = f"GAPIT.Association.GWAS_Results.BLINK.{trait}"
+            raw = self.work / f"{stem}(Kansas).csv"
+            raw.write_text("SNP,Chromosome,Position,P.value\nx,1,100,0.01\n")
+            (self.work / f"{stem}_rep(Kansas).csv").write_text(raw.read_text())
+            rows, audit = self.adapter("blink", *options)
+            self.assertEqual(audit["trait"], trait)
+            self.assertEqual(rows[0]["SNP"], "x")
+            (self.work / f"{stem}(Unknown).csv").write_text(raw.read_text())
+            self.adapter("blink", *options, reject=True)
+
     def test_blink_uses_panel_not_output_count(self):
         options = ("--raw", ".", "--trait", "T", "--qc-json", "qc.json")
         raw = self.work / "GAPIT.Association.GWAS_Results.BLINK.T(Kansas).csv"
@@ -82,6 +125,16 @@ class MultiLocusAdapters(unittest.TestCase):
         rows, audit = self.adapter("blink", *options)
         self.assertEqual(audit["selection"], "Kansas")
         raw.unlink()
+        self.adapter("blink", *options, reject=True)
+
+    def test_blink_primary_return_with_zero_signals(self):
+        options = ("--raw", ".", "--trait", "Mass", "--qc-json", "qc.json")
+        primary = self.work / "BLINK.Kansas.Mass.csv"
+        primary.write_text("SNP,Chromosome,Position,P.value,effect\nx,1,100,0.9,1\ny,1,200,0.8,-1\n")
+        rows, audit = self.adapter("blink", *options)
+        self.assertEqual((rows, audit["selection"], audit["source"], audit["n_valid"]),
+                         ([], "Kansas", "GAPIT_primary_return", 2))
+        (self.work / "GAPIT.Association.GWAS_Results.BLINK.Mass(NYC).csv").write_text(primary.read_text())
         self.adapter("blink", *options, reject=True)
 
     def test_farmcpu_negative_p_and_conflicting_coordinates(self):

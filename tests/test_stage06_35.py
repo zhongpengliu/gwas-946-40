@@ -67,6 +67,7 @@ for fn, name in [(random_pair.random_pair, 'AA'), (random_pair.random_pairAD, 'A
             with self.assertRaisesRegex(RuntimeError, "exited early"):
                 runner.main()
             stub.assert_called_once()
+            self.assertNotEqual(Path(stub.call_args.args[0]).parent.parent, self.d / "raw")
 
     def test_annotated_exact_p_only_and_upper_bound(self):
         (self.d / "epiAA").write_text("snp_0 snp_1 p\n" + "0 1 1e-10\n" * 100)

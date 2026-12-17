@@ -470,7 +470,8 @@ def phenotype_summary(audit, trait, meta_h2):
 
 def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
     """Require all traits to share one Stage 12 mode and effective configuration."""
-    if manifest.get("config_sha256") != config_hash or manifest.get("pipeline_version") != "3.5.0":
+    version = manifest.get("pipeline_version")
+    if manifest.get("config_sha256") != config_hash or version not in {"3.5.0", "4.1.0"}:
         raise ValueError(f"Outdated Stage 12 run for {trait}. Check config and recompute using this version.")
     if manifest.get("trait") != trait or manifest.get("downstream_tag") != tag:
         raise ValueError(f"Stage 12 trait/tag mismatch for {trait} in {tag}")
@@ -486,7 +487,7 @@ def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
             not isinstance(snapshot, dict) or snapshot.get("status") != "PASS"
             or snapshot.get("config_sha256") != config_hash or snapshot.get("use_bpea") is not mode):
         raise ValueError(f"Stage 00 provenance mismatch for {trait}")
-    key = mode, effective
+    key = mode, effective, version
     if previous_run is not None and key != previous_run:
         raise ValueError(f"Mixed Stage 12 modes or effective configurations at {trait}")
     return key

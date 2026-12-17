@@ -15,9 +15,9 @@ from pathlib import Path
 import yaml
 
 if __package__:
-    from .trait_hit_qc import COUNT_FIELDS, count_variants, screen_hits
+    from .trait_hit_qc import COUNT_FIELDS, count_variants, dosage_r2, screen_hits
 else:
-    from trait_hit_qc import COUNT_FIELDS, count_variants, screen_hits
+    from trait_hit_qc import COUNT_FIELDS, count_variants, dosage_r2, screen_hits
 
 
 def parse_args():
@@ -241,17 +241,26 @@ def tier1_supported(n_bonf: int, n_peff: int, n_b: int) -> bool:
     return (n_bonf >= 1 or n_peff >= 2) and (n_b >= 1 or n_bonf >= 3)
 
 
-def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff):
+def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff, genotypes):
     """One lead per model, directly compared to the representative. Never chain LD."""
     rep = q["Rep_SNP"]
     rep_ok = bim_coords.get(rep) == (q["CHR"], q["Rep_BP"])
     linked = []
     details = []
+    subset_r2, subset_n, changes = [], [], []
     for model, lead in sorted(q["Leads"].items()):
         snp = lead["SNP"]
         r2 = None
+        n, observed = 0, None
         if rep_ok and bim_coords.get(snp) == (lead["CHR"], lead["BP"]):
             r2 = 1.0 if snp == rep else r2_map.get((rep, snp))
+            n, observed = dosage_r2(genotypes[rep]["observed_calls"], genotypes[snp]["observed_calls"])
+        subset_n.append(f"{model}:{n}")
+        subset_r2.append(f"{model}:{observed if observed is not None else 'NA'}")
+        if r2 is None or observed is None:
+            changes.append(f"{model}:NA")
+        elif (r2 >= min_r2) != (observed >= min_r2):
+            changes.append(f"{model}:CROSSED")
         if r2 is not None and min_r2 <= r2 <= 1:
             linked.append(lead)
         details.append(f"{model}:{r2}" if r2 is not None else f"{model}:NA")
@@ -260,6 +269,9 @@ def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff):
     q["N_Linked_CampA_Peff"] = sum(p < p_eff for p in a_p)
     q["N_Linked_CampB"] = len(linked) - len(a_p)
     q["Model_Lead_r2"] = "; ".join(details)
+    q["Model_Lead_r2_Pheno"] = "; ".join(subset_r2)
+    q["Model_Lead_N_Pheno"] = "; ".join(subset_n)
+    q["Lead_LD_Sensitivity"] = "; ".join(changes) or "STABLE"
     q["Tier1_Min_Lead_r2"] = min_r2
 
 
@@ -591,7 +603,7 @@ def main():
         else:
             q["Regional_Tier"] = "Tier 3"
 
-        audit_model_leads(q, r2_map, bim_coords, min_lead_r2, bonf_p, p_eff)
+        audit_model_leads(q, r2_map, bim_coords, min_lead_r2, bonf_p, p_eff, gt)
         q["Evidence_Tier"] = q["Regional_Tier"]
         if q["Regional_Tier"] == "Tier 1" and not tier1_supported(
             q["N_Linked_CampA_Bonf"], q["N_Linked_CampA_Peff"], q["N_Linked_CampB"]
@@ -643,6 +655,7 @@ def main():
         "CampA_Bonf_Models", "CampA_Peff_Models",
         "Regional_Tier", "N_Linked_CampA_Bonf", "N_Linked_CampA_Peff", "N_Linked_CampB",
         "Model_Lead_r2", "Tier1_Min_Lead_r2", "StudyWide_Model", "Primary_Model_Min_P",
+        "Model_Lead_r2_Pheno", "Model_Lead_N_Pheno", "Lead_LD_Sensitivity",
     ]
     m_tmp = Path(args.out_master + ".tmp")
     with m_tmp.open("w", encoding="utf-8") as fh:
@@ -690,12 +703,13 @@ def main():
         if (q["End"] - q["Start"]) <= max_win_bp:
             cand_ivs = [(q["Start"], q["End"], "full_qtl")]
         else:
-            # Slice sub-peaks +-100kb + configured anchor genes in chrom
-            sub = [(max(1, h["BP"] - seed_pad), h["BP"] + seed_pad) for h in q["Hits"]]
+            # Only intervals overlapping this QTL can seed its windows.
+            seeds = [(h["BP"], h["BP"]) for h in q["Hits"]]
             for anc in anchors_cfg:
                 if norm_chr(anc.get("chrom", "")) == ch:
-                    sub.append((max(1, int(anc["start"]) - seed_pad), int(anc["end"]) + seed_pad))
-            sub.sort()
+                    seeds.append((int(anc["start"]), int(anc["end"])))
+            sub = sorted((max(q["Start"], s - seed_pad), min(q["End"], e + seed_pad))
+                         for s, e in seeds if s <= q["End"] and e >= q["Start"])
             cand_ivs = []
             for s, e in sub:
                 if not cand_ivs or s > cand_ivs[-1][1] or (max(cand_ivs[-1][1], e) - cand_ivs[-1][0]) > max_win_bp:

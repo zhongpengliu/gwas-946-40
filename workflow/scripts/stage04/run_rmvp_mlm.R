@@ -26,8 +26,8 @@ setwd(out_dir)
 cmap <- fread(cmap_file, header = FALSE)
 chr_to_num <- setNames(as.character(cmap$V2), as.character(cmap$V1))
 
-if (file.exists("mvp.geno.desc")) {
-  unlink(c("mvp.geno.bin", "mvp.geno.desc", "mvp.geno.ind", "mvp.geno.map", "mvp.phe"))
+if (length(Sys.glob("mvp.geno.*")) || file.exists("mvp.phe")) {
+  stop("rMVP output already exists. Use a new batch.")
 }
 
 # Build rMVP phenotype input aligned strictly to traits.clean.tsv

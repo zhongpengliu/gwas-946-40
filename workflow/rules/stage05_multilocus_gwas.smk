@@ -38,7 +38,6 @@ if M_SW.get("rmvp_farmcpu", True):
         resources:
             mem_mb = 24000,
             runtime=240,
-            cpus_per_task = 32,
         shell:
             r"""
             set -euo pipefail
@@ -90,7 +89,6 @@ if M_SW.get("fast3_qtn", True):
         resources:
             mem_mb = 16000,
             runtime = 1440,
-            cpus_per_task = config["fast3"]["n_threads"],
         shell:
             r"""
             set -euo pipefail
@@ -143,7 +141,6 @@ if M_SW.get("blink", True):
         resources:
             mem_mb = 16000,
             runtime = 360,
-            cpus_per_task = 16,
         shell:
             r"""
             set -euo pipefail
@@ -164,8 +161,7 @@ if M_SW.get("blink", True):
 if M_SW.get("blupmrllm", True):
     rule s05_blupmrllm:
         input:
-            prep = f"{SCRIPTS}/stage05/prep_fast3_pheno.py",
-            numeric = f"{SCRIPTS}/stage05/prep_blup_num_geno.R",
+            model = f"{SCRIPTS}/stage05/blup_model.R",
             fit = f"{SCRIPTS}/stage05/run_blupmrmlm.R",
             standardize = f"{SCRIPTS}/stage05/standardize_blupmrllm.py",
             validation = f"{SCRIPTS}/stage05/stage05_io.py",
@@ -186,7 +182,6 @@ if M_SW.get("blupmrllm", True):
             max_snps = config["qc"]["panel30k_max_snps"],
             lod = config["blupmrllm"]["cri_lod"],
             rad = config["blupmrllm"]["search_radius"],
-            sel = config["blupmrllm"]["select_variable"],
             seed = SEED,
         log:
             f"{LOG_DIR}/stage05/s05_blupmrllm_{{trait}}.log",
@@ -196,24 +191,19 @@ if M_SW.get("blupmrllm", True):
         resources:
             mem_mb = 24000,
             runtime=120,
-            cpus_per_task = config["blupmrllm"]["n_threads"],
         shell:
             r"""
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
             raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
-            {HOST_PY} {input.prep:q} {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.raw.csv
-            tr -d '\r' < {params.outdir}/phe.raw.csv | awk -F, 'NR==1 || ($2!="" && $2!="NA" && $2!="NaN" && $2!="nan")' > {params.outdir}/phe.csv
             set +u
             source {CONDA_SH}
             conda activate {params.env}
             set -u
             export OMP_NUM_THREADS={threads}
-            Rscript {input.numeric:q} \
-                {S01_OUT}/{PRE}.ldprune_30k {params.outdir}/phe.csv {params.outdir}/geno_30k.num.csv {params.max_snps} > {log} 2>&1
             Rscript {input.fit:q} \
-                {params.outdir}/geno_30k.num.csv {params.outdir}/phe.csv "$raw" \
-                {threads} {params.lod} {params.rad} {params.sel} {params.seed} >> {log} 2>&1
+                {input.model:q} {S01_OUT}/{PRE}.ldprune_30k {input.phe:q} {wildcards.trait} "$raw" \
+                {params.max_snps} {params.lod} {params.rad} {params.seed} > {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --search-root "$raw" --bim {input.bim} --min-lod {params.lod} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
