@@ -88,6 +88,7 @@ sbatch slurm/stage.sbatch height_01 04
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
 - 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。Fast3 改用 HE 回归或达到迭代上限时，报告会提示复核。若软件直接代入 50% 遗传力（H2_DEFAULTED），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
 - Stage11 的 `MONOMORPHIC_OTHER` 表示共同样本中对照只剩一组。相应条件检验 P 为 NA，只能解读不含该对照的基线。
+- Stage12 图 2 和图 3 按区间和基因分别展示。条目较多时，PNG 预览第一页，PDF 包含所有页。图 3 的点为各组实测均值，括号里是人数。比较调整群体结构和亲缘关系后的关联请查 `Top_Gene_Haplotype_Contrasts.tsv`。
 - Stage13 的 `N_High_Mod` 为功能变异数，`N_Func_P` 为有有效 P 值的变异数。`Func_Var_Status` 区分 NO_VARIANTS、NO_VALID_P、PARTIAL 和 OK。只有确实观察到的 P 值才参与取最小值。
 - `Top_Candidate_Genes_Per_QTL.tsv` 按既有多维证据排序。默认每个入选 QTL 最多取 3 个非 TE 基因。`Top_Gene_Haplotype_Contrasts.tsv` 检验每个入选基因，性状内 BH 仅使用可检验的 P 值。失败原因保留在状态列。
 - `Candidate_Pairs.tsv` 比较同一区间内的候选。共同样本必须通过两边的分组要求，少于阈值的组反复剔除直至稳定。`shared` 和 `given_other` 分别对应同样本基线和控制另一基因。完整检验遇到共线性保留 `PARTIAL_ALIAS`。`extra_given_other` 只检验剩余可估计维度。检查样本数和自由度后再解释。

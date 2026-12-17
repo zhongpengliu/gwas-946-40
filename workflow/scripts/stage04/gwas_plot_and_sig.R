@@ -13,14 +13,20 @@ dir.create(dirname(prefix), recursive = TRUE, showWarnings = FALSE)
 chisq <- qchisq(plot_df$P, df = 1, lower.tail = FALSE)
 lam <- median(chisq, na.rm = TRUE) / qchisq(0.5, df = 1)
 
-png(paste0(prefix, "_manhattan.png"), width = 1200, height = 520, res = 120)
+# CMplot draws on our PNG device. Reserve room for the rotated axis title.
+plot_margin <- c(5, 6, 3, 2)
+png(paste0(prefix, "_manhattan.png"), width = 1440, height = 620, res = 120)
+par(mar = plot_margin)
 CMplot(plot_df, plot.type = "m", type = "p", LOG10 = TRUE, col = c("blue4", "orange3"),
+       mar = plot_margin, lab.cex = 1.1,
        cex = 0.35, threshold = c(bonf_cut, sugg_cut), threshold.col = c("red", "grey30"),
        threshold.lty = c(1, 2), amplify = TRUE, signal.col = c("red", "dodgerblue3"),
        file.output = FALSE, verbose = FALSE)
 dev.off()
 
-png(paste0(prefix, "_qq.png"), width = 540, height = 540, res = 120)
+png(paste0(prefix, "_qq.png"), width = 720, height = 720, res = 120)
+par(mar = plot_margin)
 CMplot(plot_df, plot.type = "q", box = TRUE, conf.int = TRUE, threshold.col = "red",
+       mar = plot_margin, lab.cex = 1.1, main.cex = 1.25,
        main = sprintf("QQ (lambda = %.3f)", lam), file.output = FALSE, verbose = FALSE)
 dev.off()

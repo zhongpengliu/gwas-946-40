@@ -167,7 +167,7 @@ if models["emmax"]:
             record("container", name, ok, detail)
             versions["container_tools"][name] = detail
 
-packages = ["rMVP", "data.table", "ggplot2", "CMplot", "gridExtra"]
+packages = ["rMVP", "data.table", "ggplot2", "CMplot"]
 if not cfg.get("panel_dir"):
     packages.extend(["pophelper", "RColorBrewer"])
 r_check = (f'pkgs=c({",".join(map(json.dumps, packages))}); '

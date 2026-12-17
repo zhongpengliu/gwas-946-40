@@ -1,4 +1,4 @@
-"""Regression for NA PIPs and missing MAGMA P values in the Stage 12 R figure."""
+"""Check missing evidence and repeated genes in the Stage 12 figures."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,11 +10,39 @@ PLOT = Path(__file__).resolve().parents[1] / "workflow/scripts/stage12/plot_publ
 
 
 @unittest.skipUnless(shutil.which("Rscript"), "requires Rscript")
-class TestMissingPIP(unittest.TestCase):
-    def test_missing_pip(self):
-        check = 'quit(status=as.integer(!all(sapply(c("data.table","ggplot2","gridExtra"), requireNamespace, quietly=TRUE))))'
+class TestStage12Figures(unittest.TestCase):
+    def setUp(self):
+        check = 'quit(status=as.integer(!all(sapply(c("data.table","ggplot2"), requireNamespace, quietly=TRUE))))'
         if subprocess.run(["Rscript", "-e", check]).returncode:
-            self.skipTest("requires data.table, ggplot2 and gridExtra")
+            self.skipTest("requires data.table and ggplot2")
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires pdftotext")
+    def test_same_gene_in_multiple_intervals_is_separate_and_all_pages_are_exported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            q = ["QTL_ID\tStart\tEnd\tN_CampA\tN_CampB\tEvidence_Tier\tQC_Flag\tCHR"]
+            g = ["QTL_ID\tKnown_Symbol\tGene_ID\tEvidence_Dimensions_Met\tMax_PIP\tMAGMA_P"]
+            h = ["QTL_ID\tGene_ID\tMean_Trait\tSubpop_Stratum\tHap_Group\tN"]
+            for i in range(1, 25):
+                q.append(f"Region{i:02d}\t100\t200\t2\t1\tTier 1\tPASS\t{1 + (i - 1) % 12}")
+                g.append(f"Region{i:02d}\tSymbol\tG0001\t1\t0.2\t0.01")
+                h.append(f"Region{i:02d}\tG0001\t{-i}\tAll\tHap_A\t14")
+            for name, lines in (("q", q), ("g", g), ("h", h)):
+                (d / name).write_text("\n".join(lines) + "\n")
+            trait = "Weight_" + "Environment_" * 6 + "Year2026"
+            subprocess.run(["Rscript", PLOT, "--qtl", "q", "--top-genes", "g", "--hap-strat", "h",
+                            "--trait", trait, "--out-dir", "fig"], cwd=d, check=True)
+            for number in (2, 3):
+                pdf, = (d / "fig").glob(f"Fig{number}_*.pdf")
+                text = subprocess.check_output(["pdftotext", str(pdf), "-"], text=True)
+                for i in range(1, 25):
+                    self.assertIn(f"Region{i:02d}", text)
+                self.assertEqual(text.count("G0001"), 24)
+                self.assertIn("Year2026", text)
+                self.assertGreater(text.count("\f"), 1)
+                self.assertTrue(pdf.with_suffix(".png").is_file())
+
+    def test_missing_pip(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / "q").write_text("QTL_ID\tStart\tEnd\tN_CampA\tN_CampB\tEvidence_Tier\tQC_Flag\tCHR\n"

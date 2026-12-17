@@ -74,7 +74,6 @@ rule s12_plot_figures:
         impl = f"{SCRIPTS}/stage12/plot_publication_figures.R",
         master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
-        pips = f"{T_S09}/susie_inf/susie_all_pips.tsv",
         strat_haps = f"{T_S12}/Top_Gene_Haplotypes_Stratified.tsv",
     output:
         fig1_png = f"{T_S12}/Fig1_Multimodel_Consensus.png",
@@ -99,7 +98,7 @@ rule s12_plot_figures:
         mkdir -p $(dirname {output.fig1_png}) $(dirname {log})
         {SING} Rscript {SCRIPTS}/stage12/plot_publication_figures.R \
             --qtl {input.master} --top-genes {input.top_genes} \
-            --susie-pips {input.pips} --hap-strat {input.strat_haps} \
+            --hap-strat {input.strat_haps} \
             --trait {wildcards.trait} \
             --out-dir $(dirname {output.fig1_png}) > {log} 2>&1
         """
