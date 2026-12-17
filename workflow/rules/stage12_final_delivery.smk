@@ -26,6 +26,9 @@ rule s12_backfill_and_manifest:
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
         qc_json = f"{S01_OUT}/qc_metrics.json",
         pheno_json = f"{S02_OUT}/phenotype_audit.json",
+        remmax_audit = f"{T_S06}/remmax/remmax_audit.json" if M_SW["remmax"] else [],
+        fast3_audit = f"{T_S05}/fast3_qtn/fast3_qtn_audit.json" if M_SW["fast3_qtn"] else [],
+        blup_audit = f"{T_S05}/blupmrllm/blupmrllm_audit.json" if M_SW["blupmrllm"] else [],
         lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
         ld_decay = f"{S03_OUT}/ld_decay/ld_decay.summary.tsv",
         global_blk = f"{S03_OUT}/ldblock/global_ldblock.done" if M_SW.get("ldblockshow", True) else [],
@@ -56,6 +59,8 @@ rule s12_backfill_and_manifest:
             --config {input.config_file} --master-qtl {input.master_qtl} \
             --top-genes {input.top_genes} --strat-haps {input.strat_haps} \
             --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
+            --remmax-audit "{input.remmax_audit}" --fast3-audit "{input.fast3_audit}" \
+            --blup-audit "{input.blup_audit}" \
             --lambda-qc {input.lambda_qc} --env-json {input.env_json:q} \
             --trait {wildcards.trait:q} --downstream-tag {params.downstream_tag:q} \
             --use-bpea {params.use_bpea} --effective-config-sha256 {params.effective_sha} \
@@ -141,6 +146,7 @@ rule s12_write_report:
 rule s12_all_traits_summary:
     input:
         impl = f"{SCRIPTS}/stage12/aggregate_all_traits.py",
+        manifests = expand(f"{T_S12}/run_manifest.json", trait=GWAS_TRAITS),
         masters = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Master_QTL_Consensus_with_Genes.tsv", trait=GWAS_TRAITS),
         top_genes = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Top_Candidate_Genes_Per_QTL.tsv", trait=GWAS_TRAITS),
         reports = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Final_Integrated_GWAS_Report.md", trait=GWAS_TRAITS),

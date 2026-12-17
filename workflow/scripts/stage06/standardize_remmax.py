@@ -76,12 +76,25 @@ def read_pairs(path, panel):
     return pairs
 
 
+def variance_fit(log):
+    """GMAT returns the last variance estimates even when it does not converge."""
+    verdicts = {"Variances converged.": "CONVERGED", "Variances not converged.": "NOT_CONVERGED"}
+    found = []
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            message = line.strip().removeprefix("INFO:root:").strip()
+            if message in verdicts:
+                found.append(verdicts[message])
+    return found[0] if len(found) == 1 else "UNVERIFIED"
+
+
 def main():
     p = argparse.ArgumentParser()
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--raw-dir", type=Path)
     source.add_argument("--annotated", type=Path)
     p.add_argument("--bim-30k", type=Path, required=True)
+    p.add_argument("--fit-log", type=Path, required=True, help="This trait's GMAT fit log")
     p.add_argument("--pheno", type=Path)
     p.add_argument("--fdr-alpha", type=float, default=0.05)
     p.add_argument("--exploratory-p", type=float, default=1.0e-8)
@@ -101,6 +114,8 @@ def main():
     m_pair = n_snps * (n_snps - 1) // 2
     bonf_pair = 0.05 / m_pair
     pairs = read_pairs(args.annotated, panel)
+    fit = variance_fit(args.fit_log)
+    usable = fit == "CONVERGED"
     # Conservative upper bounds: unreported pairs are assigned P=1.
     pairs.sort(key=lambda x: x["P"])
     bh_vals = [min(1.0, rec["P"] * (m_pair / (idx + 1))) for idx, rec in enumerate(pairs)]
@@ -112,25 +127,26 @@ def main():
     tmp = Path(str(out) + ".tmp")
     n_bonf = n_fdr = n_exp = 0
     with tmp.open("w", encoding="utf-8") as fh:
-        fh.write("SNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tEFF\tCHI\tP\tBH_FDR_FullSet\tSIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\n")
+        fh.write("SNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tEFF\tCHI\tP\tBH_FDR_FullSet\tSIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\tVARIANCE_FIT\n")
         for rec, fdr in zip(pairs, bh_vals):
-            s_bonf = "Yes" if rec["P"] < bonf_pair else "No"
-            s_fdr = "Yes" if fdr < args.fdr_alpha else "No"
-            s_exp = "Yes" if rec["P"] < args.exploratory_p else "No"
-            if s_bonf == "Yes":
-                n_bonf += 1
-            if s_fdr == "Yes":
-                n_fdr += 1
-            if s_exp == "Yes":
-                n_exp += 1
+            # Keep the diagnostics. Only a converged fit can support significance calls.
+            s_bonf = s_fdr = s_exp = "NA"
+            if usable:
+                s_bonf = "Yes" if rec["P"] < bonf_pair else "No"
+                s_fdr = "Yes" if fdr < args.fdr_alpha else "No"
+                s_exp = "Yes" if rec["P"] < args.exploratory_p else "No"
+                n_bonf += s_bonf == "Yes"
+                n_fdr += s_fdr == "Yes"
+                n_exp += s_exp == "Yes"
             fh.write(f"{rec['SNP1']}\t{rec['CHR1']}\t{rec['BP1']}\t{rec['SNP2']}\t{rec['CHR2']}\t{rec['BP2']}\t"
-                     f"{rec['EFF']}\t{rec['CHI']}\t{rec['P']:.17g}\t{fdr:.17g}\t{s_bonf}\t{s_fdr}\t{s_exp}\n")
+                     f"{rec['EFF']}\t{rec['CHI']}\t{rec['P']:.17g}\t{fdr:.17g}\t{s_bonf}\t{s_fdr}\t{s_exp}\t{fit}\n")
     tmp.replace(out)
 
     audit = {
         "model": "remmax_aa",
         "source_file": str(args.annotated),
-        "status": "OK" if pairs else "NO_REPORTED_PAIRS",
+        "variance_fit": fit,
+        "status": ("OK" if pairs else "NO_REPORTED_PAIRS") if usable else fit,
         "n_observed": len(args.pheno.read_text().splitlines()) if args.pheno else None,
         "bh_method": "upper bound with unreported pairs assigned P=1",
         "n_snps_30k": n_snps,
@@ -139,14 +155,17 @@ def main():
         "fdr_alpha": args.fdr_alpha,
         "exploratory_p": args.exploratory_p,
         "n_prefiltered_pairs": len(pairs),
-        "n_sig_bonf": n_bonf,
-        "n_sig_bh_fdr": n_fdr,
-        "n_exploratory_1e8": n_exp,
+        "n_sig_bonf": n_bonf if usable else None,
+        "n_sig_bh_fdr": n_fdr if usable else None,
+        "n_exploratory_1e8": n_exp if usable else None,
     }
     tmp_a = Path(args.out_audit + ".tmp")
     tmp_a.write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")
     tmp_a.replace(args.out_audit)
-    print(f"[Stage06 REMMAX] M_pair={m_pair:,} bonf={n_bonf} fdr={n_fdr} exp1e-8={n_exp}")
+    if usable:
+        print(f"[Stage06 REMMAX] {fit} M_pair={m_pair:,} bonf={n_bonf} fdr={n_fdr} exp1e-8={n_exp}")
+    else:
+        print(f"[Stage06 REMMAX WARN] {fit}. Retained {len(pairs)} diagnostic pairs. No interaction calls.")
 
 
 if __name__ == "__main__":

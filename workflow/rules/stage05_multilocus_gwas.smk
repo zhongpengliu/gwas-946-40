@@ -94,7 +94,7 @@ if M_SW.get("fast3_qtn", True):
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
             raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
-            {HOST_PY} {input.prep:q} {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.csv
+            {HOST_PY} {input.prep:q} {input.fam} {input.phe} {wildcards.trait} {params.outdir}/phe.csv > {log} 2>&1
             set +u
             source {CONDA_SH}
             conda activate {params.env}
@@ -102,9 +102,10 @@ if M_SW.get("fast3_qtn", True):
             export OMP_NUM_THREADS={threads}
             bash {input.wrapper:q} {input.fit:q} \
                 {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv "$raw" \
-                {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} > {log} 2>&1
+                {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} >> {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --outdir "$raw" --bim {input.bim} --min-lod {params.svmlod} \
+                --fit-log {log:q} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "FAST3_QTN_OK" > {output.done}
             """

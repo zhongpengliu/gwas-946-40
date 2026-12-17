@@ -70,17 +70,20 @@ for fn, name in [(random_pair.random_pair, 'AA'), (random_pair.random_pairAD, 'A
             self.assertNotEqual(Path(stub.call_args.args[0]).parent.parent, self.d / "raw")
 
     def test_annotated_exact_p_only_and_upper_bound(self):
+        (self.d / "fit.log").write_text("INFO:root:Variances converged.\n")
         (self.d / "epiAA").write_text("snp_0 snp_1 p\n" + "0 1 1e-10\n" * 100)
         ann = self.d / "epiAA.anno"
         header = "snp_0 snp0_chr snp0_ID snp0_bp snp_1 snp1_chr snp1_ID snp1_bp p_app p\n"
         ann.write_text(header + "0 1 x 100 1 1 y 200 1e-8 0.02\n")
-        args = ("--raw-dir", ".", "--bim-30k", "panel.bim", "--out-tsv", "pairs", "--out-audit", "audit")
+        args = ("--raw-dir", ".", "--bim-30k", "panel.bim", "--fit-log", "fit.log",
+                "--out-tsv", "pairs", "--out-audit", "audit")
         self.call("standardize_remmax.py", *args)
         with (self.d / "pairs").open() as fh:
             row, = csv.DictReader(fh, delimiter="\t")
         self.assertEqual((row["SNP1"], row["CHR1"], row["BP2"]), ("x", "1", "200"))
         self.assertAlmostEqual(float(row["BH_FDR_FullSet"]), 0.06)
         self.assertEqual(row["SIG_BH_FDR"], "No")
+        self.assertEqual(row["VARIANCE_FIT"], "CONVERGED")
         pair, = consensus.load_remmax(self.d / "pairs")
         self.assertEqual((pair["SNP1"], pair["BP2"]), ("x", 200))
         corrupt = (self.d / "pairs").read_text().replace("0.02", "-0.02")
@@ -92,6 +95,25 @@ for fn, name in [(random_pair.random_pair, 'AA'), (random_pair.random_pairAD, 'A
         self.assertEqual(json.loads((self.d / "audit").read_text())["status"], "NO_REPORTED_PAIRS")
         ann.unlink()
         self.call("standardize_remmax.py", *args, ok=False)
+
+    def test_unconfirmed_fit_retains_diagnostic_values_without_significance(self):
+        header = "SNP1 CHR1 BP1 SNP2 CHR2 BP2 P\n"
+        for msg, expected in [("INFO:root:Variances not converged.\n", "NOT_CONVERGED"),
+                              ("no verdict\n", "UNVERIFIED"),
+                              ("Variances not converged.\nVariances converged.\n", "UNVERIFIED")]:
+            with self.subTest(msg=msg):
+                (self.d / "raw.anno").write_text(header + "x 1 100 y 1 200 1e-15\n")
+                (self.d / "fit.log").write_text(msg)
+                self.call("standardize_remmax.py", "--annotated", "raw.anno", "--bim-30k", "panel.bim",
+                          "--fit-log", "fit.log", "--out-tsv", "pairs", "--out-audit", "audit")
+                audit = json.loads((self.d / "audit").read_text())
+                self.assertEqual((audit["variance_fit"], audit["status"]), (expected, expected))
+                self.assertIsNone(audit["n_sig_bonf"])
+                with (self.d / "pairs").open() as f:
+                    row, = csv.DictReader(f, delimiter="\t")
+                self.assertEqual(float(row["P"]), 1e-15)
+                self.assertEqual(row["VARIANCE_FIT"], expected)
+                self.assertEqual([row[k] for k in ("SIG_BONF", "SIG_BH_FDR", "EXPLORATORY_1E8")], ["NA"]*3)
 
     def test_bad_pairs_rejected(self):
         ann = self.d / "epiAA.anno"

@@ -1,10 +1,25 @@
 """One model contract for batch creation and the step-by-step workflow."""
+import json
+from pathlib import Path
 
 SINGLE_LOCUS = ("rmvp_mlm", "gemma_lmm", "emmax", "emmax_cov")
 MULTI_LOCUS = ("rmvp_farmcpu", "fast3_qtn", "blink", "blupmrllm")
 REQUIRED = {"gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff", "ricepilaf"}
 SUPPORTED = REQUIRED.union(SINGLE_LOCUS, MULTI_LOCUS,
                            {"bpea", "remmax", "fast3_qei", "conditional_lmm", "ldblockshow"})
+
+
+def remmax_fit(path):
+    """Read the fit decision even for a header-only interaction table."""
+    if not path:
+        return "DISABLED", 0
+    audit = json.loads(Path(path).read_text(encoding="utf-8"))
+    fit = audit.get("variance_fit")
+    n = audit.get("n_prefiltered_pairs")
+    if (audit.get("model") != "remmax_aa" or fit not in ("CONVERGED", "NOT_CONVERGED", "UNVERIFIED")
+            or type(n) is not int or n < 0):
+        raise ValueError(f"Invalid REMMAX fit audit: {path}")
+    return fit, n
 
 
 def validate_models(cfg):

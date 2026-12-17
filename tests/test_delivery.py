@@ -126,7 +126,14 @@ class TestDelivery(unittest.TestCase):
         hdr = "SNP\tCHR\tBP\tP\tMODEL\tSTAT\n"
         for key, model in (("a", "gemma_lmm"), ("b", "blink")):
             (d / key).write_text(hdr + f"x\t1\t200000\t1e-10\t{model}\t6\n")
+        (d / "pairs").write_text("SNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tP\tBH_FDR_FullSet\t"
+                                  "SIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\tVARIANCE_FIT\n")
+        (d / "remmax.json").write_text(json.dumps(dict(model="remmax_aa", variance_fit="NOT_CONVERGED",
+                                                       n_prefiltered_pairs=0)))
+        (d / "fast3.json").write_text(json.dumps(dict(model="fast3_qtn", fit_notes=["GAMMA_ITERATION_LIMIT"])))
+        (d / "blup.json").write_text(json.dumps(dict(model="blupmrllm", variance_fit="CONVERGED")))
         self.call("stage08/build_qtl_consensus.py", "--config", self.cfg, "--qc-json", qc,
+                  "--remmax", "pairs", "--remmax-audit", "remmax.json",
                   "--pheno-tsv", "phe", "--trait", self.traits[0], "--out-hit-qc", "hits",
                   "--var-stats", "stats", "--bfile", "geno", "--camp-a-sigs", "a",
                   "--camp-b-sigs", "b", "--out-master", "master", "--out-windows", "win",
@@ -155,6 +162,8 @@ class TestDelivery(unittest.TestCase):
                            f"{qid}\tG\tOK\t0.04\nAnchor\tother\tOK\t0.8\n")
             master = s12 / "Master_QTL_Consensus_with_Genes.tsv"
             self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg,
+                      "--remmax-audit", "remmax.json", "--fast3-audit", "fast3.json",
+                      "--blup-audit", "blup.json",
                       "--trait", t, "--downstream-tag", "no_bpea", "--use-bpea", "false", "--master-qtl",
                       "master", "--top-genes", "genes", "--strat-haps", "strat", "--qc-json", qc,
                       "--pheno-json", "ph", "--lambda-qc", "lambda", "--out-master", master,
@@ -165,7 +174,12 @@ class TestDelivery(unittest.TestCase):
                       "--top-genes", "genes", "--depth-audit", "depth", "--complete-case", "cc",
                       "--cond-lmm", "cond", "--hap-contrasts", con, "--trait", t, "--out-md", report)
             self.assertIn("FAILED_GEMMA=1", report.read_text())
+            self.assertIn("未收敛", report.read_text())
+            self.assertIn("GAMMA_ITERATION_LIMIT", report.read_text())
             mf = json.loads((s12 / "run_manifest.json").read_text())
+            self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
+            self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
+            self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT"])
             self.assertEqual(mf["pipeline_version"], "4.2.0")
             self.assertEqual(mf["magma_source_model"], "gemma_lmm")
             self.assertEqual(mf["susie_source_model"], "rmvp_mlm")
@@ -182,6 +196,10 @@ class TestDelivery(unittest.TestCase):
         self.call("stage12/aggregate_all_traits.py", "--traits-dir", out / "traits",
                   "--traits-csv", ",".join(self.traits), "--downstream-tag", "no_bpea",
                   "--out-qtl", master, "--out-summary", out / "AllTraits_Pipeline_Summary.no_bpea.tsv")
+        for summary in table(out / "AllTraits_Pipeline_Summary.no_bpea.tsv"):
+            self.assertEqual(summary["REMMAX_Fit"], "NOT_CONVERGED")
+            self.assertEqual(summary["BLUPmrMLM_Fit"], "CONVERGED")
+            self.assertEqual(summary["Fast3_Notes"], "GAMMA_ITERATION_LIMIT")
         robust = out / "AllTraits_Tier_Robustness.no_bpea.tsv"
         self.call("stage14/audit_robustness.py", "--master-qtl", master, "--lambda-qc", "lambda",
                   "--out-tsv", robust)

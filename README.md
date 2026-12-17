@@ -84,7 +84,9 @@ sbatch slurm/stage.sbatch height_01 04
 ## 如何读候选结果
 
 - Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
-- Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存全基因组扫描表。BLUPmrMLM 的 `intermediate.csv` 在 Status 列区分正常、单态、异常方差与异常效应。不可估计的 P 值为 NA，不参加筛选。
+- Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存扫描表。BLUPmrMLM 的 `intermediate.csv` 用 `Status` 区分正常、单态、异常方差与异常效应。不可估计的 P 值为 NA，不参加筛选。
+- 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
+- 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。Fast3 改用 HE 回归或达到迭代上限时，报告会提示复核。若软件直接代入 50% 遗传力（H2_DEFAULTED），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
 - Stage11 的 `MONOMORPHIC_OTHER` 表示共同样本中对照只剩一组。相应条件检验 P 为 NA，只能解读不含该对照的基线。
 - Stage13 的 `N_High_Mod` 为功能变异数，`N_Func_P` 为有有效 P 值的变异数。`Func_Var_Status` 区分 NO_VARIANTS、NO_VALID_P、PARTIAL 和 OK。只有确实观察到的 P 值才参与取最小值。
 - `Top_Candidate_Genes_Per_QTL.tsv` 按既有多维证据排序。默认每个入选 QTL 最多取 3 个非 TE 基因。`Top_Gene_Haplotype_Contrasts.tsv` 检验每个入选基因，性状内 BH 仅使用可检验的 P 值。失败原因保留在状态列。

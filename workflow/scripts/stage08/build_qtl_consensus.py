@@ -16,7 +16,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS
+from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS, remmax_fit
 
 
 if __package__:
@@ -40,6 +40,7 @@ def parse_args():
     p.add_argument("--bpea", default="")
     p.add_argument("--qei", default="")
     p.add_argument("--remmax", default="")
+    p.add_argument("--remmax-audit", default="")
     p.add_argument("--out-master", required=True)
     p.add_argument("--out-windows", required=True)
     p.add_argument("--out-bed", required=True)
@@ -148,23 +149,28 @@ def load_qei(path: str, trait: str):
     return hits
 
 
-def load_remmax(path: str):
+def load_remmax(path: str, fit="CONVERGED", expected_count=None):
     pairs, seen = [], set()
     flags = ("SIG_BONF", "SIG_BH_FDR", "EXPLORATORY_1E8")
-    cols = ("SNP1", "CHR1", "BP1", "SNP2", "CHR2", "BP2", "P", "BH_FDR_FullSet", *flags)
+    allowed = ("Yes", "No") if fit == "CONVERGED" else ("NA",)
+    cols = ("SNP1", "CHR1", "BP1", "SNP2", "CHR2", "BP2", "P", "BH_FDR_FullSet", "VARIANCE_FIT", *flags)
     for row in _stage06_rows(path, cols):
         pair = frozenset((row["SNP1"], row["SNP2"]))
         pv, fdr = float(row["P"]), float(row["BH_FDR_FullSet"])
         if (len(pair) != 2 or pair in seen or not 0 <= pv <= fdr <= 1
-                or any(row[key] not in ("Yes", "No") for key in flags)):
+                or row["VARIANCE_FIT"] != fit or any(row[key] not in allowed for key in flags)):
             raise ValueError(f"{path}: invalid or duplicate REMMAX pair {sorted(pair)}")
         seen.add(pair)
+        if fit != "CONVERGED":
+            continue
         pairs.append({
             "SNP1": row["SNP1"], "CHR1": row["CHR1"], "BP1": row["BP1"],
             "SNP2": row["SNP2"], "CHR2": row["CHR2"], "BP2": row["BP2"],
             "P": pv, "FDR": fdr, "SIG_BONF": row["SIG_BONF"],
             "SIG_BH_FDR": row["SIG_BH_FDR"], "EXP_1E8": row["EXPLORATORY_1E8"],
         })
+    if expected_count is not None and len(seen) != expected_count:
+        raise ValueError(f"{path}: REMMAX pair count disagrees with its audit")
     return pairs
 
 
@@ -360,7 +366,11 @@ def main():
     all_hits = camp_a_bonf + camp_a_sugg_keep + camp_b_raw
     bpea_ivs = load_bpea(args.bpea)
     qei_hits = load_qei(args.qei, args.trait)
-    remmax_pairs = load_remmax(args.remmax)
+    if bool(args.remmax) != bool(args.remmax_audit):
+        raise ValueError("Provide the REMMAX table and its fit audit together")
+    fit, n_pairs = remmax_fit(args.remmax_audit)
+    remmax_pairs = load_remmax(args.remmax, fit, n_pairs)
+    no_interaction = "No" if fit == "CONVERGED" else "NA"
 
     # Step 1a & 1b: seed +-100kb, union ONLY overlapping BPEA intervals
     raw_ivs = []
@@ -473,8 +483,9 @@ def main():
             "CampA_Peff_Models": ",".join(m_a_peff) or "None",
             "N_CampB": len(m_b), "CampB_Models": ",".join(m_b) or "None",
             "QEI_Hit": "Yes" if qei_match else "No",
-            "REMMAX_Epi_Hit": "Yes" if rem_strict else "No",
-            "REMMAX_Exploratory_1e8": "Yes" if rem_exp else "No",
+            "REMMAX_Fit": fit,
+            "REMMAX_Epi_Hit": "Yes" if rem_strict else no_interaction,
+            "REMMAX_Exploratory_1e8": "Yes" if rem_exp else no_interaction,
             "Model_Lead_SNPs": model_leads, "Leads": by_mod,
             "Hits": in_a + in_b, "Anchor_List": rem_strict,
         })
@@ -650,6 +661,7 @@ def main():
 
     env_cols = [f"MinP_{tr}" for tr in sorted(env_traits.keys())]
     audit_cols = [*COUNT_FIELDS,
+        "REMMAX_Fit",
         "CampA_Bonf_Models", "CampA_Peff_Models",
         "Regional_Tier", "N_Linked_CampA_Bonf", "N_Linked_CampA_Peff", "N_Linked_CampB",
         "Model_Lead_r2", "Tier1_Min_Lead_r2", "StudyWide_Model", "Primary_Model_Min_P",

@@ -9,6 +9,32 @@ import json
 from pathlib import Path
 
 
+def fit_summary(manifest):
+    """Report variance fit decisions even when the QTL table is empty."""
+    messages = []
+    labels = {"CONVERGED": "已收敛", "NOT_CONVERGED": "未收敛",
+              "UNVERIFIED": "无法核实收敛", "DISABLED": "未启用"}
+    for model, field in (("BLUPmrMLM", "blup_variance_fit"), ("REMMAX", "remmax_variance_fit")):
+        status = manifest[field]
+        message = f"- {model} 方差分量拟合{labels[status]}（{status}）。"
+        if status in ("NOT_CONVERGED", "UNVERIFIED"):
+            message += "本模型仅保留诊断结果，不能据此判断有无关联或互作。"
+        if model == "REMMAX" and status != "DISABLED":
+            message += f"原始筛选报告 {manifest['remmax_reported_pairs']} 对标记。"
+        messages.append(message + "\n")
+    notices = {
+        "HE_FALLBACK": "Fast3 改用 HE 回归，原因可能是 AI-REML 未收敛或方差分量很小。",
+        "H2_DEFAULTED": "HE 回归也未收敛，软件代入了 50% 遗传力。本模型的命中仅供诊断。",
+        "GAMMA_ITERATION_LIMIT": "方差比估计达到迭代上限，需复核仅由 Fast3 支持的信号。",
+    }
+    if "DISABLED" not in manifest["fast3_fit_notes"]:
+        messages.append("- Fast3 QTN 输入已减去该性状在有测值材料中的均值，保留原单位和缺失位置。\n")
+    for note in manifest["fast3_fit_notes"]:
+        if note != "DISABLED":
+            messages.append(f"- Fast3 提示（{note}）。{notices[note]}\n")
+    return messages
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--manifest", required=True)
@@ -69,7 +95,9 @@ def main():
                   f"其中本性状有测值的为 {info['excluded_observed']} 行。\n")
     if status in ("LEGACY_UNVERIFIED", "EXTERNAL_UNVERIFIED", "EXTERNAL_REVIEW", "MISSING_BLUP_H2"):
         md.append("- 请核对上游环境重叠、拟合收敛及奇异性记录。现有信息不足以确认跨环境稳定性。\n")
-    md.append(f"- 共识区间统计：**Tier 1 = `{tiers.get('Tier 1', 0)}`**、**Tier 2 = `{tiers.get('Tier 2', 0)}`**、**Tier 3（附表留档）= `{tiers.get('Tier 3', 0)}`**。\n")
+    md.extend(fit_summary(mf))
+    md.append(f"- 一级区间 {tiers.get('Tier 1', 0)} 个，二级区间 {tiers.get('Tier 2', 0)} 个，"
+              f"附表保留三级区间 {tiers.get('Tier 3', 0)} 个。\n")
     md.append(f"- 相对区域规则变级 {changed} 个。完整病例复核状态为 {counts(args.complete_case, 'CompleteCase_Status')}。\n")
     md.append(f"- 条件模型状态为 {counts(args.cond_lmm, 'Status')}。单倍型检验状态为 {counts(args.hap_contrasts, 'Hap_Test_Status')}。失败或不可估计的检验不可用作阴性证据。\n")
     md.append("- **声称边界**：Stage 08 仅界定哪些共识区间进入正文汇报（不直接等同于独立因果基因个数）；Stage 09 条件 LMM 仅作遗传敏感性诊断；Stage 11 仅给出区间内候选基因跟进优先级（`0–4 ★`）与分层效应参考，不替代基因功能敲除/转基因因果证明；低覆盖或过量缺失归为 `Untyped`。启用深度阈值时，已分型位置深度不完整归为 `Depth_Missing`。两者均不能证明基因缺失。\n\n")

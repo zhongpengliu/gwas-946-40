@@ -11,12 +11,14 @@ from stage05_io import check_panel, coordinate, number, one_file, write_lod_resu
 def marker_audit(path, bim):
     """Keep invalid tests visible, but never pass them into a final hit table."""
     statuses = {}
+    fits = set()
     coords = {}
     with path.open(newline="", encoding="utf-8-sig") as stream:
         source = csv.DictReader(stream)
-        if not {"SNP", "CHR", "BP", "P", "Status"} <= set(source.fieldnames or []):
-            raise ValueError("BLUP scan requires SNP, CHR, BP, P and Status")
+        if not {"SNP", "CHR", "BP", "P", "Status", "Variance_Fit"} <= set(source.fieldnames or []):
+            raise ValueError("BLUP scan requires SNP, CHR, BP, P, Status and Variance_Fit")
         for row in source:
+            fits.add(row["Variance_Fit"])
             marker, status = row["SNP"], row["Status"]
             if marker in statuses or status not in {"OK", "MONOMORPHIC", "INVALID_VARIANCE", "INVALID_EFFECT"}:
                 raise ValueError(f"Unexpected BLUP marker or status: {marker}, {status}")
@@ -28,7 +30,9 @@ def marker_audit(path, bim):
     count, _ = check_panel(bim, coords)
     if len(statuses) != count or "OK" not in statuses.values():
         raise ValueError("Incomplete or entirely invalid BLUP scan")
-    return statuses
+    if len(fits) != 1 or not fits <= {"CONVERGED", "NOT_CONVERGED", "UNVERIFIED"}:
+        raise ValueError("Missing or inconsistent BLUP variance fit")
+    return statuses, fits.pop()
 
 
 def main():
@@ -47,17 +51,20 @@ def main():
     final = one_file((p for p in files if "final" in p.name.lower() and "result" in p.name.lower()),
                      "BLUP final result CSV")
     audit = {"final_csv": str(final)}
+    eligible = True
     if args.original_mrmlm:
         audit["input_format"] = "NATIVE_MRMLM_NO_STATUS"
     else:
-        statuses = marker_audit(inter, args.bim)
+        statuses, fit = marker_audit(inter, args.bim)
+        eligible = fit == "CONVERGED"
+        audit["variance_fit"] = fit
         audit["marker_status"] = dict(Counter(statuses.values()))
         with final.open(newline="", encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
                 if statuses.get(row["SNP"]) != "OK":
                     raise ValueError(f"Non-estimable BLUP marker in final results: {row['SNP']}")
     with final.open(newline="", encoding="utf-8-sig") as f:
-        write_lod_results(args, "blupmrllm", csv.reader(f), inter, audit)
+        write_lod_results(args, "blupmrllm", csv.reader(f), inter, audit, eligible=eligible)
 
 
 if __name__ == "__main__":

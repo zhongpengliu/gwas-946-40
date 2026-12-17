@@ -71,9 +71,27 @@ def pick_q_sheet(names):
     return matches[0]
 
 
+def fit_notes(log):
+    """Fast3 can finish after changing estimators. Keep these notices with the trait."""
+    if log is None:
+        return ["NOT_RECORDED"]
+    text = log.read_text(encoding="utf-8", errors="replace")
+    if "FAST3_QTN_DONE" not in text:
+        raise ValueError("Incomplete Fast3 fit log")
+    notes = []
+    if "use HE regression to fit MLM" in text:
+        notes.append("HE_FALLBACK")
+    if "heritability was set to be 50%" in text:
+        notes.append("H2_DEFAULTED")
+    if "Iterations finished reach to" in text:
+        notes.append("GAMMA_ITERATION_LIMIT")
+    return notes
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--outdir", required=True, type=Path)
+    p.add_argument("--fit-log", type=Path)
     p.add_argument("--bim", required=True)
     p.add_argument("--min-lod", required=True, type=float)
     p.add_argument("--out-sig", required=True)
@@ -86,11 +104,13 @@ def main():
                     "Fast3 result workbook")
     sheets = read_xlsx_sheets(xlsx)
     qsheet = pick_q_sheet(list(sheets))
+    notes = fit_notes(args.fit_log)
     write_lod_results(args, "fast3_qtn", iter(sheets[qsheet]), mid, {
+        "fit_notes": notes,
         "xlsx": str(xlsx),
         "sheets": {k: max(0, len(v) - 1) for k, v in sheets.items()},
         "selected_q_sheet": qsheet,
-    })
+    }, eligible="H2_DEFAULTED" not in notes)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ rule s08_build_qtl_consensus:
         bpea = f"{T_S06}/bpea/qtl.intervals.tsv" if USE_BPEA else [],
         qei = lambda wc: f"{OUT}/Stage06_QEI/qei_hits.tsv" if wc.trait == QEI_TARGET_TRAIT else [],
         remmax = f"{T_S06}/remmax/epiAA_standardized.tsv" if M_SW.get("remmax", True) else [],
+        remmax_audit = f"{T_S06}/remmax/remmax_audit.json" if M_SW["remmax"] else [],
     output:
         hit_qc = f"{T_S08}/Candidate_Hit_QC.tsv",
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
@@ -52,6 +53,7 @@ rule s08_build_qtl_consensus:
             --bpea "{input.bpea}" \
             --qei "{input.qei}" \
             --remmax "{input.remmax}" \
+            --remmax-audit "{input.remmax_audit}" \
             --out-master {output.master} \
             --out-windows {output.windows} \
             --out-bed {output.bed} \

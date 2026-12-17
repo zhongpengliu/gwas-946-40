@@ -16,7 +16,7 @@ import yaml
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.models import validate_models
+from workflow.models import validate_models, remmax_fit
 
 
 def read_preflight(path, cfg_sha, use_bpea):
@@ -30,6 +30,28 @@ def read_preflight(path, cfg_sha, use_bpea):
     return snapshot
 
 
+def model_diagnostics(args, models):
+    for model, path in (("fast3_qtn", args.fast3_audit), ("blupmrllm", args.blup_audit),
+                        ("remmax", args.remmax_audit)):
+        if models[model] != bool(path):
+            raise ValueError(f"Model switch and fit audit disagree: {model}")
+    remmax, pair_count = remmax_fit(args.remmax_audit)
+    blup, notes = "DISABLED", ["DISABLED"]
+    if args.blup_audit:
+        audit = json.loads(Path(args.blup_audit).read_text())
+        blup = audit["variance_fit"]
+        if audit["model"] != "blupmrllm" or blup not in ("CONVERGED", "NOT_CONVERGED", "UNVERIFIED"):
+            raise ValueError("Invalid BLUPmrMLM fit audit")
+    if args.fast3_audit:
+        audit = json.loads(Path(args.fast3_audit).read_text())
+        notes = audit["fit_notes"]
+        allowed = {"GAMMA_ITERATION_LIMIT", "HE_FALLBACK", "H2_DEFAULTED"}
+        if audit["model"] != "fast3_qtn" or not isinstance(notes, list) or set(notes) - allowed:
+            raise ValueError("Invalid Fast3 fit audit")
+    return {"remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
+            "blup_variance_fit": blup, "fast3_fit_notes": notes}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
@@ -38,6 +60,9 @@ def main():
     p.add_argument("--strat-haps", required=True)
     p.add_argument("--qc-json", required=True)
     p.add_argument("--pheno-json", required=True)
+    p.add_argument("--remmax-audit", default="")
+    p.add_argument("--fast3-audit", default="")
+    p.add_argument("--blup-audit", default="")
     p.add_argument("--lambda-qc", required=True)
     p.add_argument("--env-json", nargs="?", const="", default="")
     p.add_argument("--trait", required=True)
@@ -62,6 +87,7 @@ def main():
     if not re.fullmatch(r"[0-9a-f]{64}", effective_sha):
         raise ValueError("Malformed effective configuration SHA256")
     preflight = read_preflight(args.env_json, cfg_sha, use_bpea)
+    fits = model_diagnostics(args, cfg["models"])
 
     by_qtl = defaultdict(list)
     if Path(args.top_genes).is_file():
@@ -76,12 +102,15 @@ def main():
         rd = csv.DictReader(fh, delimiter="\t")
         hdr = list(rd.fieldnames or []) + ["Top_Prioritized_Genes"]
         for r in rd:
+            if r["REMMAX_Fit"] != fits["remmax_variance_fit"]:
+                raise ValueError("Stage08 and Stage06 REMMAX fit states disagree")
             r["Top_Prioritized_Genes"] = "; ".join(by_qtl.get(r["QTL_ID"], [])) or (
                 "Tier3_NotFinemapped" if r["Evidence_Tier"] == "Tier 3" else "No_Prioritized_Gene"
             )
             rows.append(r)
 
     manifest = {
+        **fits,
         "pipeline_version": "4.2.0",
         "magma_source_model": cfg["magma"]["source_model"],
         "random_seed": cfg["random_seed"],

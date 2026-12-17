@@ -9,6 +9,12 @@ variable_markers <- function(g) {
   classes >= 2
 }
 
+variance_fit <- function(gradient, eps) {
+  if (!is.numeric(gradient) || length(gradient) != 1L || !is.finite(gradient) || gradient < 0 ||
+      !is.numeric(eps) || length(eps) != 1L || !is.finite(eps) || eps <= 0) return("UNVERIFIED")
+  if (gradient < eps) "CONVERGED" else "NOT_CONVERGED"
+}
+
 marker_tests <- function(beta, variance, variable) {
   if (length(beta) != length(variable) || length(variance) != length(variable)) {
     stop("BLUP marker statistic count differs from BIM")

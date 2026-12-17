@@ -37,8 +37,13 @@ kin <- mrMLM::Kbm(big@address)
 kin <- kin / mean(diag(kin))
 vc <- gaston::lmm.aireml(Y=y, X=matrix(1, nrow(g), 1), K=list(kin),
                          EMsteps=3L, verbose=FALSE, get.P=TRUE)
+# A single EM notice is not a final fit verdict. Check gaston's own gradient tolerance.
+eps <- formals(gaston::lmm.aireml)$eps
+fit <- variance_fit(vc$norm_grad, eps)
+cat("BLUP variance fit:", fit, "iterations:", vc$niter, "gradient:", vc$norm_grad, "eps:", eps, "\n")
 scan <- mrMLM::LMM_bm(big@address, vc$P, as.matrix(vc$Py), vc$tau)
 tests <- marker_tests(scan$snp_eff, scan$var_snp, variable)
+tests$Variance_Fit <- fit
 write.csv(data.frame(map, tests), file.path(out, "intermediate.csv"), row.names=FALSE)
 print(table(tests$Status))
 

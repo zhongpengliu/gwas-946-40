@@ -84,7 +84,7 @@ def write_audit(path, audit):
     tmp.replace(path)
 
 
-def write_lod_results(args, model, rows, intermediate, audit):
+def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
     """Final QTN calls require an explicit LOD, even if an optional P is available."""
     if not math.isfinite(args.min_lod) or args.min_lod <= 0:
         raise ValueError("min_lod must be positive")
@@ -118,6 +118,11 @@ def write_lod_results(args, model, rows, intermediate, audit):
                          "NA" if pv is None else pv, score, model])
 
     n_panel, _ = check_panel(args.bim, positions)
+    # Retain raw estimates and the full diagnostic scan. Only eligible hits reach Stage08.
+    audit["n_withheld_lod"] = 0 if eligible else len(selected)
+    if not eligible:
+        print(f"[Stage05 {model} WARN] Variance fit not usable. Withholding {len(selected)} LOD calls.")
+        selected = []
     tmp_s = Path(args.out_sig + ".tmp")
     tmp_s.parent.mkdir(parents=True, exist_ok=True)
     with tmp_s.open("w", encoding="utf-8", newline="") as fh:

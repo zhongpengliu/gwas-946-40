@@ -40,7 +40,7 @@ class ConsensusTests(unittest.TestCase):
         (self.tmp / "phe").write_text("Taxa\tT\n" + "".join(
             f"I{i}\t{'NA' if i < n_missing else i}\n" for i in range(40)))
 
-    def run_case(self, a=GEMMA, b=BLINK, n_qtl=1):
+    def run_case(self, a=GEMMA, b=BLINK, n_qtl=1, remmax=()):
         (self.tmp / "a").write_text(HDR + a)
         (self.tmp / "b").write_text(HDR + b)
         (self.tmp / "cfg").write_text(yaml.safe_dump(self.config))
@@ -48,12 +48,36 @@ class ConsensusTests(unittest.TestCase):
                         "--trait", "T", "--pheno-tsv", "phe", "--out-hit-qc", "hit.tsv",
                         "--var-stats", "stats", "--bfile", "geno", "--camp-a-sigs", "a",
                         "--camp-b-sigs", "b", "--out-master", "master", "--out-windows", "win",
-                        "--out-bed", "intervals", "--out-epi-pairs", "epi", "--out-env-peaks", "env"],
+                        "--out-bed", "intervals", "--out-epi-pairs", "epi", "--out-env-peaks", "env", *remmax],
                        cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         with (self.tmp / "master").open() as fh:
             rows = list(csv.DictReader(fh, delimiter="\t"))
         self.assertEqual(len(rows), n_qtl)
         return rows[0]
+
+    def test_remmax_fit_controls_evidence_even_with_a_small_p(self):
+        import json
+        flags = ("--remmax", "pairs", "--remmax-audit", "audit")
+        hdr = ("SNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tP\tBH_FDR_FullSet\tSIG_BONF\tSIG_BH_FDR\t"
+               "EXPLORATORY_1E8\tVARIANCE_FIT\n")
+        disabled = self.run_case()
+        self.assertEqual((disabled["REMMAX_Fit"], disabled["REMMAX_Epi_Hit"]), ("DISABLED", "NA"))
+        for fit in ("NOT_CONVERGED", "UNVERIFIED", "CONVERGED"):
+            call = "Yes" if fit == "CONVERGED" else "NA"
+            (self.tmp / "pairs").write_text(hdr + "x\t1\t200000\ty\t1\t590000\t1e-15\t3e-15\t"
+                                             f"{call}\t{call}\t{call}\t{fit}\n")
+            (self.tmp / "audit").write_text(json.dumps(dict(model="remmax_aa", variance_fit=fit,
+                                                            n_prefiltered_pairs=1)))
+            q = self.run_case(remmax=flags)
+            self.assertEqual((q["REMMAX_Fit"], q["REMMAX_Epi_Hit"], q["REMMAX_Exploratory_1e8"]),
+                             (fit, call, call))
+            self.assertEqual(q["Evidence_Tier"], disabled["Evidence_Tier"])
+            self.assertEqual(len((self.tmp / "epi").read_text().splitlines()), 2 if call == "Yes" else 1)
+        (self.tmp / "pairs").write_text(hdr)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_case(remmax=flags)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_case(remmax=flags[:2])
 
     def test_390kb_and_failed_ld_cannot_promote(self):
         q = self.run_case()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 from pathlib import Path
 
 
@@ -33,6 +34,9 @@ def main():
         m_file = s12 / "Master_QTL_Consensus_with_Genes.tsv"
         g_file = s12 / "Top_Candidate_Genes_Per_QTL.tsv"
         r_file = s12 / "Final_Integrated_GWAS_Report.md"
+        manifest = json.loads((s12 / "run_manifest.json").read_text(encoding="utf-8"))
+        if manifest["trait"] != tr or manifest["downstream_tag"] != args.downstream_tag:
+            raise ValueError(f"Trait or analysis tag mismatch: {s12}")
 
         for required in (m_file, g_file, r_file):
             if not required.is_file():
@@ -73,6 +77,9 @@ def main():
             "Tier3_QTLs": t3,
             "Total_QTLs": t1 + t2 + t3,
             "Top_Candidate_Genes": n_top_genes,
+            "REMMAX_Fit": manifest["remmax_variance_fit"],
+            "BLUPmrMLM_Fit": manifest["blup_variance_fit"],
+            "Fast3_Notes": ",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",
             "Report_Exists": "Yes" if r_file.is_file() else "No",
             "Delivery_Dir": str(s12),
         })

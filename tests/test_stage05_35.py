@@ -49,6 +49,33 @@ class MultiLocusAdapters(unittest.TestCase):
         (self.work / "midresult.csv").write_text("MarkerID,CHR,POS,pval\nx,1,100,0.999\n")
         return self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", reject=reject)
 
+    def test_fast3_qtn_ignores_translation_but_preserves_missing_and_order(self):
+        (self.work / "panel.fam").write_text("a a\nb b\nc c\nd d\n")
+        table = self.work / "traits.tsv"
+        original = ("Taxa\tWidth\tShift\nc\t3.847134\t-9\nb\tNA\tNA\n"
+                    "d\t2.847134\t-10\na\t4.004134\t-8.843\n")
+        table.write_text(original)
+        series = []
+        for trait in ("Width", "Shift"):
+            target = self.work / (trait + ".csv")
+            result = subprocess.run([sys.executable, SCRIPTS / "prep_fast3_pheno.py",
+                                     "panel.fam", table, trait, target], cwd=self.work,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with target.open() as fh:
+                header, *rows = csv.reader(fh)
+            self.assertEqual(header, ["<Phenotype>", trait])
+            self.assertEqual([row[0] for row in rows], list("abcd"))
+            self.assertEqual(rows[1][1], "NA")
+            values = [float(rows[i][1]) for i in (0, 2, 3)]
+            self.assertAlmostEqual(sum(values), 0)
+            self.assertAlmostEqual(values[0] - values[1], 0.157)
+            self.assertAlmostEqual(values[1] - values[2], 1)
+            self.assertIn("mean=", result.stdout)
+            series.append(rows)
+        self.assertEqual(series[0], series[1])
+        self.assertEqual(table.read_text(), original)
+
     def test_fast3_exact_p_and_lod(self):
         rows, audit = self.fast3()
         self.assertEqual(audit["n_below_lod"], 1)
@@ -56,6 +83,22 @@ class MultiLocusAdapters(unittest.TestCase):
         self.assertAlmostEqual(float(rows[0]["P"]), 1e-5)
         rows, _ = self.fast3(p="Other")
         self.assertEqual(rows[0]["P"], "NA")
+
+    def test_fast3_preserves_model_notices_even_if_the_scan_finishes(self):
+        self.fast3()
+        (self.work / "fit").write_text("The AIREML doesnot converged, use HE regression to fit MLM\n"
+                                       "Iterations finished reach to 250 runs! Bread out the while loop!\n" * 2
+                                       + "FAST3_QTN_DONE\n")
+        rows, audit = self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit")
+        self.assertEqual(audit["fit_notes"], ["HE_FALLBACK", "GAMMA_ITERATION_LIMIT"])
+        self.assertEqual([r["SNP"] for r in rows], ["y"])
+        (self.work / "fit").write_text("The HE regression doesnot converged, the heritability was set to be 50%\n"
+                                       "FAST3_QTN_DONE\n")
+        rows, audit = self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit")
+        self.assertEqual((rows, audit["n_withheld_lod"]), ([], 1))
+        self.assertIn("H2_DEFAULTED", audit["fit_notes"])
+        (self.work / "fit").write_text("only a partial log\n")
+        self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit", reject=True)
 
     def test_fast3_rejects_other_sheet_and_ambiguous_files(self):
         self.fast3(sheet="result.QE", reject=True)
@@ -86,6 +129,8 @@ class MultiLocusAdapters(unittest.TestCase):
         hits <- screen_markers(result$P, rep(1,6), 1:6, 0)
         stopifnot(identical(hits, c(1L,6L)))
         stopifnot(inherits(try(marker_tests(1,0,TRUE),silent=TRUE), "try-error"))
+        stopifnot(variance_fit(3e-6,1e-5)=="CONVERGED", variance_fit(2e-5,1e-5)=="NOT_CONVERGED")
+        stopifnot(variance_fit(NA_real_,1e-5)=="UNVERIFIED", variance_fit(NULL,1e-5)=="UNVERIFIED")
         """
         result = subprocess.run(["Rscript", "--vanilla", "-e", code, SCRIPTS / "blup_model.R"],
                                 text=True, capture_output=True, timeout=30)
@@ -93,14 +138,27 @@ class MultiLocusAdapters(unittest.TestCase):
 
     def test_blup_status_reaches_audit_and_cannot_become_a_hit(self):
         (self.work / "intermediate.csv").write_text(
-            "SNP,CHR,BP,P,Status\nx,1,100,NA,INVALID_VARIANCE\ny,1,200,1,OK\n")
+            "SNP,CHR,BP,P,Status,Variance_Fit\nx,1,100,NA,INVALID_VARIANCE,CONVERGED\ny,1,200,1,OK,CONVERGED\n")
         result = self.work / "final_results.csv"
         result.write_text("SNP,CHR,BP,Effect,LOD\n")
         rows, audit = self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3")
         self.assertEqual(rows, [])
         self.assertEqual(audit["marker_status"], {"INVALID_VARIANCE": 1, "OK": 1})
+        self.assertEqual(audit["variance_fit"], "CONVERGED")
         self.assertEqual(audit["n_manht"], 1)
         result.write_text("SNP,CHR,BP,Effect,LOD\nx,1,100,2,6\n")
+        self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3", reject=True)
+
+    def test_blup_unconverged_model_cannot_supply_qtl_support(self):
+        inter = self.work / "intermediate.csv"
+        inter.write_text("SNP,CHR,BP,P,Status,Variance_Fit\n"
+                         "x,1,100,1e-15,OK,NOT_CONVERGED\ny,1,200,1,OK,NOT_CONVERGED\n")
+        (self.work / "final_results.csv").write_text("SNP,CHR,BP,Effect,LOD\nx,1,100,2,12\n")
+        rows, audit = self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3")
+        self.assertEqual(rows, [])
+        self.assertEqual((audit["variance_fit"], audit["n_withheld_lod"]), ("NOT_CONVERGED", 1))
+        self.assertEqual(audit["n_manht"], 2)
+        inter.write_text(inter.read_text().replace("NOT_CONVERGED", "CONVERGED", 1))
         self.adapter("blupmrllm", "--search-root", ".", "--min-lod", "3", reject=True)
 
     @unittest.skipUnless(shutil.which("Rscript"), "requires R")

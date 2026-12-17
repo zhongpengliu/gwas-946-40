@@ -140,6 +140,7 @@ if M_SW.get("remmax", True):
                 {params.outdir:q}/raw/epiAA {params.p_cut} {params.seed} \
                 --keep {params.outdir:q}/keep.txt --plink {HOST_PLINK:q} >> {log} 2>&1
             {HOST_PY} {input.std:q} --annotated {params.outdir:q}/raw/epiAA.anno \
+                --fit-log {log:q} \
                 --bim-30k {input.bim:q} --pheno {params.outdir:q}/pheno.txt \
                 --fdr-alpha {params.fdr_a} --exploratory-p {params.exp_p} \
                 --out-tsv {output.epi} --out-audit {output.audit} >> {log} 2>&1

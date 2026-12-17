@@ -31,6 +31,9 @@ cd rice_gwas_v4_2_0
 - Stage00 仅按已启用的工具和输入进行检查。EMMAX 用小数据实际运行，RicePilaf 在独立目录评分。共享数据目录可只读，缓存互不混用。
 - 同一处定义模型开关与生效默认值。MAGMA 与 SuSiE 独立选择来源。EMMAX 用于精细定位时必须输出有效标准误。Stage12 记录研究范围、来源、可信集覆盖率、批次种子和面板种子。
 - BLUPmrMLM 对单态、异常方差或效应记录原因并跳过。MAGMA 校正前拒绝不合法 P 值。有效输入沿用原算法与阈值。可信集成员标志采用 `In_CS`，以 `CS_Coverage` 标明覆盖率。
+- BLUPmrMLM 用 gaston 返回的梯度与当前版本的默认容差判断方差分量收敛。REMMAX 需要 GMAT 日志有唯一的明确判定。未收敛或缺乏判据时，保留原始输出和诊断统计，停用相应证据。REMMAX 的显著性和探索性标志为 NA，不能解释为没有互作。Stage08 和 Stage12 读取同一份拟合记录，即使没有区间也可在汇总表中查看。
+- Fast3 QTN 的迭代估计对数值原点敏感。同一批数据整体加减常数可能改变边界位点。Stage05 按 FAM 对齐后，用十进制数计算每个观测值与实测均值的差，再写入 Fast3 专用 `phe.csv`。缺测保持 NA，原始表、Stage02 输出、其他模型与 QEI 输入保持原值。Fast3 的种子、筛选参数和 LOD 阈值不变。重新运行的位点可能与直接传入原值时不同。
+- Fast3 将 HE 回归替代、迭代上限和遗传力代入分别记录为 `HE_FALLBACK`、`GAMMA_ITERATION_LIMIT` 和 `H2_DEFAULTED`。前两项需要复核，第三项会阻止命中进入共识。原始扫描与模型日志保留在本批目录。
 - 每次单独提交一个阶段，Snakemake 可在此阶段内并行。主控和子作业都不显式申请 Slurm 内存。结果目录或批次已存在时禁止覆盖。具体操作见 [README](../README.md)。
 
 ## 可选分析的输入
@@ -39,7 +42,7 @@ cd rice_gwas_v4_2_0
 
 - 跨环境 BLUP 需要 R 的 lme4。输入依次为 `traits.tsv`（含 Taxa）、`rules.csv`、`metadata.tsv`（含 Taxa、亚种）、`summary.csv` 和全新目录。规则表需含 family_id、output_col、included_traits、scale_mode、near_duplicate_warning。环境列用分号连接，缩放方式为 raw 或 zscore。汇总表含 trait、prefix、missing_rate_clean、n_uniq、R2_subpop。可选 representative 以 TRUE 标记预先指定的代表列。先检查重叠、拟合、遗传力，再选择输出。原有高稳定性和中稳定性判据分别要求至少 600 和 450 份材料，小群体不适用这些推荐门槛。
 - `workflow/scripts/downstream/` 中的已知基因整合需要有“汇总”工作表的 Excel 文件。共享区间分析和育种方向汇总使用本批整合表。后者还需 Taxa、亚种、品种名、Z编号 和显式指定的性状方向，籼粳频率比较采用 Indica 和 Japonica。工具使用 openpyxl、pandas、matplotlib 等。执行各脚本的 `--help` 查看参数，常规的候选表无需这些额外输入。
-- Stage05 正式扫描必须有逐标记状态。仅在单独读取原生 mrMLM 格式时使用 `standardize_blupmrllm.py --original-mrmlm`，该格式无法提供完整的不可估计原因。工作流不会自动切换格式。
+- Stage05 正式 BLUPmrMLM 扫描必须提供逐标记的 `Status` 和全表一致的 `Variance_Fit`。仅在单独读取原生 mrMLM 格式时使用 `standardize_blupmrllm.py --original-mrmlm`，该格式无法提供完整的不可估计原因和方差拟合判定。工作流不会自动切换格式。
 
 ## 范围与验证
 
