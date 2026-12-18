@@ -7,8 +7,8 @@
 ## 一次性站点准备
 
 ```bash
-git clone --branch v4.3.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v4_3_0
-cd rice_gwas_v4_3_0
+git clone --branch v4.3.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v430
+cd rice_gwas_v430
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_resources_v430/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
@@ -38,7 +38,7 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 | 00 | 独立的软件实测和环境检查 | 所有必需检查通过后写出本批检查结果 |
 | 01 | 按染色体提取与压缩，样本 QC 计算及作图，质控表分块读取，最终 VCF、LD 和有效位点数 | 固定样本与位点顺序，先汇总再应用全局阈值 |
 | 02 | 各性状导出 | 样本按同一 FAM 对齐，保留性状各自的缺测 |
-| 03 | 不同 K 的 ADMIXTURE、亲缘矩阵、PCA、分染色体 LD 和制图 | 只在相应输入完整后选择 K、导出协变量或汇总 LD |
+| 03 | 不同 K 的 ADMIXTURE、亲缘矩阵、PCA、分染色体 LD 和制图。LD 衰减默认同时计算 12 条染色体，按实际 CPU 数限流 | 只在相应输入完整后选择 K、导出协变量或汇总 LD |
 | 04 | 按模型和性状提交。GEMMA 和 EMMAX 按染色体扫描。rMVP 多线程准备后分性状拟合。QC 表并发读取，图按性状和模型生成 | K、协变量、表型顺序在染色体间一致。GEMMA 检查分析人数及标记，EMMAX 核对空模型和位点顺序。rMVP 共享同一份基因型和 K |
 | 05 | 分性状和模型。FarmCPU、Fast3 使用软件并行能力。BLUPmrMLM 可独立的扫描按染色体或标记分配 | BLINK 使用 Kansas，迭代和变量选择保持原顺序。方差拟合与证据规则不变 |
 | 06 | 分性状、分模型，按分配的 CPU 调用多线程工具 | 每个性状的全局校正及收敛判断保持独立 |

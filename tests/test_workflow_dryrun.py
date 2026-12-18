@@ -37,6 +37,24 @@ class TestWorkflowDryRun(unittest.TestCase):
         (workdir / "config").mkdir()
         (workdir / "config/config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
 
+    def test_ld_uses_all_rice_chromosomes_within_cpu_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.setup_inputs(root, False, 1)
+            out = root / "output_dir"
+            panel = out / "Stage01_GenotypeQC"
+            panel.mkdir(parents=True)
+            for suffix in ("vcf.gz", "vcf.gz.tbi"):
+                (panel / f"rice946.final_clean.{suffix}").touch()
+            target = out / "Stage03_StructureLD/ld_decay/ld_decay.summary.tsv"
+            for cores, workers in [(16, 12), (4, 4)]:
+                plan = subprocess.run(
+                    [SNAKEMAKE, "-s", str(ROOT / "workflow/step.smk"), str(target),
+                     "--dry-run", "--printshellcmds", "--cores", str(cores), "--config", "step=s03"],
+                    cwd=root, text=True, capture_output=True, timeout=60)
+                self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+                self.assertIn(f"--threads {workers} --sif", plan.stdout + plan.stderr)
+
     def test_independent_steps_with_one_new_trait(self):
         self.check_steps(True)
 

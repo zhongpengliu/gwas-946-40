@@ -201,7 +201,7 @@ rule s03_poplddecay:
         f"{LOG_DIR}/stage03/s03_poplddecay.log",
     benchmark:
         f"{BENCH_DIR}/stage03/s03_poplddecay.tsv",
-    threads: 10
+    threads: 12
     resources:
         mem_mb = 24000,
         runtime = 240,

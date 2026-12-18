@@ -19,7 +19,7 @@
 在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.3.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v4_3_0
+cd ~/population_snp/rice_gwas_v430
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 

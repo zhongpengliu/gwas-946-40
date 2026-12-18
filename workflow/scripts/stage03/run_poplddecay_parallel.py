@@ -38,6 +38,7 @@ def run_one_chrom(spec):
     if subpop:
         cmd.extend(["-SubPop", subpop])
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(f"[PopLDdecay] {chrom} finished", flush=True)
     chr_vcf.unlink(missing_ok=True)
     return Path(f"{out_pre}.stat.gz")
 
@@ -48,7 +49,9 @@ def main():
     work_dir = tempfile.mkdtemp(prefix="popld_", dir=args.tmpdir)
     try:
         specs = [(c, args.vcf, args.max_dist, args.subpop, args.sif, args.bind, work_dir) for c in args.chroms]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(args.threads, len(specs))) as pool:
+        workers = min(args.threads, len(specs))
+        print(f"[PopLDdecay] {len(specs)} chromosomes, {workers} workers", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             stat_files = list(pool.map(run_one_chrom, specs))
         sum_r2 = defaultdict(float)
         num_pairs = defaultdict(int)
