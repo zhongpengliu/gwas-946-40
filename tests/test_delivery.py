@@ -114,6 +114,24 @@ class TestDelivery(unittest.TestCase):
         self.assertEqual(integration.priority_class(False, .01, .02, 2, 1), "Novel_Star_TierA")
         self.assertEqual(integration.priority_class(False, .01, None, 2, 1), "Novel_Strong_TierB")
 
+    def test_fast3_diagnostics_cannot_be_published_as_hits(self):
+        from argparse import Namespace
+        from workflow.scripts.stage12.finalize_master_and_manifest import model_diagnostics
+        from workflow.scripts.stage12.write_final_report import fit_summary
+        switches = dict(fast3_qtn=True, blupmrllm=False, remmax=False)
+        p = self.d / "fast3.json"
+        args = Namespace(fast3_audit=p, blup_audit="", remmax_audit="")
+        for reason in ("H2_DEFAULTED", "GAMMA_NONFINITE"):
+            record = dict(model="fast3_qtn", fit_notes=[reason], n_sig=1)
+            p.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "diagnostic-only"):
+                model_diagnostics(args, switches)
+            record["n_sig"] = 0
+            p.write_text(json.dumps(record))
+            report = "".join(fit_summary(model_diagnostics(args, switches)))
+            self.assertIn(reason, report)
+            self.assertIn("仅供诊断", report)
+
     def test_consensus_to_supplement(self):
         d, out = self.d, self.out
         qc = out / "Stage01_GenotypeQC/qc_metrics.json"
@@ -133,7 +151,7 @@ class TestDelivery(unittest.TestCase):
                                   "SIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\tVARIANCE_FIT\n")
         (d / "remmax.json").write_text(json.dumps(dict(model="remmax_aa", variance_fit="NOT_CONVERGED",
                                                        n_prefiltered_pairs=0)))
-        (d / "fast3.json").write_text(json.dumps(dict(model="fast3_qtn", fit_notes=["GAMMA_ITERATION_LIMIT"])))
+        (d / "fast3.json").write_text(json.dumps(dict(model="fast3_qtn", fit_notes=["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])))
         (d / "blup.json").write_text(json.dumps(dict(model="blupmrllm", variance_fit="CONVERGED")))
         self.call("stage08/build_qtl_consensus.py", "--config", self.cfg, "--qc-json", qc,
                   "--remmax", "pairs", "--remmax-audit", "remmax.json",
@@ -179,10 +197,12 @@ class TestDelivery(unittest.TestCase):
             self.assertIn("FAILED_GEMMA=1", report.read_text())
             self.assertIn("未收敛", report.read_text())
             self.assertIn("GAMMA_ITERATION_LIMIT", report.read_text())
+            self.assertIn("GAMMA_CV_NONFINITE", report.read_text())
+            self.assertIn("初筛 P 值", report.read_text())
             mf = json.loads((s12 / "run_manifest.json").read_text())
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
-            self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT"])
+            self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])
             self.assertEqual(mf["pipeline_version"], "4.3.0")
             self.assertEqual(mf["magma_source_model"], "gemma_lmm")
             self.assertEqual(mf["susie_source_model"], "rmvp_mlm")
@@ -209,7 +229,7 @@ class TestDelivery(unittest.TestCase):
         for summary in table(out / "AllTraits_Pipeline_Summary.no_bpea.tsv"):
             self.assertEqual(summary["REMMAX_Fit"], "NOT_CONVERGED")
             self.assertEqual(summary["BLUPmrMLM_Fit"], "CONVERGED")
-            self.assertEqual(summary["Fast3_Notes"], "GAMMA_ITERATION_LIMIT")
+            self.assertEqual(summary["Fast3_Notes"], "GAMMA_ITERATION_LIMIT,GAMMA_CV_NONFINITE")
         robust = out / "AllTraits_Tier_Robustness.no_bpea.tsv"
         self.call("stage14/audit_robustness.py", "--master-qtl", master, "--lambda-qc", "lambda",
                   "--out-tsv", robust)

@@ -19,6 +19,7 @@ S12_CONFIG_SHA = hashlib.sha256(
 rule s12_backfill_and_manifest:
     input:
         impl = f"{SCRIPTS}/stage12/finalize_master_and_manifest.py",
+        fit_contract = f"{PROJ}/workflow/fast3.py",
         config_file = "config/config.yaml",
         env_json = [ENV_VER_OPT] if ENV_VER_OPT else [],
         master_qtl = f"{T_S08}/Master_QTL_Consensus.tsv",
@@ -109,6 +110,7 @@ rule s12_plot_figures:
 rule s12_write_report:
     input:
         impl = f"{SCRIPTS}/stage12/write_final_report.py",
+        fit_contract = f"{PROJ}/workflow/fast3.py",
         manifest = f"{T_S12}/run_manifest.json",
         master = f"{T_S12}/Master_QTL_Consensus_with_Genes.tsv",
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",

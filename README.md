@@ -19,7 +19,7 @@
 在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.3.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v430
+cd ~/population_snp/rice_gwas_v430_release
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -96,7 +96,8 @@ sbatch slurm/stage.sbatch height_01 04
 - Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
 - Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存扫描表。BLUPmrMLM 的 `intermediate.csv` 用 `Status` 区分正常、单态、异常方差与异常效应。不可估计的 P 值为 NA，不参加筛选。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
-- 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。Fast3 改用 HE 回归或达到迭代上限时，报告会提示复核。若软件直接代入 50% 遗传力（H2_DEFAULTED），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
+- 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。Fast3 改用 HE 回归或达到迭代上限时，报告会提示复核。变异系数非有限时也会提示。若软件代入 50% 遗传力（H2_DEFAULTED）或最终方差比非有限（GAMMA_NONFINITE），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
+- 用打乱的表型作对照时，Fast3 也可能检出多个达到阈值的标记。优先检查移除该模型后区间能否保留。Stage14 只在固定的一级区间上做逐模型复核。若要重新划区，可在单独的站点配置中将 `models.fast3_qtn` 设为 `false`，初始化新批次后按相同步骤独立分析。
 - Stage11 的 `MONOMORPHIC_OTHER` 表示共同样本中对照只剩一组。相应条件检验 P 为 NA，只能解读不含该对照的基线。
 - Stage12 图 2 和图 3 按区间和基因分别展示。条目较多时，PNG 预览第一页，PDF 包含所有页。图 3 的点为各组实测均值，括号里是人数。比较调整群体结构和亲缘关系后的关联请查 `Top_Gene_Haplotype_Contrasts.tsv`。
 - Stage13 的 `N_High_Mod` 为功能变异数，`N_Func_P` 为有有效 P 值的变异数。`Func_Var_Status` 区分 NO_VARIANTS、NO_VALID_P、PARTIAL 和 OK。只有确实观察到的 P 值才参与取最小值。

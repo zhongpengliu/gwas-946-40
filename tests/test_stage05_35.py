@@ -122,6 +122,45 @@ class MultiLocusAdapters(unittest.TestCase):
         (self.work / "fit").write_text("only a partial log\n")
         self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit", reject=True)
 
+    def fit_fast3_log(self, text):
+        self.fast3()
+        (self.work / "fit").write_text(text + "\nFAST3_QTN_DONE\n")
+        return self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit")
+
+    def test_fast3_out_of_range_he_reset_is_diagnostic_only(self):
+        rows, audit = self.fit_fast3_log(
+            "The AIREML doesnot converged, use HE regression to fit MLM\n"
+            "The heritability estimated by HE regression was:  -0.1580305  reset the heritability to be 50%\n"
+            "Iterations finished reach to 250 runs! Bread out the while loop!")
+        self.assertEqual(audit["fit_notes"], ["HE_FALLBACK", "H2_DEFAULTED", "GAMMA_ITERATION_LIMIT"])
+        self.assertEqual((rows, audit["n_sig"], audit["n_withheld_lod"]), ([], 0, 1))
+        self.assertGreater(audit["n_manht"], 0)
+
+    def test_fast3_estimated_half_is_not_an_imputed_half(self):
+        rows, audit = self.fit_fast3_log(
+            "HE regression was used for fitting MLM\nThe heritability estimated by HE regression was: 0.5")
+        self.assertEqual(audit["fit_notes"], ["HE_FALLBACK"])
+        self.assertEqual([r["SNP"] for r in rows], ["y"])
+
+    def test_fast3_nonfinite_cv_is_distinct_from_the_final_gamma(self):
+        rows, audit = self.fit_fast3_log(
+            "The final CV for Grammar-gamma ratio of variance using 230 runs is -nan\n"
+            "The final Grammar-gamma is 0.007389048 0.007357767 0.009765589 0 0.008895708 0")
+        self.assertEqual(audit["fit_notes"], ["GAMMA_CV_NONFINITE"])
+        self.assertEqual([r["SNP"] for r in rows], ["y"])
+
+    def test_fast3_invalid_final_ratio_can_only_supply_diagnostics(self):
+        rows, audit = self.fit_fast3_log("The final Grammar-gamma is  0.007  -Inf 0 0.1 0 0")
+        self.assertEqual(audit["fit_notes"], ["GAMMA_NONFINITE"])
+        self.assertEqual((rows, audit["n_withheld_lod"]), ([], 1))
+
+    def test_fast3_notice_is_not_triggered_by_trait_names(self):
+        rows, audit = self.fit_fast3_log(
+            "Start analysis of NA_plot_Inf\nThe final CV for Grammar-gamma ratio of variance using 200 runs is 0\n"
+            "The final Grammar-gamma is  1.0e-7 0 0.1 0 0 0")
+        self.assertEqual(audit["fit_notes"], [])
+        self.assertEqual(len(rows), 1)
+
     def test_fast3_rejects_other_sheet_and_ambiguous_files(self):
         self.fast3(sheet="result.QE", reject=True)
         (self.work / "old_result.xlsx").touch()

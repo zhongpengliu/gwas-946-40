@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from stage05_io import one_file, write_lod_results
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.fast3 import fit_notes, usable
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -71,23 +75,6 @@ def pick_q_sheet(names):
     return matches[0]
 
 
-def fit_notes(log):
-    """Fast3 can finish after changing estimators. Keep these notices with the trait."""
-    if log is None:
-        return ["NOT_RECORDED"]
-    text = log.read_text(encoding="utf-8", errors="replace")
-    if "FAST3_QTN_DONE" not in text:
-        raise ValueError("Incomplete Fast3 fit log")
-    notes = []
-    if "use HE regression to fit MLM" in text:
-        notes.append("HE_FALLBACK")
-    if "heritability was set to be 50%" in text:
-        notes.append("H2_DEFAULTED")
-    if "Iterations finished reach to" in text:
-        notes.append("GAMMA_ITERATION_LIMIT")
-    return notes
-
-
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--outdir", required=True, type=Path)
@@ -110,7 +97,7 @@ def main():
         "xlsx": str(xlsx),
         "sheets": {k: max(0, len(v) - 1) for k, v in sheets.items()},
         "selected_q_sheet": qsheet,
-    }, eligible="H2_DEFAULTED" not in notes)
+    }, eligible=usable(notes))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,11 @@ from collections import Counter
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.fast3 import NOTICES
 
 
 def fit_summary(manifest):
@@ -22,16 +26,12 @@ def fit_summary(manifest):
         if model == "REMMAX" and status != "DISABLED":
             message += f"原始筛选报告 {manifest['remmax_reported_pairs']} 对标记。"
         messages.append(message + "\n")
-    notices = {
-        "HE_FALLBACK": "Fast3 改用 HE 回归，原因可能是 AI-REML 未收敛或方差分量很小。",
-        "H2_DEFAULTED": "HE 回归也未收敛，软件代入了 50% 遗传力。本模型的命中仅供诊断。",
-        "GAMMA_ITERATION_LIMIT": "方差比估计达到迭代上限，需复核仅由 Fast3 支持的信号。",
-    }
     if "DISABLED" not in manifest["fast3_fit_notes"]:
         messages.append("- Fast3 QTN 输入已减去该性状在有测值材料中的均值，保留原单位和缺失位置。\n")
+        messages.append("- Fast3 的初筛 P 值用于筛选。最终 LOD 命中仍需独立证据，尤其要复核去掉该模型后等级下降的区间。\n")
     for note in manifest["fast3_fit_notes"]:
         if note != "DISABLED":
-            messages.append(f"- Fast3 提示（{note}）。{notices[note]}\n")
+            messages.append(f"- Fast3 提示（{note}）。{NOTICES[note]}\n")
     return messages
 
 

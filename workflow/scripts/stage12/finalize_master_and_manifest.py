@@ -16,6 +16,7 @@ import yaml
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.fast3 import NOTICES, usable
 from workflow.models import validate_models, remmax_fit
 
 
@@ -45,9 +46,10 @@ def model_diagnostics(args, models):
     if args.fast3_audit:
         audit = json.loads(Path(args.fast3_audit).read_text())
         notes = audit["fit_notes"]
-        allowed = {"GAMMA_ITERATION_LIMIT", "HE_FALLBACK", "H2_DEFAULTED"}
-        if audit["model"] != "fast3_qtn" or not isinstance(notes, list) or set(notes) - allowed:
+        if audit["model"] != "fast3_qtn" or not isinstance(notes, list) or set(notes) - NOTICES.keys():
             raise ValueError("Invalid Fast3 fit audit")
+        if not usable(notes) and audit.get("n_sig") != 0:
+            raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")
     return {"remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
             "blup_variance_fit": blup, "fast3_fit_notes": notes}
 

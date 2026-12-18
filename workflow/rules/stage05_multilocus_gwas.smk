@@ -62,6 +62,7 @@ if M_SW.get("fast3_qtn", True):
             wrapper = f"{SCRIPTS}/stage05/run_with_fast3_env.sh",
             fit = f"{SCRIPTS}/stage05/run_fast3_qtn.R",
             standardize = f"{SCRIPTS}/stage05/standardize_fast3_qtn.py",
+            fit_contract = f"{PROJ}/workflow/fast3.py",
             validation = f"{SCRIPTS}/stage05/stage05_io.py",
             bed = f"{S01_OUT}/{PRE}.final_clean.bed",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
