@@ -40,8 +40,8 @@ rule s09_susie_inf_finemap:
         r"""
         set -euo pipefail
         mkdir -p {params.outdir} $(dirname {log})
-        export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1
-        {HOST_PY} {SCRIPTS}/stage09/run_susie_inf_psd.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+        {HOST_PY} {input.impl:q} --workers {threads} \
             --windows-tsv {input.windows} --gwas-tsv {input.gwas} \
             --bfile {S01_OUT}/{PRE}.final_clean --qc-json {input.qc_json} \
             --trait-file "{input.trait_file}" \
@@ -54,6 +54,7 @@ rule s09_susie_inf_finemap:
 
 rule s09_local_ldblock:
     input:
+        impl = f"{SCRIPTS}/stage09/run_local_ldblock.py",
         windows = f"{T_S08}/tier12_windows.tsv",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
     output:
@@ -67,7 +68,7 @@ rule s09_local_ldblock:
         f"{LOG_DIR}/stage09/s09_local_ldblock_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
         f"{BENCH_DIR}/stage09/s09_local_ldblock_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: 4
+    threads: config["finemapping"]["n_threads"]
     resources:
         mem_mb = 16000,
         runtime = 240,
@@ -75,7 +76,8 @@ rule s09_local_ldblock:
         r"""
         set -euo pipefail
         mkdir -p {params.outdir} $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage09/run_local_ldblock.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+        {HOST_PY} {input.impl:q} --threads {threads} \
             --windows-tsv {input.windows} --vcf-gz {input.vcf_gz} \
             --sif {SIF} --bind {BIND} --max-plots {params.max_plots} \
             --out-dir {params.outdir} --out-manifest {output.manifest} > {log} 2>&1
@@ -103,7 +105,7 @@ rule s09_lead_depth_and_complete_case:
         f"{LOG_DIR}/stage09/s09_lead_depth_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
         f"{BENCH_DIR}/stage09/s09_lead_depth_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: 2
+    threads: config["finemapping"]["n_threads"]
     resources:
         mem_mb = 4000,
         runtime = 60,
@@ -111,8 +113,8 @@ rule s09_lead_depth_and_complete_case:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.depth}) $(dirname {log})
-        export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1
-        {HOST_PY} {SCRIPTS}/stage09/audit_lead_peaks.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+        {HOST_PY} {input.impl:q} --workers {threads} \
             --master-qtl {input.master} --raw-vcf {input.raw_vcf} \
             --clean-fam {input.fam} --pheno-tsv {input.phe} \
             --kin {input.kin} --q-gemma {input.q_gemma} --gwas-gemma {input.gwas_gemma} \
@@ -144,7 +146,7 @@ rule s09_conditional_lmm:
         f"{LOG_DIR}/stage09/s09_conditional_lmm_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
         f"{BENCH_DIR}/stage09/s09_conditional_lmm_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: 4
+    threads: config["finemapping"]["n_threads"]
     resources:
         mem_mb = 12000,
         runtime = 240,
@@ -152,7 +154,8 @@ rule s09_conditional_lmm:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.summary}) $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage09/run_conditional_lmm.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+        {HOST_PY} {input.impl:q} --workers {threads} \
             --config {input.config_file} --master-qtl {input.master} \
             --bfile {S01_OUT}/{PRE}.final_clean --kin {input.kin} \
             --q-gemma {input.q_gemma} --gemma-pheno {input.gemma_pheno} \

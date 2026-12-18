@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import re
@@ -20,7 +21,11 @@ def parse_args():
     p.add_argument("--traits-csv", required=True)
     p.add_argument("--qei-only-csv", default="")
     p.add_argument("--out-dir", required=True)
-    return p.parse_args()
+    p.add_argument("--workers", type=int, default=1)
+    args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
+    return args
 
 
 def validate_traits(traits):
@@ -177,19 +182,29 @@ def main():
     values = {}
     details = {}
     stats = ["phenotype\tn_non_missing\tn_missing\tmean\tsd\tmin\tmax\n"]
-    for t in exported:
+    workers = min(args.workers, len(exported))
+
+    def summarize(t):
         try:
             vals, obs = trait_values(rows, taxa, t, discovery=t in traits)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
         # Round-trip precision is needed for closely spaced BLUP estimates.
-        values[t] = ["NA" if v is None else repr(v) for v in vals]
-        stats.append(f"{t}\t{len(obs)}\t{len(vals)-len(obs)}\t{statistics.mean(obs)}\t"
+        column = ["NA" if v is None else repr(v) for v in vals]
+        summary = (f"{t}\t{len(obs)}\t{len(vals)-len(obs)}\t{statistics.mean(obs)}\t"
                      f"{statistics.stdev(obs)}\t{min(obs)}\t{max(obs)}\n")
-        details[t] = trait_audit(t, len(obs), herit.get(t, {}), h2_map.get(t), t in qei)
+        detail = trait_audit(t, len(obs), herit.get(t, {}), h2_map.get(t), t in qei)
 
-        details[t]["excluded_observed"] = excluded_observed(rows, taxa, t)
-        print(f"{t} n_valid={len(obs)} excluded_observed={details[t]['excluded_observed']}")
+        detail["excluded_observed"] = excluded_observed(rows, taxa, t)
+        return t, column, summary, detail
+
+    # Preserve input column order even when the individual tasks finish out of order.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for t, column, summary, detail in pool.map(summarize, exported):
+            values[t] = column
+            stats.append(summary)
+            details[t] = detail
+            print(f"{t} n_valid={detail['n_valid']} excluded_observed={detail['excluded_observed']}")
 
     audit = {
         "input_rows": len(rows),
@@ -224,11 +239,14 @@ def main():
     for i, sid in enumerate(taxa):
         matrix.append("\t".join([sid, *(values[t][i] for t in exported)]) + "\n")
     write(out / "traits.clean.tsv", matrix)
-    for t in exported:
+
+    def export(t):
         write(by_trait / f"trait.{t}.txt", (f"{s}\t{v}\n" for s, v in zip(taxa, values[t])))
         # GEMMA treats -9 in FAM column 6 as missing. The -p file keeps it as a measurement.
         if t in traits:
             write(by_trait / f"gemma.{t}.txt", (v + "\n" for v in values[t]))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(export, exported))
     write(out / "traits_check.stats-pvalue.txt", stats)
     write(out / "PHENOTYPE_SHIFT_WARNING.txt", [
         "NOT_TESTED: Stage 02 consumes pre-curated phenotypes and cannot test raw environment offsets.\n"

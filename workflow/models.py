@@ -33,7 +33,7 @@ def validate_models(cfg):
     if switches["fast3_qei"]:
         raise ValueError("Independent quantitative traits only. Disable fast3_qei.")
     if switches["emmax"] != switches["emmax_cov"]:
-        raise ValueError("emmax and emmax_cov share a rule. Enable or disable them together.")
+        raise ValueError("emmax and emmax_cov use the same genotype preparation. Enable or disable them together.")
     disabled = sorted(key for key in REQUIRED if not switches[key])
     if disabled:
         raise ValueError(f"Required for complete-case tests and four-dimensional evidence: {disabled}")
@@ -47,7 +47,12 @@ def validate_models(cfg):
         raise ValueError("random_seed must be a non-negative R integer")
     fine.setdefault("susie_source_model", "gemma_lmm")
     fine.setdefault("coverage", .95)
+    gemma = cfg.setdefault("gemma", {})
+    if not isinstance(gemma, dict) or gemma.setdefault("mode", "chromosome") not in ("chromosome", "serial"):
+        raise ValueError("gemma.mode must be chromosome or serial")
     magma.setdefault("source_model", "gemma_lmm")
+    if magma.setdefault("mode", "chromosome") not in ("chromosome", "serial"):
+        raise ValueError("magma.mode must be chromosome or serial")
     consensus.setdefault("study_wide_primary_model", "gemma_lmm")
     consensus.setdefault("tier1_min_lead_r2", .6)
     if type(fine["coverage"]) not in (int, float) or not 0 < fine["coverage"] < 1:

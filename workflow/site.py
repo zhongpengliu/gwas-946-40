@@ -72,6 +72,12 @@ def load_site(args):
         raise ValueError("Use models.bpea or --bpea/--no-bpea")
     if args.bpea is not None:
         cfg["models"]["bpea"] = args.bpea
+    for tool in ("gemma", "magma"):
+        mode = getattr(args, f"{tool}_mode", None)
+        if mode is not None:
+            if not isinstance(cfg.setdefault(tool, {}), dict):
+                raise ValueError(f"Invalid {tool} settings")
+            cfg[tool]["mode"] = mode
     validate_models(cfg)
     validate_active_settings(cfg)
     limit = cfg["slurm"].get("max_threads")

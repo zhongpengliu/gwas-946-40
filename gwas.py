@@ -132,7 +132,10 @@ def execute(args, run):
         if args.dry_run:
             raise ValueError("00 is a real environment check. Omit --dry-run.")
         (run / "Stage00").mkdir()
-        cmd = [sys.executable, str(ROOT / "env/check_env.py"), str(config), "--out-json", cfg["env_versions_file"]]
+        # Stage 00 runs inside the controller allocation, unlike the later child jobs.
+        workers = args.local if args.local is not None else int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+        cmd = [sys.executable, str(ROOT / "env/check_env.py"), str(config),
+               "--workers", str(workers), "--out-json", cfg["env_versions_file"]]
     else:
         if not args.dry_run:
             if not Path(cfg["env_versions_file"]).is_file():
@@ -172,6 +175,10 @@ def main():
     init.add_argument("--keep-samples", type=Path, help="Genotype sample list for --vcf")
     init.add_argument("--site", type=Path, default=ROOT / "config/config.yaml")
     init.add_argument("--heritability", type=Path, help="Optional CSV with output_col,H2")
+    init.add_argument("--gemma-mode", choices=("chromosome", "serial"),
+                      help="Scan with the same genome-wide kinship per chromosome or in one GEMMA invocation")
+    init.add_argument("--magma-mode", choices=("chromosome", "serial"),
+                      help="Score by chromosome (default) or in one serial genome-wide run")
     init.add_argument("--bpea", action=argparse.BooleanOptionalAction, default=None)
     stage = commands.add_parser("step", allow_abbrev=False,
                                 help="Run one stage without scheduling earlier or later stages")

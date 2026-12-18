@@ -95,6 +95,12 @@ def main():
             rows.append(r)
 
     target_rows = rows[: args.max_plots]
+    names = [row["name"] for row in target_rows]
+    if len(set(names)) != len(names) or any(not name or name in (".", "..") or
+                                            Path(name).name != name for name in names):
+        raise ValueError("Duplicate or invalid LD window name")
+    if args.threads < 1:
+        p.error("threads must be positive")
     manifest = ["window\tQTL_ID\tregion\tstatus\tpdf_path\n"]
     workers = max(1, min(args.threads, len(target_rows))) if target_rows else 1
     if target_rows:

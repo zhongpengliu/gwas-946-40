@@ -26,7 +26,7 @@ rule s11_gene_prioritization:
         f"{LOG_DIR}/stage11/s11_gene_prioritization_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
         f"{BENCH_DIR}/stage11/s11_gene_prioritization_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: 4
+    threads: 5
     resources:
         mem_mb = 16000,
         runtime = 90,
@@ -34,7 +34,8 @@ rule s11_gene_prioritization:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.all_genes}) $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage11/gene_triangulation.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+        {HOST_PY} {input.impl:q} --workers {threads} \
             --config {input.config_file} --windows-tsv {input.windows} --gff3 {input.gff3} \
             --susie-pips {input.susie_pips} --magma-fdr {input.magma_fdr} \
             --ann-vcf {input.ann_vcf} --gwas-mlm {input.gwas_mlm} \
@@ -68,7 +69,7 @@ rule s11_haplotype_validation:
         f"{LOG_DIR}/stage11/s11_haplotype_validation_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
         f"{BENCH_DIR}/stage11/s11_haplotype_validation_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: 4
+    threads: 8
     resources:
         mem_mb = 16000,
         runtime = 90,
@@ -76,7 +77,8 @@ rule s11_haplotype_validation:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.strat}) $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage11/validate_gene_haplotypes.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+        {HOST_PY} {input.impl:q} --workers {threads} \
             --config {input.config_file} --top-genes {input.top_genes} \
             --raw-vcf {input.raw_vcf} --clean-fam {input.fam} --pheno-tsv {input.phe} \
             --subpop-tsv {input.subpop} --q-uni {input.q_uni} --kin {input.kin} \

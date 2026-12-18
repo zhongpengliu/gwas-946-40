@@ -2,7 +2,9 @@
 # Stage05, single quantitative trait. Read the pruned panel and aligned table.
 # Check the number of retained samples and the final hits in blupmrllm_audit.json.
 args <- commandArgs(trailingOnly=TRUE)
-if (length(args) != 9) stop("Expected: model.R panel traits.tsv trait raw_dir max_snps lod radius_kb seed")
+if (!length(args) %in% 9:10) stop("Expected model.R panel traits.tsv trait raw_dir max_snps lod radius_kb seed [workers]")
+workers <- if (length(args) == 10L) as.integer(args[10]) else 1L
+if (is.na(workers) || workers < 1L) stop("Invalid worker count")
 source(args[1])
 prefix <- args[2]
 trait <- args[4]
@@ -49,8 +51,17 @@ print(table(tests$Status))
 
 # Adaptive abess selection per chromosome, then empirical Bayes and LOD tests.
 idx <- screen_markers(tests$P, map$CHR, map$BP, radius)
-chosen <- idx[select_by_chr(g[, idx, drop=FALSE], map$CHR[idx], y)]
-hits <- blup_hits(y, g[, chosen, drop=FALSE], lod)
+# Only the independent fits use workers. The two selection passes remain ordered.
+workers <- min(workers, length(unique(map$CHR[idx])))
+pool <- NULL
+if (workers > 1L) {
+  Sys.setenv(OMP_NUM_THREADS=1, OPENBLAS_NUM_THREADS=1, MKL_NUM_THREADS=1)
+  pool <- parallel::makePSOCKcluster(workers)
+  parallel::clusterExport(pool, "residual_ss")
+}
+chosen <- idx[select_by_chr(g[, idx, drop=FALSE], map$CHR[idx], y, pool)]
+hits <- blup_hits(y, g[, chosen, drop=FALSE], lod, pool=pool)
+if (!is.null(pool)) parallel::stopCluster(pool)
 stats <- map[chosen[hits$index], , drop=FALSE]
 # Match the reported precision of mrMLM's final association table.
 reported <- function(x) ifelse(abs(x) < 1e-4, signif(x, 5), round(x, 4))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
 from pathlib import Path
@@ -15,7 +16,11 @@ def parse_args():
     p.add_argument("--downstream-tag", default="")
     p.add_argument("--out-qtl", required=True)
     p.add_argument("--out-summary", required=True)
-    return p.parse_args()
+    p.add_argument("--workers", type=int, default=1)
+    args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
+    return args
 
 
 def main():
@@ -29,8 +34,9 @@ def main():
     qtl_hdr = None
     summary_rows = []
 
-    for tr in traits:
-        s12 = (tdir / tr / args.downstream_tag / "Stage12_Final_Delivery") if args.downstream_tag else (tdir / tr / "Stage12_Final_Delivery")
+    def read_trait(tr):
+        rows = []
+        s12 = tdir / tr / args.downstream_tag / "Stage12_Final_Delivery"
         m_file = s12 / "Master_QTL_Consensus_with_Genes.tsv"
         g_file = s12 / "Top_Candidate_Genes_Per_QTL.tsv"
         r_file = s12 / "Final_Integrated_GWAS_Report.md"
@@ -42,35 +48,29 @@ def main():
             if not required.is_file():
                 raise FileNotFoundError(required)
         t1 = t2 = t3 = 0
-        if m_file.is_file():
-            with m_file.open(newline="", encoding="utf-8") as fh:
-                rd = csv.DictReader(fh, delimiter="\t")
-                if not {"Regional_Tier", "Model_Lead_r2", "Evidence_Tier", "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"}.issubset(rd.fieldnames or []):
-                    raise ValueError(f"Outdated QTL summary: {m_file}")
-                if qtl_hdr is not None and qtl_hdr[1:] != rd.fieldnames:
-                    raise ValueError(f"Inconsistent QTL schema: {m_file}")
-                if qtl_hdr is None and rd.fieldnames:
-                    qtl_hdr = ["Trait"] + list(rd.fieldnames)
-                for row in rd:
-                    tier = row.get("Evidence_Tier", "")
-                    if tier == "Tier 1":
-                        t1 += 1
-                    elif tier == "Tier 2":
-                        t2 += 1
-                    elif tier == "Tier 3":
-                        t3 += 1
-                    else:
-                        raise ValueError(f"Unknown QTL tier {tier!r} in {m_file}")
-                    row_out = {"Trait": tr}
-                    row_out.update(row)
-                    all_qtl_rows.append(row_out)
+        with m_file.open(newline="", encoding="utf-8") as fh:
+            rd = csv.DictReader(fh, delimiter="\t")
+            if not {"Regional_Tier", "Model_Lead_r2", "Evidence_Tier", "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"}.issubset(rd.fieldnames or []):
+                raise ValueError(f"Outdated QTL summary: {m_file}")
+            header = ["Trait", *rd.fieldnames]
+            for row in rd:
+                tier = row.get("Evidence_Tier", "")
+                if tier == "Tier 1":
+                    t1 += 1
+                elif tier == "Tier 2":
+                    t2 += 1
+                elif tier == "Tier 3":
+                    t3 += 1
+                else:
+                    raise ValueError(f"Unknown QTL tier {tier!r} in {m_file}")
+                row_out = {"Trait": tr}
+                row_out.update(row)
+                rows.append(row_out)
 
-        n_top_genes = 0
-        if g_file.is_file():
-            with g_file.open(newline="", encoding="utf-8") as fh:
-                n_top_genes = sum(1 for _ in csv.DictReader(fh, delimiter="\t"))
+        with g_file.open(newline="", encoding="utf-8") as fh:
+            n_top_genes = sum(1 for _ in csv.DictReader(fh, delimiter="\t"))
 
-        summary_rows.append({
+        summary = {
             "Trait": tr,
             "Tier1_QTLs": t1,
             "Tier2_QTLs": t2,
@@ -80,12 +80,18 @@ def main():
             "REMMAX_Fit": manifest["remmax_variance_fit"],
             "BLUPmrMLM_Fit": manifest["blup_variance_fit"],
             "Fast3_Notes": ",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",
-            "Report_Exists": "Yes" if r_file.is_file() else "No",
+            "Report_Exists": "Yes",
             "Delivery_Dir": str(s12),
-        })
+        }
+        return header, rows, summary
 
-    if qtl_hdr is None:
-        qtl_hdr = ["Trait", "QTL_ID", "CHR", "Start", "End", "Evidence_Tier", "Top_Prioritized_Genes"]
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(traits))) as pool:
+        for header, rows, summary in pool.map(read_trait, traits):
+            if qtl_hdr is not None and qtl_hdr != header:
+                raise ValueError(f"Inconsistent QTL schema for {summary['Trait']}")
+            qtl_hdr = header
+            all_qtl_rows.extend(rows)
+            summary_rows.append(summary)
 
     out_q = Path(args.out_qtl)
     out_q.parent.mkdir(parents=True, exist_ok=True)

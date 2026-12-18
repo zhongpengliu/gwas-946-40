@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import bisect
 import csv
 import json
@@ -12,6 +13,139 @@ import urllib.parse
 from collections import defaultdict
 from pathlib import Path
 import yaml
+
+
+def interval_genes(gff3, qtl_intervals):
+    # Parse MSU7 genes cleanly with strand
+    genes_by_chr = defaultdict(list)
+    for line in open(gff3, encoding="utf-8"):
+        if not line or line.startswith("#"):
+            continue
+        ps = line.rstrip("\n").split("\t")
+        if len(ps) < 9 or ps[2] != "gene":
+            continue
+        ch_s = ps[0].replace("Chr", "").replace("chr", "")
+        if not ch_s.isdigit():
+            continue
+        ch = int(ch_s)
+        m = re.search(r"ID=([^;\s]+)", ps[8])
+        if not m:
+            continue
+        gid = m.group(1)
+        m_n = re.search(r"Note=([^;\n]+)", ps[8])
+        note = urllib.parse.unquote(m_n.group(1)) if m_n else ""
+        is_te = "Yes" if any(k in note.lower() for k in ("transposon", "retrotransposon", "ty1-copia", "ty3-gypsy")) else "No"
+        genes_by_chr[ch].append({"Gene_ID": gid, "CHR": ch, "Start": int(ps[3]), "End": int(ps[4]), "Strand": ps[6], "Is_TE": is_te, "Note": note})
+
+    # Target genes inside any Tier 1/2 window
+    target_genes = {}
+    for qid, wlist in qtl_intervals.items():
+        for ch, ws, we, wname in wlist:
+            for g in genes_by_chr.get(ch, []):
+                if not (g["End"] < ws or g["Start"] > we):
+                    target_genes[(qid, g["Gene_ID"])] = (g, wname)
+    return target_genes
+
+
+def read_susie(pip_file, win_to_qtl):
+    # A SNP may occur in overlapping windows. Evidence belongs to its own QTL.
+    summary = json.loads(Path(pip_file).with_name("susie_summary.json").read_text(encoding="utf-8"))
+    win_conv_map = {item["window"]: item.get("status") == "OK" and item.get("converged") is True
+                    for item in summary}
+    if len(win_conv_map) != len(summary) or set(win_conv_map) != set(win_to_qtl):
+        raise ValueError("SuSiE summary windows disagree with Stage 08")
+    pips_by_qtl = defaultdict(list)
+    with open(pip_file, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            wn, qid = r["window"], r["QTL_ID"]
+            if win_to_qtl.get(wn) != qid:
+                raise ValueError(f"Unexpected SuSiE window/QTL {wn}/{qid}")
+            pip = float(r["PIP"])
+            if not 0 <= pip <= 1:
+                raise ValueError(f"Invalid PIP for {wn}")
+            in_cs = r["cs_id"].strip().startswith("CS")
+            is_conv = win_conv_map[wn] and r.get("converged", "").strip().lower() in ("yes", "true", "1")
+            pips_by_qtl[qid].append((int(r["POS"]), pip, in_cs, is_conv))
+    for values in pips_by_qtl.values():
+        values.sort(key=lambda x: x[0])
+    pos_index = {qid: [x[0] for x in values] for qid, values in pips_by_qtl.items()}
+    return win_conv_map, pips_by_qtl, pos_index
+
+
+def read_magma(path):
+    # Index MAGMA (both raw P and BH_FDR for full transparency)
+    magma_p = {}
+    magma_fdr = {}
+    if Path(path).is_file():
+        with open(path, newline="", encoding="utf-8") as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                gene = r["GENE"]
+                p, fdr = float(r["P"]), float(r["BH_FDR"])
+                if gene in magma_p or not (0 <= p <= 1 and 0 <= fdr <= 1):
+                    raise ValueError(f"Duplicate or invalid MAGMA record: {gene}")
+                magma_p[gene] = p
+                magma_fdr[gene] = fdr
+    return magma_p, magma_fdr
+
+
+def read_functional(ann_vcf, gwas_mlm):
+    # Index SnpEff HIGH/MODERATE -> gene -> SNP IDs, then map Q+K MLM P
+    func_snps_by_gene = defaultdict(set)
+    wanted_func_snps = set()
+    if Path(ann_vcf).is_file():
+        with open(ann_vcf, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("#"):
+                    continue
+                ps = line.split("\t", 8)
+                if len(ps) < 8:
+                    continue
+                sid = ps[2]
+                m = re.search(r"ANN=([^;\s]+)", ps[7])
+                if not m:
+                    continue
+                for entry in m.group(1).split(","):
+                    ep = entry.split("|")
+                    if len(ep) >= 5 and ep[2] in ("HIGH", "MODERATE"):
+                        gid = ep[4]
+                        func_snps_by_gene[gid].add(sid)
+                        wanted_func_snps.add(sid)
+
+    mlm_p_map = {}
+    if wanted_func_snps:
+        with open(gwas_mlm, newline="", encoding="utf-8") as fh:
+            reader = csv.reader(fh, delimiter="\t")
+            header = next(reader)
+            snp_col, p_col = header.index("SNP"), header.index("P")
+            for row in reader:
+                if not row:
+                    continue
+                snp = row[snp_col]
+                if snp not in wanted_func_snps:
+                    continue
+                if snp in mlm_p_map:
+                    raise ValueError(f"Duplicate functional SNP in GWAS: {snp}")
+                value = row[p_col].strip()
+                pval = None if value in ("", "NA", ".") else float(value)
+                if pval is not None and not 0 <= pval <= 1:
+                    raise ValueError(f"Invalid functional SNP P for {snp}: {value}")
+                mlm_p_map[snp] = pval
+    return func_snps_by_gene, mlm_p_map
+
+
+def read_ricepilaf(directory, win_to_qtl):
+    # Only the declared Stage 10 output is current. The cache can contain obsolete windows.
+    rp_best = {}
+    with (Path(directory) / "ricepilaf_top_genes.tsv").open(newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if win_to_qtl.get(r["name"]) != r["QTL_ID"]:
+                raise ValueError("RicePilaf and Stage 08 windows disagree")
+            key = (r["QTL_ID"], r["Gene"])
+            rk, sc = int(r["rank"]), float(r["combined_score"])
+            prev = rp_best.get(key)
+            if math.isfinite(sc) and (prev is None or (sc, -rk) > (prev[1], -prev[0])):
+                rp_best[key] = (rk, sc)
+    return rp_best
 
 
 def main():
@@ -26,7 +160,10 @@ def main():
     p.add_argument("--ricepilaf-dir", required=True)
     p.add_argument("--out-all", required=True)
     p.add_argument("--out-top", required=True)
+    p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     gcfg = cfg["gene_prioritization"]
@@ -55,120 +192,25 @@ def main():
         qtl_intervals[w["QTL_ID"]].append((int(w["chrom"]), int(w["start"]), int(w["end"]), w["name"]))
         win_to_qtl[w["name"]] = w["QTL_ID"]
 
-    # Parse MSU7 genes cleanly with strand
-    genes_by_chr = defaultdict(list)
-    for line in open(args.gff3, encoding="utf-8"):
-        if not line or line.startswith("#"):
-            continue
-        ps = line.rstrip("\n").split("\t")
-        if len(ps) < 9 or ps[2] != "gene":
-            continue
-        ch_s = ps[0].replace("Chr", "").replace("chr", "")
-        if not ch_s.isdigit():
-            continue
-        ch = int(ch_s)
-        m = re.search(r"ID=([^;\s]+)", ps[8])
-        if not m:
-            continue
-        gid = m.group(1)
-        m_n = re.search(r"Note=([^;\n]+)", ps[8])
-        note = urllib.parse.unquote(m_n.group(1)) if m_n else ""
-        is_te = "Yes" if any(k in note.lower() for k in ("transposon", "retrotransposon", "ty1-copia", "ty3-gypsy")) else "No"
-        genes_by_chr[ch].append({"Gene_ID": gid, "CHR": ch, "Start": int(ps[3]), "End": int(ps[4]), "Strand": ps[6], "Is_TE": is_te, "Note": note})
-
-    # Target genes inside any Tier 1/2 window
-    target_genes = {}
-    win_gene_map = defaultdict(set)
-    for qid, wlist in qtl_intervals.items():
-        for ch, ws, we, wname in wlist:
-            for g in genes_by_chr.get(ch, []):
-                if not (g["End"] < ws or g["Start"] > we):
-                    target_genes[(qid, g["Gene_ID"])] = (g, wname)
-                    win_gene_map[g["Gene_ID"]].add(qid)
-
-    # A SNP may occur in overlapping windows. Evidence belongs to its own QTL.
-    summary = json.loads(Path(args.susie_pips).with_name("susie_summary.json").read_text(encoding="utf-8"))
-    win_conv_map = {item["window"]: item.get("status") == "OK" and item.get("converged") is True
-                    for item in summary}
-    if len(win_conv_map) != len(summary) or set(win_conv_map) != set(win_to_qtl):
-        raise ValueError("SuSiE summary windows disagree with Stage 08")
-    pips_by_qtl = defaultdict(list)
-    with open(args.susie_pips, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            wn, qid = r["window"], r["QTL_ID"]
-            if win_to_qtl.get(wn) != qid:
-                raise ValueError(f"Unexpected SuSiE window/QTL {wn}/{qid}")
-            pip = float(r["PIP"])
-            if not 0 <= pip <= 1:
-                raise ValueError(f"Invalid PIP for {wn}")
-            in_cs = r["cs_id"].strip().startswith("CS")
-            is_conv = win_conv_map[wn] and r.get("converged", "").strip().lower() in ("yes", "true", "1")
-            pips_by_qtl[qid].append((int(r["POS"]), pip, in_cs, is_conv))
-    for values in pips_by_qtl.values():
-        values.sort(key=lambda x: x[0])
-    pos_index = {qid: [x[0] for x in values] for qid, values in pips_by_qtl.items()}
-
-    # Index MAGMA (both raw P and BH_FDR for full transparency)
-    magma_p = {}
-    magma_fdr = {}
-    if Path(args.magma_fdr).is_file():
-        with open(args.magma_fdr, newline="", encoding="utf-8") as fh:
-            for r in csv.DictReader(fh, delimiter="\t"):
-                gene = r["GENE"]
-                p, fdr = float(r["P"]), float(r["BH_FDR"])
-                if gene in magma_p or not (0 <= p <= 1 and 0 <= fdr <= 1):
-                    raise ValueError(f"Duplicate or invalid MAGMA record: {gene}")
-                magma_p[gene] = p
-                magma_fdr[gene] = fdr
-
-    # Index SnpEff HIGH/MODERATE -> gene -> SNP IDs, then map Q+K MLM P
-    func_snps_by_gene = defaultdict(set)
-    wanted_func_snps = set()
-    if Path(args.ann_vcf).is_file():
-        with open(args.ann_vcf, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if line.startswith("#"):
-                    continue
-                ps = line.split("\t", 8)
-                if len(ps) < 8:
-                    continue
-                sid = ps[2]
-                m = re.search(r"ANN=([^;\s]+)", ps[7])
-                if not m:
-                    continue
-                for entry in m.group(1).split(","):
-                    ep = entry.split("|")
-                    if len(ep) >= 5 and ep[2] in ("HIGH", "MODERATE"):
-                        gid = ep[4]
-                        func_snps_by_gene[gid].add(sid)
-                        wanted_func_snps.add(sid)
-
-    mlm_p_map = {}
-    if wanted_func_snps:
-        with open(args.gwas_mlm, newline="", encoding="utf-8") as fh:
-            for r in csv.DictReader(fh, delimiter="\t"):
-                snp = r["SNP"]
-                if snp not in wanted_func_snps:
-                    continue
-                if snp in mlm_p_map:
-                    raise ValueError(f"Duplicate functional SNP in GWAS: {snp}")
-                value = r["P"].strip()
-                pval = None if value in ("", "NA", ".") else float(value)
-                if pval is not None and not 0 <= pval <= 1:
-                    raise ValueError(f"Invalid functional SNP P for {snp}: {value}")
-                mlm_p_map[snp] = pval
-
-    # Only the declared Stage 10 output is current. The cache can contain obsolete windows.
-    rp_best = {}
-    with (Path(args.ricepilaf_dir) / "ricepilaf_top_genes.tsv").open(newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            if win_to_qtl.get(r["name"]) != r["QTL_ID"]:
-                raise ValueError("RicePilaf and Stage 08 windows disagree")
-            key = (r["QTL_ID"], r["Gene"])
-            rk, sc = int(r["rank"]), float(r["combined_score"])
-            prev = rp_best.get(key)
-            if math.isfinite(sc) and (prev is None or (sc, -rk) > (prev[1], -prev[0])):
-                rp_best[key] = (rk, sc)
+    # Independent evidence sources converge here, before ranking within each QTL.
+    if args.workers == 1:
+        func_snps_by_gene, mlm_p_map = read_functional(args.ann_vcf, args.gwas_mlm)
+        target_genes = interval_genes(args.gff3, qtl_intervals)
+        magma_p, magma_fdr = read_magma(args.magma_fdr)
+        win_conv_map, pips_by_qtl, pos_index = read_susie(args.susie_pips, win_to_qtl)
+        rp_best = read_ricepilaf(args.ricepilaf_dir, win_to_qtl)
+    else:
+        with ProcessPoolExecutor(max_workers=min(5, args.workers)) as pool:
+            functional = pool.submit(read_functional, args.ann_vcf, args.gwas_mlm)
+            genes = pool.submit(interval_genes, args.gff3, qtl_intervals)
+            magma = pool.submit(read_magma, args.magma_fdr)
+            susie = pool.submit(read_susie, args.susie_pips, win_to_qtl)
+            ricepilaf = pool.submit(read_ricepilaf, args.ricepilaf_dir, win_to_qtl)
+            target_genes = genes.result()
+            magma_p, magma_fdr = magma.result()
+            win_conv_map, pips_by_qtl, pos_index = susie.result()
+            rp_best = ricepilaf.result()
+            func_snps_by_gene, mlm_p_map = functional.result()
 
     all_rows = []
     for (qid, gid), (g, wname) in target_genes.items():

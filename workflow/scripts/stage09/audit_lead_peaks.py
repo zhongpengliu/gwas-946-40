@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import math
 import re
@@ -125,7 +126,10 @@ def main():
         p.add_argument("--" + name, required=True)
     p.add_argument("--primary-trait", required=True)
     p.add_argument("--bind", default="/public")
+    p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
     with open(args.clean_fam, encoding="utf-8") as fh:
         iids = [line.split()[1] for line in fh if line.strip()]
@@ -156,18 +160,20 @@ def main():
                 "Primary_GEMMA_Status", "Primary_GEMMA_Beta", "Primary_GEMMA_SE", "Primary_GEMMA_P")]
     directory = Path(args.out_cc).parent
     directory.mkdir(parents=True, exist_ok=True)
-    for row in t12:
+
+    def audit(row):
         snp, bp = row["Rep_SNP"], row["Rep_BP"]
         ch = snp.split("__")[0] if "__" in snp else f"Chr{row['CHR']}"
         ref, alt, x, dps = query_lead(prefix, args.raw_vcf, snp, ch, bp, iids, has_dp)
         depth_status = ("FORMAT_DP_ABSENT" if not has_dp else "NO_OBSERVED_DP" if not dps
                         else "PARTIAL_DP" if len(dps) < len(x) else "OK")
         nmiss = int(np.isnan(x).sum())
-        depth_rows.append((row["QTL_ID"], snp, row["CHR"], bp, len(x), f"{1 - nmiss / len(x):.4f}",
+        depth = (row["QTL_ID"], snp, row["CHR"], bp, len(x), f"{1 - nmiss / len(x):.4f}",
                            *(int((x == g).sum()) for g in (0, 1, 2)), nmiss,
                            f"{statistics.median(dps):.1f}" if dps else "NA",
                            f"{sum(v >= 4 for v in dps) / len(dps):.4f}" if dps else "NA",
-                           len(dps), depth_status))
+                           len(dps), depth_status)
+        complete = None
         if snp in targets:
             n, status, beta, se, pv = complete_case(prefix, directory, args.kin, args.q_gemma,
                                                     cov, snp, ref, alt, x, y)
@@ -175,8 +181,15 @@ def main():
             base = ("SNP_NOT_FOUND", "NA", "NA", "NA")
             if hit:
                 base = oriented_result(hit["A1"], hit["A2"], hit["BETA"], hit["SE"], hit["P"], ref, alt)
-            cc_rows.append((row["QTL_ID"], snp, row["Lead_F_MISS"], row["Miss_Audit_Note"],
-                            n, beta, pv, se, status, alt, ref, *base))
+            complete = (row["QTL_ID"], snp, row["Lead_F_MISS"], row["Miss_Audit_Note"],
+                            n, beta, pv, se, status, alt, ref, *base)
+        return depth, complete
+
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(t12) or 1)) as pool:
+        for depth, complete in pool.map(audit, t12):
+            depth_rows.append(depth)
+            if complete is not None:
+                cc_rows.append(complete)
 
     for path, rows in ((args.out_depth, depth_rows), (args.out_cc, cc_rows)):
         tmp = Path(path + ".tmp")

@@ -1,5 +1,6 @@
 """Join selected genes to tests by trait, QTL and gene. No trait-specific scoring."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import math
 from collections import Counter
@@ -80,8 +81,17 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    rows = [r for t in args.traits for r in collect(t, args.root / t / args.tag)]
+    if args.workers < 1 or len(set(args.traits)) != len(args.traits):
+        parser.error("Require positive workers and distinct trait names")
+
+    def read_trait(trait):
+        return list(collect(trait, args.root / trait / args.tag))
+
+    # The planned family spans all selected traits, including non-estimable contrasts.
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(args.traits))) as pool:
+        rows = [row for group in pool.map(read_trait, args.traits) for row in group]
     correct(rows)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", newline="", encoding="utf-8") as stream:

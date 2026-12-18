@@ -69,6 +69,12 @@ class TestWorkflowDryRun(unittest.TestCase):
                 files = [line.split("\t")[0] for line in result.stdout.splitlines()
                          if line.startswith(str(out) + "/")]
                 self.assertTrue(files, (stage, result.stdout))
+                if index == 1:
+                    for name in ("s01_clean_vcf", "s01_ld_core", "s01_sparse", "s01_meff"):
+                        self.assertIn(name, result.stdout)
+                if index == 3:
+                    self.assertIn("s03_kinship", result.stdout)
+                    self.assertIn("s03_pca", result.stdout)
                 if index == 2:
                     self.assertEqual(sum("/traits_by_name/gemma." in f for f in files), n)
                 if index == 4 and n == 1:
@@ -77,6 +83,13 @@ class TestWorkflowDryRun(unittest.TestCase):
                                           cwd=directory, text=True, capture_output=True, timeout=60)
                     self.assertEqual(plan.returncode, 0, plan.stderr)
                     self.assertIn(f"-p {out}/Stage02_Phenotype/traits_by_name/gemma.Trait_0.txt", plan.stdout + plan.stderr)
+                    self.assertIn("s04_chromosome_panel", plan.stdout)
+                    self.assertIn("s04_rmvp_mlm_trait", plan.stdout)
+                    if diagnostics:
+                        self.assertIn("s04_emmax_cov_Trait_0.log", plan.stdout)
+                        self.assertIn("s04_emmax_Trait_0.log", plan.stdout)
+                    for model in ("gemma_lmm", "rmvp_mlm"):
+                        self.assertIn(f"s04_plot_{model}_Trait_0.log", plan.stdout)
                 if index == 6:
                     self.assertEqual(sum(p.endswith("/bpea/qtl.intervals.tsv") for p in files), n if bpea else 0)
                 if index in (7, 8, 9, 10, 11, 12):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import math
 import statistics
@@ -148,7 +149,10 @@ def main():
     p.add_argument("--out-contrasts", required=True)
     p.add_argument("--master-qtl")
     p.add_argument("--out-pairs")
+    p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
     if bool(args.master_qtl) != bool(args.out_pairs):
         p.error("Supply --master-qtl and --out-pairs together")
 
@@ -222,7 +226,9 @@ def main():
     pheno_sids = [s for s in fam_iids if s in phe and math.isfinite(phe[s])]
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
     has_dp = has_format_dp(prefix, args.raw_vcf) if targets else False
-    for t in targets:
+
+    def validate_gene(t):
+        strata_rows = []
         reg = f"{t['Chrom']}:{t['Start']}-{t['End']}"
         extract_region = "GeneBody"
         calls, depths, sites = region_calls(prefix, args.raw_vcf, reg, fam_iids, has_dp)
@@ -232,7 +238,9 @@ def main():
             calls, depths, sites = region_calls(prefix, args.raw_vcf, reg_p, fam_iids, has_dp)
         raw_hap = haplotype_groups(calls, depths, miss_cut, dp_cut)
         if args.out_pairs and (t["QTL_ID"], t["Gene_ID"]) in seen_pairs:
-            by_qtl[t["QTL_ID"]][t["Gene_ID"]] = np.asarray([raw_hap[s] for s in fam_iids])
+            labels = np.asarray([raw_hap[s] for s in fam_iids])
+        else:
+            labels = None
         n_depth_missing = sum(raw_hap[s] == "Depth_Missing" for s in pheno_sids)
         if not sites:
             depth_status = "NO_VARIANTS"
@@ -271,7 +279,7 @@ def main():
                     continue
                 m_b = statistics.mean(vals_blup)
                 sd_b = statistics.stdev(vals_blup) if len(vals_blup) > 1 else 0.0
-                strat_lines.append(f"{t['QTL_ID']}\t{t['Gene_ID']}\t{t['Symbol']}\t{st}\t{hg}\t{len(vals_blup)}\t{m_b:.4f}\t{sd_b:.4f}\t{args.primary_trait}\n")
+                strata_rows.append(f"{t['QTL_ID']}\t{t['Gene_ID']}\t{t['Symbol']}\t{st}\t{hg}\t{len(vals_blup)}\t{m_b:.4f}\t{sd_b:.4f}\t{args.primary_trait}\n")
 
         # Formal Q+K contrast STRICTLY among fully-typed homozygous common haplotypes (NEVER including Untyped/Partial_Missing!)
         major_groups = [
@@ -313,7 +321,7 @@ def main():
             X_ut = np.asarray([[1.0 if hap_grp[fam_iids[i]] == "Untyped" else 0.0] for i in u_idx], dtype=np.float64)
             ut_test = test_contrast(y_u, X_cov_u, X_ut, K_mat[np.ix_(u_idx, u_idx)])
 
-        con_records.append({
+        record = {
             "QTL_ID": t["QTL_ID"], "Gene_ID": t["Gene_ID"], "Symbol": t["Symbol"],
             "N_Typed_Haps": len(major_groups), "N_Typed_Pheno": n_typed_pheno_used,
             "Hap_List": ",".join(major_groups) or "None",
@@ -322,7 +330,16 @@ def main():
             "hap_test": hap_test, "Untyped_Test_Status": ut_test.status,
             "Extraction_Region": extract_region,
             "Depth_Status": depth_status, "N_Depth_Missing_Pheno": n_depth_missing,
-        })
+        }
+        return strata_rows, record, labels
+
+    # Independent regions share read-only Q and K. Collect in input order before FDR.
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(targets) or 1)) as pool:
+        for strata_rows, record, labels in pool.map(validate_gene, targets):
+            strat_lines.extend(strata_rows)
+            con_records.append(record)
+            if labels is not None:
+                by_qtl[record["QTL_ID"]][record["Gene_ID"]] = labels
 
     # Benjamini-Hochberg FDR across all valid Q+K haplotype contrasts within this trait
     valid_qk = [(i, r["QK_Net_Contrast_P"]) for i, r in enumerate(con_records) if math.isfinite(r["QK_Net_Contrast_P"])]
@@ -375,7 +392,8 @@ def main():
             return marker, np.array([dosage[calls[s][0]] for s in fam_iids])
 
         y = np.array([phe.get(s, math.nan) for s in fam_iids])
-        write_pairs(args.out_pairs, args.primary_trait, by_qtl, y, Q_mat, K_mat, min_hap, get_peak, test_contrast)
+        write_pairs(args.out_pairs, args.primary_trait, by_qtl, y, Q_mat, K_mat, min_hap, get_peak, test_contrast,
+                    workers=args.workers)
     print(f"[Stage11 haps] validated {len(targets)} candidate/anchor genes.")
 
 

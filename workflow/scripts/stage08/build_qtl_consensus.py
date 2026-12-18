@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import shutil
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import yaml
 
@@ -46,7 +47,11 @@ def parse_args():
     p.add_argument("--out-bed", required=True)
     p.add_argument("--out-epi-pairs", required=True)
     p.add_argument("--out-env-peaks", required=True)
-    return p.parse_args()
+    p.add_argument("--threads", type=int, default=1)
+    args = p.parse_args()
+    if args.threads < 1:
+        p.error("threads must be positive")
+    return args
 
 
 def norm_chr(c: str) -> int | None:
@@ -174,7 +179,7 @@ def load_remmax(path: str, fit="CONVERGED", expected_count=None):
     return pairs
 
 
-def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[tuple[str, str], float], set[str], str, str]:
+def compute_pairwise_r2(plink: str, bfile: str, snps, bim_coords, threads) -> tuple[dict[tuple[str, str], float], set[str], str, str]:
     """Compute pairwise r^2 across all extracted SNPs (both intra-chr any distance and inter-chr).
 
     Returns (r2_map, present_snps_in_bim, status, error_msg) where status is one of:
@@ -186,19 +191,8 @@ def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[t
     if not uniq_snps:
         return r2_map, set(), "NOT_NEEDED", ""
 
-    # Verify which SNPs actually exist in bfile.bim so missing IDs are never silently treated as r2=0
-    bim_path = Path(bfile + ".bim")
-    wanted = set(uniq_snps)
-    present_snps: set[str] = set()
-    if bim_path.is_file():
-        with bim_path.open(encoding="utf-8") as fh:
-            for line in fh:
-                ps = line.split()
-                if len(ps) >= 2 and ps[1] in wanted:
-                    present_snps.add(ps[1])
-    else:
-        return r2_map, set(), "LD_CALC_FAILED", f"Missing bim file: {bim_path}"
-
+    # These coordinates were already read from the same BIM, including override IDs.
+    present_snps = set(uniq_snps).intersection(bim_coords)
     valid_snps = sorted(present_snps)
     if len(valid_snps) < 2:
         return r2_map, present_snps, "NOT_NEEDED", ""
@@ -211,7 +205,7 @@ def compute_pairwise_r2(plink: str, bfile: str, snps: list[str]) -> tuple[dict[t
         try:
             proc = subprocess.run(
                 [plink, "--bfile", bfile, "--extract", str(sfile), "--r2", "inter-chr", "--ld-window-r2", "0",
-                 "--keep-allele-order", "--allow-extra-chr", "--out", str(outp)],
+                 "--keep-allele-order", "--allow-extra-chr", "--threads", str(threads), "--out", str(outp)],
                 check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
         except OSError as exc:
@@ -281,6 +275,44 @@ def audit_model_leads(q, r2_map, bim_coords, min_r2, bonf_p, p_eff, genotypes):
     q["Tier1_Min_Lead_r2"] = min_r2
 
 
+def read_variant_qc(path, wanted):
+    # Keep only QC stats for candidate markers, avoiding a genome-sized dict per trait.
+    vstats = {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            if row["SNP"] not in wanted:
+                continue
+            if row["SNP"] in vstats:
+                raise ValueError(f"Duplicate variant QC: {row['SNP']}")
+            vstats[row["SNP"]] = {
+                "N_HOM_MINOR": int(float(row["N_HOM_MINOR"])),
+                "F_MISS": float(row["F_MISS"]),
+                "MAF": float(row["MAF"]),
+            }
+    return vstats
+
+
+def read_marker_map(prefix, wanted):
+    # Load bim SNP coordinates for SNP count caps inside fine-mapping windows
+    bim_coords, offsets = {}, {}
+    m_total = 0
+    bim_pos_by_chr = defaultdict(list)
+    with open(prefix + ".bim", encoding="utf-8") as fh:
+        for m_total, line in enumerate(fh, start=1):
+            ps = line.split()
+            ch = norm_chr(ps[0])
+            if ch:
+                bim_pos_by_chr[ch].append(int(ps[3]))
+                if ps[1] in wanted:
+                    if ps[1] in bim_coords:
+                        raise ValueError(f"Ambiguous SNP id in .bim: {ps[1]}")
+                    bim_coords[ps[1]] = (ch, int(ps[3]))
+                    offsets[ps[1]] = m_total - 1
+    for ch in bim_pos_by_chr:
+        bim_pos_by_chr[ch].sort()
+    return bim_coords, offsets, m_total, bim_pos_by_chr
+
+
 def main():
     args = parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
@@ -316,37 +348,15 @@ def main():
     camp_b_raw = [h for p in args.camp_b_sigs for h in load_std_sig(p, CAMP_B_MODELS)]
     wanted = {h["SNP"] for h in camp_a_raw + camp_b_raw} | {ov.get("rep_snp") for ov in overrides}
 
-    # Keep only QC stats for candidate markers, avoiding a genome-sized dict per trait.
-    vstats = {}
-    with open(args.var_stats, newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh, delimiter="\t"):
-            if row["SNP"] not in wanted:
-                continue
-            if row["SNP"] in vstats:
-                raise ValueError(f"Duplicate variant QC: {row['SNP']}")
-            vstats[row["SNP"]] = {
-                "N_HOM_MINOR": int(float(row["N_HOM_MINOR"])),
-                "F_MISS": float(row["F_MISS"]),
-                "MAF": float(row["MAF"]),
-            }
-
-    # Load bim SNP coordinates for SNP count caps inside fine-mapping windows
-    bim_coords, offsets = {}, {}
-    m_total = 0
-    bim_pos_by_chr = defaultdict(list)
-    with open(args.bfile + ".bim", encoding="utf-8") as fh:
-        for m_total, line in enumerate(fh, start=1):
-            ps = line.split()
-            ch = norm_chr(ps[0])
-            if ch:
-                bim_pos_by_chr[ch].append(int(ps[3]))
-                if ps[1] in wanted:
-                    if ps[1] in bim_coords:
-                        raise ValueError(f"Ambiguous SNP id in .bim: {ps[1]}")
-                    bim_coords[ps[1]] = (ch, int(ps[3]))
-                    offsets[ps[1]] = m_total - 1
-    for ch in bim_pos_by_chr:
-        bim_pos_by_chr[ch].sort()
+    # Keep the large position list in this process. The worker returns only candidate QC.
+    if args.threads > 1 and wanted:
+        with ProcessPoolExecutor(max_workers=1) as pool:
+            qc_rows = pool.submit(read_variant_qc, args.var_stats, wanted)
+            bim_coords, offsets, m_total, bim_pos_by_chr = read_marker_map(args.bfile, wanted)
+            vstats = qc_rows.result()
+    else:
+        vstats = read_variant_qc(args.var_stats, wanted)
+        bim_coords, offsets, m_total, bim_pos_by_chr = read_marker_map(args.bfile, wanted)
 
     gt = count_variants(args, offsets, m_total, vstats, min_hom)
     hits = screen_hits(args, cfg, qc, camp_a_raw + camp_b_raw, bim_coords, gt)
@@ -495,7 +505,8 @@ def main():
                       and gt.get(q["Rep_SNP"], {}).get("GT_QC") == "PASS"})
     # Batch the direct lead comparisons with the existing representative-SNP LD audit.
     ld_snps = {q["Rep_SNP"] for q in qtls} | {h["SNP"] for q in qtls for h in q["Leads"].values()}
-    r2_map, present_snps, ld_status, _ld_err = compute_pairwise_r2(plink_bin, args.bfile, sorted(ld_snps))
+    r2_map, present_snps, ld_status, _ld_err = compute_pairwise_r2(
+        plink_bin, args.bfile, ld_snps, bim_coords, args.threads)
 
     for q in qtls:
         flags = []

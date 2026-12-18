@@ -69,6 +69,9 @@ rule s12_backfill_and_manifest:
         """
 
 
+S12_FIGURES = ["1_Multimodel_Consensus", "2_FineMapping_Gene_Triangulation", "3_Candidate_Haplotype_Effects"]
+
+
 rule s12_plot_figures:
     input:
         impl = f"{SCRIPTS}/stage12/plot_publication_figures.R",
@@ -76,18 +79,17 @@ rule s12_plot_figures:
         top_genes = f"{T_S12}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S12}/Top_Gene_Haplotypes_Stratified.tsv",
     output:
-        fig1_png = f"{T_S12}/Fig1_Multimodel_Consensus.png",
-        fig1_pdf = f"{T_S12}/Fig1_Multimodel_Consensus.pdf",
-        fig2_png = f"{T_S12}/Fig2_FineMapping_Gene_Triangulation.png",
-        fig2_pdf = f"{T_S12}/Fig2_FineMapping_Gene_Triangulation.pdf",
-        fig3_png = f"{T_S12}/Fig3_Candidate_Haplotype_Effects.png",
-        fig3_pdf = f"{T_S12}/Fig3_Candidate_Haplotype_Effects.pdf",
+        png = f"{T_S12}/Fig{{figure}}.png",
+        pdf = f"{T_S12}/Fig{{figure}}.pdf",
     wildcard_constraints:
         trait = TRAIT_REGEX,
+        figure = "|".join(S12_FIGURES),
+    params:
+        number = lambda wildcards: wildcards.figure[0],
     log:
-        f"{LOG_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}.log",
+        f"{LOG_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}_{{figure}}.log",
     benchmark:
-        f"{BENCH_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+        f"{BENCH_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}_{{figure}}.tsv",
     threads: 2
     resources:
         mem_mb = 12000,
@@ -95,12 +97,12 @@ rule s12_plot_figures:
     shell:
         r"""
         set -euo pipefail
-        mkdir -p $(dirname {output.fig1_png}) $(dirname {log})
-        {SING} Rscript {SCRIPTS}/stage12/plot_publication_figures.R \
+        mkdir -p $(dirname {output.png:q}) $(dirname {log})
+        {SING} Rscript {input.impl:q} --figure {params.number} \
             --qtl {input.master} --top-genes {input.top_genes} \
             --hap-strat {input.strat_haps} \
             --trait {wildcards.trait} \
-            --out-dir $(dirname {output.fig1_png}) > {log} 2>&1
+            --out-dir $(dirname {output.png:q}) > {log} 2>&1
         """
 
 
@@ -149,7 +151,7 @@ rule s12_all_traits_summary:
         masters = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Master_QTL_Consensus_with_Genes.tsv", trait=GWAS_TRAITS),
         top_genes = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Top_Candidate_Genes_Per_QTL.tsv", trait=GWAS_TRAITS),
         reports = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Final_Integrated_GWAS_Report.md", trait=GWAS_TRAITS),
-        figs = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Fig{{fig}}.{{ext}}", trait=GWAS_TRAITS, fig=["1_Multimodel_Consensus", "2_FineMapping_Gene_Triangulation", "3_Candidate_Haplotype_Effects"], ext=["png", "pdf"]),
+        figs = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Fig{{fig}}.{{ext}}", trait=GWAS_TRAITS, fig=S12_FIGURES, ext=["png", "pdf"]),
         lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
     output:
         qtl_summary = f"{OUT}/{SUMMARY}_Master_QTL_Summary.{DOWNSTREAM_TAG}.tsv",
@@ -162,7 +164,7 @@ rule s12_all_traits_summary:
         f"{LOG_DIR}/stage12/s12_all_traits_summary_{DOWNSTREAM_TAG}.log",
     benchmark:
         f"{BENCH_DIR}/stage12/s12_all_traits_summary_{DOWNSTREAM_TAG}.tsv",
-    threads: 1
+    threads: min(12, len(GWAS_TRAITS))
     resources:
         mem_mb = 8000,
         runtime = 30,
@@ -170,7 +172,7 @@ rule s12_all_traits_summary:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {log})
-        {HOST_PY} {SCRIPTS}/stage12/aggregate_all_traits.py \
+        {HOST_PY} {input.impl:q} --workers {threads} \
             --traits-dir {params.traits_dir} \
             --traits-csv "{params.traits_csv}" \
             --downstream-tag "{DOWNSTREAM_TAG}" \

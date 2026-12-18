@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from bisect import bisect_left, bisect_right
 from collections import Counter
 import csv
@@ -160,6 +162,171 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def index_windows(windows, variants):
+    """Send each process only the selected markers. Overlapping windows keep their own data."""
+    positions = {}
+    for sid, (chrom, pos, _, _) in variants.items():
+        positions.setdefault(chrom, []).append((int(pos), sid))
+    for entries in positions.values():
+        entries.sort()
+    markers = {}
+    for w in windows:
+        name = w["name"]
+        if not name or name in (".", "..") or Path(name).name != name or name in markers:
+            raise ValueError("Duplicate or invalid window name")
+        entries = positions.get(str(int(w["chrom"])), [])
+        lo = bisect_left(entries, (int(w["start"]),))
+        hi = bisect_left(entries, (int(w["end"]) + 1,))
+        markers[name] = [sid for _, sid in entries[lo:hi]]
+    return markers
+
+
+def window_workers(markers, n_samples, requested):
+    """Budget the largest simultaneous dense LD matrices, without thinning any window."""
+    remaining = 8 * 1024**3  # Approximate 8 GiB working budget for arrays and solver copies.
+    workers = 0
+    for m in sorted(map(len, markers.values()), reverse=True):
+        remaining -= 8 * (10 * m**2 + 6 * n_samples * m)
+        if remaining < 0 or workers == requested:
+            break
+        workers += 1
+    return max(1, workers)
+
+
+def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
+    import susieinf as si
+
+    n_samples = len(non_miss_iids)
+    sample_hash = global_fp_parts["sample_hash"]
+    wname, qid, ch, st, en = w["name"], w["QTL_ID"], int(w["chrom"]), int(w["start"]), int(w["end"])
+    wout = Path(args.out_dir) / "by_window" / wname
+    wout.mkdir(parents=True, exist_ok=True)
+    meta_p = wout / "run_meta.json"
+    w_pip_p = wout / "snp_pip.tsv"
+    w_cs_p = wout / "credible_sets.tsv"
+
+    win_fp_payload = dict(global_fp_parts, window=wname, qtl_id=qid, chrom=ch, start=st, end=en)
+    expected_fp = hashlib.sha256(json.dumps(win_fp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+    # Resume cache ONLY when input/parameter fingerprint matches AND previous run cleanly converged (status == "OK")
+    if meta_p.is_file() and w_pip_p.is_file() and w_cs_p.is_file():
+        try:
+            cached_meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        except Exception:
+            cached_meta = {}
+        if (
+            isinstance(cached_meta, dict)
+            and cached_meta.get("cache_fingerprint") == expected_fp
+            and cached_meta.get("status") == "OK"
+            and cached_meta.get("converged") is True
+            and cached_meta.get("pip_sha256") == digest(w_pip_p)
+            and cached_meta.get("cs_sha256") == digest(w_cs_p)
+        ):
+            return cached_meta
+
+    tmpd = Path(tempfile.mkdtemp(prefix="susie_w_"))
+    try:
+        bpref = tmpd / "reg"
+        plink_cmd = [
+            args.plink, "--bfile", args.bfile, "--chr", str(ch), "--from-bp", str(st), "--to-bp", str(en),
+            "--maf", str(args.min_maf), "--threads", "1", "--recode", "A", "--keep-allele-order", "--allow-no-sex", "--out", str(bpref),
+        ]
+        keep_f = tmpd / "keep_nonmiss.txt"
+        keep_f.write_text("".join(f"{fid}\t{iid}\n" for fid, iid in non_miss_iids), encoding="utf-8")
+        plink_cmd.extend(["--keep", str(keep_f)])
+        result = subprocess.run(plink_cmd, capture_output=True, text=True)
+        raw_path = bpref.with_suffix(".raw")
+        base = {"window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
+                "n_samples": n_samples, "sample_hash": sample_hash, "cache_fingerprint": expected_fp}
+        if result.returncode or not raw_path.is_file():
+            details = result.stdout + result.stderr
+            if "No variants" not in details and "No remaining variants" not in details:
+                raise RuntimeError(f"PLINK failed for {wname}: {details[-1000:]}")
+            meta_list, audit = [], {}
+            status = "EMPTY_REGION"
+        else:
+            X, z, meta_list, audit = aligned_genotypes(raw_path, non_miss_iids, gwas_idx)
+            status = "TOO_FEW_SNPS"
+        audit_cs_p = wout / "credible_sets_unconverged_audit.tsv"
+        if audit_cs_p.exists():
+            audit_cs_p.unlink()
+        if len(meta_list) < 2:
+            meta = dict(base, **audit, n_snps=len(meta_list), n_credible_sets=0,
+                        converged=False, max_pip=None, status=status)
+            w_pip_p.write_text(PIP_HEADER, encoding="utf-8")
+            w_cs_p.write_text(CS_HEADER, encoding="utf-8")
+            meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+            return meta
+
+        LD = (X.T @ X) / float(X.shape[0])
+        LD = 0.5 * (LD + LD.T)
+        np.fill_diagonal(LD, 1.0)
+
+        for used_maxiter in (100, 300):
+            fit = si.susie(
+                z, float(args.meansq), n_samples, int(args.L), LD=LD, pi0=None,
+                est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
+                maxiter=used_maxiter, PIP_tol=1e-3, verbose=False,
+            )
+            converged = explicit_convergence(fit)
+            if converged:
+                break
+
+        pip_mat = np.asarray(fit["PIP"], dtype=np.float64)
+        if (pip_mat.ndim != 2 or pip_mat.shape[0] != len(z) or not pip_mat.shape[1]
+                or not np.isfinite(pip_mat).all() or np.any((pip_mat < 0) | (pip_mat > 1))):
+            raise ValueError(f"Invalid PIP matrix for {wname}")
+        pip = 1.0 - np.prod(1.0 - pip_mat, axis=1)
+        cs_list = si.cred(pip_mat, coverage=args.coverage, purity=args.purity, LD=LD, dedup=True)
+
+        conv_str = "Yes" if converged else "No"
+        cs_of = [""] * len(pip)
+        win_cs = []
+        for c_idx, cs_snps in enumerate(cs_list, 1):
+            for j in cs_snps:
+                if not 0 <= j < len(pip):
+                    raise ValueError(f"Invalid credible-set index for {wname}: {j}")
+                cs_of[j] = f"CS{c_idx}"
+                sid, gm = meta_list[j]
+                win_cs.append(
+                    f"CS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}"
+                    f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
+                )
+
+        # Keep unconverged estimates local for audit. Aggregate files are formal only.
+        with w_pip_p.open("w", encoding="utf-8") as fp:
+            fp.write(PIP_HEADER)
+            for j, (sid, gm) in enumerate(meta_list):
+                formal_cs = cs_of[j] if converged else ""
+                row_str = (
+                    f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}"
+                    f"\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
+                )
+                fp.write(row_str)
+        if not converged:
+            audit_cs_p.write_text(CS_HEADER + "".join(win_cs), encoding="utf-8")
+        w_cs_p.write_text(CS_HEADER + ("".join(win_cs) if converged else ""), encoding="utf-8")
+
+        win_status = "OK" if converged else "NOT_CONVERGED"
+        if not converged:
+            print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) failed to converge even after maxiter={used_maxiter}; excluded from formal Dim1 CS scoring.")
+        meta = {
+            **base, **audit, "n_snps": len(pip),
+            "pip_sha256": digest(w_pip_p), "cs_sha256": digest(w_cs_p),
+            "n_credible_sets": len(cs_list) if converged else 0,
+            "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
+            "max_pip": float(np.max(pip)),
+            "converged": converged, "maxiter_used": used_maxiter,
+            **{key: float(fit[key]) if fit.get(key) is not None and np.isfinite(fit[key]) else None
+               for key in ("sigmasq", "tausq")},
+            "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
+        }
+        meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return meta
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--windows-tsv", required=True)
@@ -176,7 +343,10 @@ def main():
     p.add_argument("--meansq", type=float, default=1.0)
     p.add_argument("--min-maf", type=float, default=0.01)
     p.add_argument("--out-dir", required=True)
+    p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -202,12 +372,14 @@ def main():
 
     mod_dir = Path(args.susie_dir) / "susieinf"
     sys.path.insert(0, str(mod_dir))
-    import susieinf as si  # type: ignore
 
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     non_miss_iids = phenotype_panel(args.bfile + ".fam", args.trait_file, int(qc["n_samples"]))
     n_samples = len(non_miss_iids)
     variants = window_variants(args.bfile + ".bim", windows)
+    markers = index_windows(windows, variants)
+    workers = window_workers(markers, n_samples, args.workers)
+    print(f"[Stage09 SuSiE-inf] {len(windows)} windows, {workers} concurrent fits", flush=True)
     gwas_idx = index_gwas(args.gwas_tsv, variants)
     del variants
 
@@ -245,152 +417,29 @@ def main():
         "min_maf": float(args.min_maf),
     }
 
-    summaries = []
+    fit = partial(fit_window, args=args, global_fp_parts=global_fp_parts,
+                  non_miss_iids=non_miss_iids)
+    # Independent processes also isolate cred()'s NumPy random seed for large sets.
+    if workers == 1:
+        summaries = [fit(w, gwas_idx) for w in windows]
+    else:
+        subsets = ({sid: gwas_idx[sid] for sid in markers[w["name"]] if sid in gwas_idx}
+                   for w in windows)
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            summaries = list(pool.map(fit, windows, subsets))
+
+    # Read only converged windows in the original order, for both fresh and cached runs.
     pip_lines = ["window\tQTL_ID\t" + PIP_HEADER]
     cs_lines = ["window\tQTL_ID\t" + CS_HEADER]
-
-    for w in windows:
-        wname, qid, ch, st, en = w["name"], w["QTL_ID"], int(w["chrom"]), int(w["start"]), int(w["end"])
+    for meta in summaries:
+        if meta["status"] != "OK":
+            continue
+        wname, qid = meta["window"], meta["QTL_ID"]
         wout = out_dir / "by_window" / wname
-        wout.mkdir(parents=True, exist_ok=True)
-        meta_p = wout / "run_meta.json"
-        w_pip_p = wout / "snp_pip.tsv"
-        w_cs_p = wout / "credible_sets.tsv"
-
-        win_fp_payload = dict(global_fp_parts, window=wname, qtl_id=qid, chrom=ch, start=st, end=en)
-        expected_fp = hashlib.sha256(json.dumps(win_fp_payload, sort_keys=True).encode("utf-8")).hexdigest()[:24]
-
-        # Resume cache ONLY when input/parameter fingerprint matches AND previous run cleanly converged (status == "OK")
-        if meta_p.is_file() and w_pip_p.is_file() and w_cs_p.is_file():
-            try:
-                cached_meta = json.loads(meta_p.read_text(encoding="utf-8"))
-            except Exception:
-                cached_meta = {}
-            if (
-                isinstance(cached_meta, dict)
-                and cached_meta.get("cache_fingerprint") == expected_fp
-                and cached_meta.get("status") == "OK"
-                and cached_meta.get("converged") is True
-                and cached_meta.get("pip_sha256") == digest(w_pip_p)
-                and cached_meta.get("cs_sha256") == digest(w_cs_p)
-            ):
-                summaries.append(cached_meta)
-                with w_pip_p.open() as f:
-                    f.readline()
-                    for line in f:
-                        pip_lines.append(f"{wname}\t{qid}\t{line}")
-                with w_cs_p.open() as f:
-                    f.readline()
-                    for line in f:
-                        cs_lines.append(f"{wname}\t{qid}\t{line}")
-                continue
-
-        tmpd = Path(tempfile.mkdtemp(prefix="susie_w_"))
-        try:
-            bpref = tmpd / "reg"
-            plink_cmd = [
-                args.plink, "--bfile", args.bfile, "--chr", str(ch), "--from-bp", str(st), "--to-bp", str(en),
-                "--maf", str(args.min_maf), "--recode", "A", "--keep-allele-order", "--allow-no-sex", "--out", str(bpref),
-            ]
-            keep_f = tmpd / "keep_nonmiss.txt"
-            keep_f.write_text("".join(f"{fid}\t{iid}\n" for fid, iid in non_miss_iids), encoding="utf-8")
-            plink_cmd.extend(["--keep", str(keep_f)])
-            result = subprocess.run(plink_cmd, capture_output=True, text=True)
-            raw_path = bpref.with_suffix(".raw")
-            base = {"window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
-                    "n_samples": n_samples, "sample_hash": sample_hash, "cache_fingerprint": expected_fp}
-            if result.returncode or not raw_path.is_file():
-                details = result.stdout + result.stderr
-                if "No variants" not in details and "No remaining variants" not in details:
-                    raise RuntimeError(f"PLINK failed for {wname}: {details[-1000:]}")
-                meta_list, audit = [], {}
-                status = "EMPTY_REGION"
-            else:
-                X, z, meta_list, audit = aligned_genotypes(raw_path, non_miss_iids, gwas_idx)
-                status = "TOO_FEW_SNPS"
-            audit_cs_p = wout / "credible_sets_unconverged_audit.tsv"
-            if audit_cs_p.exists():
-                audit_cs_p.unlink()
-            if len(meta_list) < 2:
-                meta = dict(base, **audit, n_snps=len(meta_list), n_credible_sets=0,
-                            converged=False, max_pip=None, status=status)
-                w_pip_p.write_text(PIP_HEADER, encoding="utf-8")
-                w_cs_p.write_text(CS_HEADER, encoding="utf-8")
-                meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-                summaries.append(meta)
-                continue
-
-            LD = (X.T @ X) / float(X.shape[0])
-            LD = 0.5 * (LD + LD.T)
-            np.fill_diagonal(LD, 1.0)
-
-            for used_maxiter in (100, 300):
-                fit = si.susie(
-                    z, float(args.meansq), n_samples, int(args.L), LD=LD, pi0=None,
-                    est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
-                    maxiter=used_maxiter, PIP_tol=1e-3, verbose=False,
-                )
-                converged = explicit_convergence(fit)
-                if converged:
-                    break
-
-            pip_mat = np.asarray(fit["PIP"], dtype=np.float64)
-            if (pip_mat.ndim != 2 or pip_mat.shape[0] != len(z) or not pip_mat.shape[1]
-                    or not np.isfinite(pip_mat).all() or np.any((pip_mat < 0) | (pip_mat > 1))):
-                raise ValueError(f"Invalid PIP matrix for {wname}")
-            pip = 1.0 - np.prod(1.0 - pip_mat, axis=1)
-            cs_list = si.cred(pip_mat, coverage=args.coverage, purity=args.purity, LD=LD, dedup=True)
-
-            conv_str = "Yes" if converged else "No"
-            cs_of = [""] * len(pip)
-            win_cs = []
-            for c_idx, cs_snps in enumerate(cs_list, 1):
-                for j in cs_snps:
-                    if not 0 <= j < len(pip):
-                        raise ValueError(f"Invalid credible-set index for {wname}: {j}")
-                    cs_of[j] = f"CS{c_idx}"
-                    sid, gm = meta_list[j]
-                    win_cs.append(
-                        f"CS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}"
-                        f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
-                    )
-
-            # Keep unconverged estimates local for audit. Aggregate files are formal only.
-            with w_pip_p.open("w", encoding="utf-8") as fp:
-                fp.write(PIP_HEADER)
-                for j, (sid, gm) in enumerate(meta_list):
-                    formal_cs = cs_of[j] if converged else ""
-                    row_str = (
-                        f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}"
-                        f"\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
-                    )
-                    fp.write(row_str)
-                    if converged:
-                        pip_lines.append(f"{wname}\t{qid}\t{row_str}")
-            if converged:
-                cs_lines.extend(f"{wname}\t{qid}\t{line}" for line in win_cs)
-            else:
-                audit_cs_p.write_text(CS_HEADER + "".join(win_cs), encoding="utf-8")
-            w_cs_p.write_text(CS_HEADER + ("".join(win_cs) if converged else ""), encoding="utf-8")
-
-            win_status = "OK" if converged else "NOT_CONVERGED"
-            if not converged:
-                print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) failed to converge even after maxiter={used_maxiter}; excluded from formal Dim1 CS scoring.")
-            meta = {
-                **base, **audit, "n_snps": len(pip),
-                "pip_sha256": digest(w_pip_p), "cs_sha256": digest(w_cs_p),
-                "n_credible_sets": len(cs_list) if converged else 0,
-                "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
-                "max_pip": float(np.max(pip)),
-                "converged": converged, "maxiter_used": used_maxiter,
-                **{key: float(fit[key]) if fit.get(key) is not None and np.isfinite(fit[key]) else None
-                   for key in ("sigmasq", "tausq")},
-                "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
-            }
-            meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-            summaries.append(meta)
-        finally:
-            shutil.rmtree(tmpd, ignore_errors=True)
+        for filename, rows in (("snp_pip.tsv", pip_lines), ("credible_sets.tsv", cs_lines)):
+            with (wout / filename).open(encoding="utf-8") as fh:
+                next(fh)
+                rows.extend(f"{wname}\t{qid}\t{line}" for line in fh)
 
     Path(str(all_pips) + ".tmp").write_text("".join(pip_lines), encoding="utf-8")
     Path(str(all_pips) + ".tmp").replace(all_pips)

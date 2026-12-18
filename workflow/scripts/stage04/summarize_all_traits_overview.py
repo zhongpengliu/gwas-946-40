@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 from pathlib import Path
 
@@ -14,7 +15,11 @@ def parse_args():
     p.add_argument("--traits-csv", required=True)
     p.add_argument("--models-csv", required=True)
     p.add_argument("--out", required=True)
-    return p.parse_args()
+    p.add_argument("--workers", type=int, default=1)
+    args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
+    return args
 
 
 def main():
@@ -31,20 +36,27 @@ def main():
                 raise ValueError(f"Duplicate Stage 04 QC record: {key}")
             qc[key] = row
 
+    def read_hits(key):
+        tr, md = key
+        path = std_dir / f"{md}.{tr}.sig.tsv"
+        with path.open(newline="", encoding="utf-8") as fh:
+            ids = {r["SNP"] for r in csv.DictReader(fh, delimiter="\t") if r["TIER"] == "Bonferroni"}
+        if len(ids) != int(qc[key]["N_Bonf"]):
+            raise ValueError(f"{path}: Bonferroni count differs from model QC")
+        return key, ids
+
+    keys = [(tr, md) for tr in traits for md in models]
+    if not keys or len(set(keys)) != len(keys):
+        raise ValueError("Expected non-empty, unique traits and models")
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(keys))) as pool:
+        hits = dict(pool.map(read_hits, keys))
+
     rows = []
     for tr in traits:
         by_model = {md: qc[tr, md] for md in models}
         top = min(by_model.values(), key=lambda r: float(r["Min_P"]))
-        unique_bonf = set()
-        hit_counts = {}
-        for md, record in by_model.items():
-            path = std_dir / f"{md}.{tr}.sig.tsv"
-            with path.open(newline="", encoding="utf-8") as fh:
-                ids = {r["SNP"] for r in csv.DictReader(fh, delimiter="\t") if r["TIER"] == "Bonferroni"}
-            if len(ids) != int(record["N_Bonf"]):
-                raise ValueError(f"{path}: Bonferroni count differs from model QC")
-            hit_counts[md] = len(ids)
-            unique_bonf.update(ids)
+        unique_bonf = set().union(*(hits[tr, md] for md in models))
+        hit_counts = {md: len(hits[tr, md]) for md in models}
         models_with_bonf = [md for md, count in hit_counts.items() if count]
         rows.append({
             "Trait": tr,

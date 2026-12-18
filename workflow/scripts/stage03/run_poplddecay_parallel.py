@@ -31,8 +31,8 @@ def run_one_chrom(spec):
     chr_vcf = Path(work_dir) / f"{chrom}.vcf.gz"
     out_pre = Path(work_dir) / f"ld.{chrom}"
     subprocess.run(
-        ["singularity", "exec", "-B", bind, sif, "bcftools", "view", "--threads", "2", "-r", chrom, "-Oz", "-o", str(chr_vcf), vcf],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ["singularity", "exec", "-B", bind, sif, "bcftools", "view", "-r", chrom, "-Oz", "-o", str(chr_vcf), vcf],
+        check=True, stdout=subprocess.DEVNULL,
     )
     cmd = ["singularity", "exec", "-B", bind, sif, "PopLDdecay", "-InVCF", str(chr_vcf), "-MaxDist", str(max_dist), "-OutStat", str(out_pre)]
     if subpop:

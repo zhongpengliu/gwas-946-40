@@ -55,6 +55,17 @@ class ConsensusTests(unittest.TestCase):
         self.assertEqual(len(rows), n_qtl)
         return rows[0]
 
+    def test_parallel_marker_lookup_matches_serial_and_rejects_duplicated_qc(self):
+        self.run_case()
+        outputs = ["master", "win", "intervals", "epi", "env", "hit.tsv"]
+        expected = [(self.tmp / name).read_bytes() for name in outputs]
+        self.run_case(remmax=["--threads", "2"])
+        self.assertEqual(expected, [(self.tmp / name).read_bytes() for name in outputs])
+        with (self.tmp / "stats").open("a") as fh:
+            fh.write("x\t10\t0\t0.25\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_case(remmax=["--threads", "2"])
+
     def test_remmax_fit_controls_evidence_even_with_a_small_p(self):
         import json
         flags = ("--remmax", "pairs", "--remmax-audit", "audit")

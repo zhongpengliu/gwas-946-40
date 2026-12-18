@@ -68,10 +68,14 @@ class TestSharedRegions(unittest.TestCase):
                 (std / f"rmvp_mlm.{t}.gwas.tsv").write_text(
                     "SNP\tCHR\tBP\tA1\tA2\tBETA\tSE\tP\n"
                     f"S\t1\t100\t{record}\t.1\t1e-20\n")
+            needed = {"X": {"S"}, "Y": {"S"}}
+            refs = {"S": self.reference}
+            self.assertEqual(shared.read_anchor_effects(root, needed, refs),
+                             shared.read_anchor_effects(root, needed, refs, workers=2))
             qtl = dict(CHR="1", Start="1", End="200", Trait="X",
                        Rep_SNP="S", Rep_BP="100", Min_P="1e-20")
             shared.build_pleiotropy_synergy_and_corr(
-                root, [self.region], [qtl], [{"Trait": "X"}, {"Trait": "Y"}], root)
+                root, [self.region], [qtl], [{"Trait": "X"}, {"Trait": "Y"}], root, workers=2)
             with (root / "Pleiotropy_Synergy_vs_Tradeoff_Matrix.tsv").open() as stream:
                 row = next(csv.DictReader(stream, delimiter="\t"))
                 self.assertEqual(row["Pleiotropy_Pattern"], "Same_Sign")

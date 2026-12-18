@@ -195,6 +195,13 @@ class PhenotypeTests(unittest.TestCase):
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
         self.assertEqual(run.returncode, 0, run.stdout)
         base = self.root / "predictions"
+        concurrent = self.root / "parallel"
+        params = list(run.args)
+        params[6] = str(concurrent)
+        subprocess.run([*params, "2"], cwd=self.root, capture_output=True, check=True, timeout=90)
+        for f in base.rglob("*"):
+            if f.is_file():
+                self.assertEqual(f.read_bytes(), (concurrent / f.relative_to(base)).read_bytes(), f.name)
         mb = base / "multienv_blup"
         self.herit = mb / "trait_family_heritability.csv"
         a, b, c, d = read(self.herit)

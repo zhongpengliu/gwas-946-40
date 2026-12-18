@@ -30,6 +30,16 @@ class TestSuSieInputs(unittest.TestCase):
         for flag in [True, np.bool_(True), 1]:
             self.assertTrue(runner.explicit_convergence({"converged": flag}))
 
+    def test_window_limits_preserve_dense_windows_and_reject_duplicate_names(self):
+        windows = [dict(name=f"w{j}", chrom="1", start="10", end="8010") for j in range(12)]
+        variants = {i: ("1", str(i), "A", "C") for i in range(10, 8010)}
+        self.assertEqual(runner.window_workers(runner.index_windows(windows, variants), 926, 12), 1)
+        self.assertEqual(runner.window_workers(runner.index_windows(windows, {}), 926, 12), 12)
+        self.assertEqual(runner.window_workers(runner.index_windows(windows[:2], {}), 926, 12), 2)
+        windows[1]["name"] = windows[0]["name"]
+        with self.assertRaisesRegex(ValueError, "window name"):
+            runner.index_windows(windows, {})
+
     def test_require_consistent_panel(self):
         panel = runner.phenotype_panel(self.fam, self.trait, 16)
         self.assertEqual(len(panel), 15)
@@ -76,6 +86,11 @@ class TestSuSieInputs(unittest.TestCase):
                 "--trait-file", str(self.trait), "--windows-tsv", str(d / "windows"),
                 "--gwas-tsv", str(d / "gwas"), "--susie-dir", str(d), "--out-dir", str(d),
                 "--plink", "plink"]
+        # Spawned workers import their own copy of this test solver.
+        (d / "susieinf").mkdir()
+        (d / "susieinf/susieinf.py").write_text(
+            "def susie(*args, **kwargs): return {'PIP': [[.7], [.3]], 'converged': True}\n"
+            "def cred(*args, **kwargs): return [[1, 0], [1]]\n")
         solver = Mock()
         solver.susie.return_value = {"PIP": np.array([[.7], [.3]]), "converged": True}
         solver.cred.return_value = [[1, 0], [1]]
@@ -93,10 +108,20 @@ class TestSuSieInputs(unittest.TestCase):
             runner.main()
             self.assertEqual(solver.susie.call_count, 1)
             self.assertEqual(before, (pips.read_bytes(), cs.read_bytes()))
+            original = (d / "windows").read_text()
+            (d / "windows").write_text(original + "w2\tq2\t1\t20\t30\n")
+            with patch.object(sys, "argv", argv + ["--workers", "2", "--out-dir", str(d / "two")]):
+                runner.main()
+            for name in (pips.name, cs.name):
+                single = (d / name).read_text()
+                expected = single + "".join(single.splitlines(True)[1:]).replace("w\tq\t", "w2\tq2\t")
+                self.assertEqual((d / "two" / name).read_text(), expected)
+            (d / "windows").write_text(original)
+            solver.susie.reset_mock()
             by_win.write_text("corrupt\n")
             del solver.susie.return_value["converged"]
             runner.main()
-            self.assertEqual(solver.susie.call_count, 3)
+            self.assertEqual(solver.susie.call_count, 2)
             self.assertEqual(len(pips.read_text().splitlines()), 1)
             self.assertEqual(len(cs.read_text().splitlines()), 1)
             self.assertEqual(len(by_win.read_text().splitlines()), 3)

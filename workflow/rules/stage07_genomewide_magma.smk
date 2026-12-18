@@ -37,6 +37,8 @@ if M_SW.get("magma", True):
 
     rule s07_magma_genomewide:
         input:
+            impl = f"{SCRIPTS}/stage07/score_genes.py",
+            fdr = f"{SCRIPTS}/stage07/add_magma_fdr.py",
             bed = f"{S01_OUT}/{PRE}.final_clean.bed",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -50,11 +52,12 @@ if M_SW.get("magma", True):
             trait = TRAIT_REGEX,
         params:
             outdir = T_S07,
+            mode = config["magma"]["mode"],
         log:
             f"{LOG_DIR}/stage07/s07_magma_{{trait}}.log",
         benchmark:
             f"{BENCH_DIR}/stage07/s07_magma_{{trait}}.tsv",
-        threads: 2
+        threads: 12 if config["magma"]["mode"] == "chromosome" else 1
         resources:
             mem_mb = 8000,
             runtime=480,
@@ -77,9 +80,10 @@ if M_SW.get("magma", True):
                 exit 1
             }}
             awk 'BEGIN{{OFS="\t"; print "SNP","P"}} NR>1 && $8!="NA" {{print $1, $8}}' {input.gwas} > {params.outdir}/magma_pval.tsv
-            {SING} magma --bfile {S01_OUT}/{PRE}.final_clean \
-                --gene-annot {input.annot} \
-                --pval {params.outdir}/magma_pval.tsv N="$N_SAMP" \
-                --out {params.outdir}/magma.{wildcards.trait} > {log} 2>&1
-            {HOST_PY} {SCRIPTS}/stage07/add_magma_fdr.py --genes-out {output.genes_out} --out-tsv {output.fdr_tsv} >> {log} 2>&1
+            export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+            {HOST_PY} {input.impl:q} --bfile {S01_OUT}/{PRE}.final_clean \
+                --gene-annot {input.annot:q} --pval {params.outdir}/magma_pval.tsv --n "$N_SAMP" \
+                --mode {params.mode} --workers {threads} --out {params.outdir}/magma.{wildcards.trait} \
+                --command {SING} magma > {log:q} 2>&1
+            {HOST_PY} {input.fdr:q} --genes-out {output.genes_out:q} --out-tsv {output.fdr_tsv:q} >> {log:q} 2>&1
             """

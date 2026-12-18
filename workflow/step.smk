@@ -21,7 +21,7 @@ elif STEP == "s02":
 elif STEP == "s03":
     include: "rules/stage03_structure_ld.smk"
     targets = [f"{S03_OUT}/covariates/pca_covariates.tsv", f"{S03_OUT}/kinship/kinship.ids.tsv",
-               f"{S03_OUT}/admixture/sample_subpop.tsv",
+               f"{S03_OUT}/covariates/pca.pc1_pc2.pdf", f"{S03_OUT}/admixture/sample_subpop.tsv",
                f"{S03_OUT}/ld_decay/ld_decay.summary.tsv"]
     if M_SW["ldblockshow"]:
         targets.append(f"{S03_OUT}/ldblock/global_ldblock.done")

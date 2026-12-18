@@ -7,6 +7,8 @@ only to single-locus models. The results do not change the discovery tiers.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import csv
 from pathlib import Path
 
@@ -113,24 +115,43 @@ def audit(row, gates):
     return result
 
 
-def run(master_qtl, lambda_qc, out_tsv):
-    gates = read_qc(lambda_qc)
-    records = {}
-    for row in read_table(master_qtl, REQUIRED):
-        key = row["Trait"], row["QTL_ID"]
-        if key in records:
-            raise ValueError(f"duplicate region: {key}")
-        try:
-            records[key] = audit(row, gates)
-        except ValueError as exc:
-            raise ValueError(f"{key}: {exc}") from exc
+def audit_region(row, gates):
+    key = row["Trait"], row["QTL_ID"]
+    try:
+        return audit(row, gates)
+    except ValueError as exc:
+        raise ValueError(f"{key}: {exc}") from exc
 
+
+def audit_rows(master_qtl, lambda_qc, workers):
+    if workers < 1:
+        raise ValueError("workers must be positive")
+    gates = read_qc(lambda_qc)
+    rows = list(read_table(master_qtl, REQUIRED))
+    seen = set()
+    for row in rows:
+        key = row["Trait"], row["QTL_ID"]
+        if key in seen:
+            raise ValueError(f"duplicate region: {key}")
+        seen.add(key)
+    check = partial(audit_region, gates=gates)
+    if workers == 1 or len(rows) < 2:
+        records = list(map(check, rows))
+    else:
+        with ProcessPoolExecutor(max_workers=min(workers, len(rows))) as pool:
+            records = list(pool.map(check, rows, chunksize=max(1, len(rows) // (workers * 4))))
+
+    return records
+
+
+def run(master_qtl, lambda_qc, out_tsv, workers=1):
+    records = audit_rows(master_qtl, lambda_qc, workers)
     out_tsv.parent.mkdir(exist_ok=True, parents=True)
     tmp = out_tsv.with_name(out_tsv.name + ".tmp")
     with tmp.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, AUDIT_COLUMNS, delimiter="\t", restval="NA")
         writer.writeheader()
-        writer.writerows(records.values())
+        writer.writerows(records)
     tmp.replace(out_tsv)
     print(f"[Stage14] {len(records)} regions audited at fixed representative SNPs")
 
@@ -140,5 +161,6 @@ if __name__ == "__main__":
     parser.add_argument("--master-qtl", type=Path, required=True)
     parser.add_argument("--lambda-qc", type=Path, required=True)
     parser.add_argument("--out-tsv", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
-    run(args.master_qtl, args.lambda_qc, args.out_tsv)
+    run(args.master_qtl, args.lambda_qc, args.out_tsv, args.workers)

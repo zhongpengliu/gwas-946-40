@@ -2,6 +2,7 @@
 from collections import defaultdict
 from copy import copy
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import csv
 import math
 import re
@@ -63,30 +64,42 @@ def harmonize_effect(row, ref):
     return ("ALIGNED" if alleles == pair else "FLIPPED"), (beta, se, p, beta / se)
 
 
-def read_anchor_effects(pipe, needed, refs):
+def read_trait_effects(pipe, t, snps, refs):
     results = {}
-    for t, snps in needed.items():
-        path = pipe / "output" / "Stage04_SingleLocus_LMM" / "std" / f"rmvp_mlm.{t}.gwas.tsv"
-        if not path.is_file():
-            continue
-        with path.open(encoding="utf-8") as fh:
-            header = fh.readline().rstrip("\n").split("\t")
-            if not {"SNP", "CHR", "BP", "A1", "A2", "BETA", "SE", "P"}.issubset(header):
-                for sid in snps:
-                    results[t, sid] = ("INVALID_HEADER", None)
+    path = pipe / "output" / "Stage04_SingleLocus_LMM" / "std" / f"rmvp_mlm.{t}.gwas.tsv"
+    if not path.is_file():
+        return results
+    with path.open(encoding="utf-8") as fh:
+        header = fh.readline().rstrip("\n").split("\t")
+        if not {"SNP", "CHR", "BP", "A1", "A2", "BETA", "SE", "P"}.issubset(header):
+            for sid in snps:
+                results[t, sid] = ("INVALID_HEADER", None)
+            return results
+        idx_snp = header.index("SNP")
+        for line in fh:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) <= idx_snp or fields[idx_snp] not in snps:
                 continue
-            idx_snp = header.index("SNP")
-            for line in fh:
-                fields = line.rstrip("\n").split("\t")
-                if len(fields) <= idx_snp or fields[idx_snp] not in snps:
-                    continue
-                sid = fields[idx_snp]
-                if (t, sid) in results:
-                    results[t, sid] = ("DUPLICATE_SNP", None)
-                elif len(fields) != len(header):
-                    results[t, sid] = ("INVALID_ROW", None)
-                else:
-                    results[t, sid] = harmonize_effect(dict(zip(header, fields)), refs.get(sid))
+            sid = fields[idx_snp]
+            if (t, sid) in results:
+                results[t, sid] = ("DUPLICATE_SNP", None)
+            elif len(fields) != len(header):
+                results[t, sid] = ("INVALID_ROW", None)
+            else:
+                results[t, sid] = harmonize_effect(dict(zip(header, fields)), refs.get(sid))
+    return results
+
+
+def read_anchor_effects(pipe, needed, refs, workers=1):
+    # Each process scans a different full GWAS table, returning only the requested markers.
+    if workers == 1 or len(needed) < 2:
+        return {k: v for t, snps in needed.items() for k, v in read_trait_effects(pipe, t, snps, refs).items()}
+    results = {}
+    with ProcessPoolExecutor(max_workers=min(workers, len(needed))) as pool:
+        scans = [pool.submit(read_trait_effects, pipe, t, snps, {s: refs.get(s) for s in snps})
+                 for t, snps in needed.items()]
+        for scan in scans:
+            results.update(scan.result())
     return results
 
 
@@ -131,7 +144,7 @@ def summarize_anchor(h, traits, sid, ref, effects, n_tests):
     }
 
 
-def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows, out_dir_m2):
+def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows, out_dir_m2, workers=1):
     """Plot pairwise correlations and descriptive anchor directions for shared regions."""
     phe_df = pd.read_csv(pipe / "output" / "Stage02_Phenotype" / "traits.clean.tsv", sep="\t")
     trait_cols = [r["Trait"] for r in overview_rows if r["Trait"] in phe_df.columns]
@@ -175,7 +188,7 @@ def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows
                 needed[t].add(sid)
 
     refs = read_anchor_references(pipe, {sid for _, _, sid, _ in anchors if sid})
-    effects = read_anchor_effects(pipe, needed, refs)
+    effects = read_anchor_effects(pipe, needed, refs, workers)
     n_tests = sum(len(traits) for _, traits, _, _ in anchors)
     syn_rows = []
     for h, traits, sid, bp in anchors:
@@ -241,7 +254,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pipeline-dir", type=Path, required=True, help="runs/NAME")
     parser.add_argument("--downstream-tag", default="no_bpea")
+    parser.add_argument("--workers", type=int, default=1, help="Maximum parallel workers (default 1)")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("workers must be positive")
     root, tag = args.pipeline_dir, args.downstream_tag
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", tag):
         raise ValueError("Invalid downstream tag")
@@ -253,7 +269,7 @@ def main():
     hotspots = read_rows(catalog / "04_Pleiotropic_QTL_Hotspots.tsv")
     dest = catalog / "shared_regions"
     dest.mkdir()
-    build_pleiotropy_synergy_and_corr(root, hotspots, qtls, traits, dest)
+    build_pleiotropy_synergy_and_corr(root, hotspots, qtls, traits, dest, args.workers)
 
 
 if __name__ == "__main__":

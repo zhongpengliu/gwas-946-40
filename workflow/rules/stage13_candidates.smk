@@ -11,12 +11,12 @@ rule s13_candidates:
         traits = GWAS_TRAITS,
     log:
         f"{LOG_DIR}/stage13/candidates.log",
-    threads: 1
+    threads: min(12, len(GWAS_TRAITS))
     resources:
         mem_mb = 2000,
         runtime = 30,
     shell:
         r"""
-        {HOST_PY:q} {input.impl:q} --traits {params.traits:q} --root {OUT:q}/traits \
+        {HOST_PY:q} {input.impl:q} --workers {threads} --traits {params.traits:q} --root {OUT:q}/traits \
             --tag {DOWNSTREAM_TAG:q} --out {output.table:q} > {log:q} 2>&1
         """

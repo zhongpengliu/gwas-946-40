@@ -179,6 +179,10 @@ class GeneralTests(unittest.TestCase):
         table = self.root / "pairs"
         write_pairs(table, "Height", {"region": {"g1": a, "g2": b}}, y, np.zeros((36, 0)),
                     np.eye(36), 5, lambda _: ("s", None), contrast)
+        parallel = self.root / "pairs_parallel"
+        write_pairs(parallel, "Height", {"region": {"g1": a, "g2": b}}, y, np.zeros((36, 0)),
+                    np.eye(36), 5, lambda _: ("s", None), contrast, workers=2)
+        self.assertEqual(table.read_bytes(), parallel.read_bytes())
         with table.open() as f:
             rows = {(r["Gene_ID"], r["Model"]): r for r in csv.DictReader(f, delimiter="\t")}
         self.assertEqual(rows["g1", "given_other"]["Status"], "PARTIAL_ALIAS")

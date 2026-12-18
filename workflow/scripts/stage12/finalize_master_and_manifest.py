@@ -111,7 +111,9 @@ def main():
 
     manifest = {
         **fits,
-        "pipeline_version": "4.2.0",
+        "pipeline_version": "4.3.0",
+        "magma_mode": cfg["magma"]["mode"],
+        "gemma_mode": cfg["gemma"]["mode"],
         "magma_source_model": cfg["magma"]["source_model"],
         "random_seed": cfg["random_seed"],
         "susie_coverage": cfg["finemapping"]["coverage"],

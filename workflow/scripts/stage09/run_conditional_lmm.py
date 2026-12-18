@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import math
 import re
@@ -56,7 +57,7 @@ def extract_snp_dosage_plink(bfile: str, snp: str, fam_iids: list[str], tmpd: Pa
     outp = tmpd / "lead_dos"
     cmd = [
         "singularity", "exec", "-B", bind, sif, "plink",
-        "--bfile", bfile, "--snp", snp, "--recode", "A",
+        "--threads", "1", "--bfile", bfile, "--snp", snp, "--recode", "A",
         "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
         "--out", str(outp),
     ]
@@ -189,7 +190,10 @@ def main():
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
     p.add_argument("--out", required=True)
+    p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
     fcfg = cfg.get("finemapping", {})
@@ -233,173 +237,178 @@ def main():
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
     has_dp = has_format_dp(prefix, args.raw_vcf) if anchors else False
 
-    chr_tmp_root = Path(tempfile.mkdtemp(prefix="cond_lmm_all_"))
-    n_ok = n_fail = 0
-    try:
-        for q in targets:
-            qid = q["QTL_ID"]
-            tier = q["Evidence_Tier"]
-            ch = str(q["CHR"]).replace("Chr", "").replace("chr", "")
-            snp = q["Rep_SNP"]
-            q_st = int(float(q["Start"]))
-            q_en = int(float(q["End"]))
-            local_lo = max(1, q_st - local_pad)
-            local_hi = q_en + local_pad
-            scan_lo = max(1, q_st - scan_pad)
-            scan_hi = q_en + scan_pad
-            _, base_gemma_p = gemma_base.get(qid, ("NA", None))
+    def fit_qtl(q):
+        n_ok = n_fail = 0
+        checks = []
+        qid = q["QTL_ID"]
+        tier = q["Evidence_Tier"]
+        ch = str(q["CHR"]).replace("Chr", "").replace("chr", "")
+        snp = q["Rep_SNP"]
+        q_st = int(float(q["Start"]))
+        q_en = int(float(q["End"]))
+        local_lo = max(1, q_st - local_pad)
+        local_hi = q_en + local_pad
+        scan_lo = max(1, q_st - scan_pad)
+        scan_hi = q_en + scan_pad
+        _, base_gemma_p = gemma_base.get(qid, ("NA", None))
 
-            tmpd = Path(tempfile.mkdtemp(prefix=f"cond_{qid}_", dir=chr_tmp_root))
-            try:
-                # Slice exact local window [Start - scan_pad, End + scan_pad] (same-locus conditional check, ~20x faster than whole-chr!)
-                c_bfile = tmpd / "win_geno"
-                p_win = subprocess.run(
-                    ["singularity", "exec", "-B", args.bind, args.sif, "plink", "--bfile", args.bfile,
-                     "--chr", ch, "--from-bp", str(scan_lo), "--to-bp", str(scan_hi),
-                     "--make-bed", "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
-                     "--out", str(c_bfile)],
-                    check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        tmpd = Path(tempfile.mkdtemp(prefix="cond_"))
+        try:
+            # Slice exact local window [Start - scan_pad, End + scan_pad] (same-locus conditional check, ~20x faster than whole-chr!)
+            c_bfile = tmpd / "win_geno"
+            p_win = subprocess.run(
+                ["singularity", "exec", "-B", args.bind, args.sif, "plink", "--bfile", args.bfile,
+                 "--threads", "1", "--chr", ch, "--from-bp", str(scan_lo), "--to-bp", str(scan_hi),
+                 "--make-bed", "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
+                 "--out", str(c_bfile)],
+                check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            if p_win.returncode != 0 or not Path(str(c_bfile) + ".bed").is_file():
+                n_fail += 1
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
                 )
-                if p_win.returncode != 0 or not Path(str(c_bfile) + ".bed").is_file():
-                    n_fail += 1
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
+                return checks, n_ok, n_fail
+            # Keep the window FAM intact. The response, kinship and PCs are positional.
+            window_fam = c_bfile.with_suffix(".fam").read_text().splitlines()
+            if [line.split()[1] for line in window_fam] != fam_iids:
+                raise ValueError(f"{qid}: PLINK window sample order differs from the full FAM")
+
+            # Extract clean genotype dosage from local window PLINK bfile (fallback to full bfile / raw VCF)
+            gt_dos, gt_miss = extract_snp_dosage_plink(str(c_bfile), snp, fam_iids, tmpd, args.sif, args.bind)
+            if gt_dos is None:
+                gt_dos, gt_miss = extract_snp_dosage_plink(args.bfile, snp, fam_iids, tmpd, args.sif, args.bind)
+            if gt_dos is None:
+                s_csv = ",".join(fam_iids)
+                res = subprocess.run(
+                    ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
+                     "-s", s_csv, "-r", f"Chr{ch}:{q['Rep_BP']}-{q['Rep_BP']}", "-f", "[%SAMPLE\t%GT\n]", args.raw_vcf],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+                )
+                gt_dos, gt_miss = {}, {}
+                for line in res.stdout.splitlines():
+                    ps = line.split("\t")
+                    if len(ps) < 2:
+                        continue
+                    gt = ps[1]
+                    if gt in ("0/0", "0|0"): gt_dos[ps[0]], gt_miss[ps[0]] = 0.0, 0.0
+                    elif gt in ("0/1", "1/0", "0|1", "1|0"): gt_dos[ps[0]], gt_miss[ps[0]] = 1.0, 0.0
+                    elif gt in ("1/1", "1|1"): gt_dos[ps[0]], gt_miss[ps[0]] = 2.0, 0.0
+                    else: gt_dos[ps[0]], gt_miss[ps[0]] = 0.0, 1.0
+
+            dos_pheno = [gt_dos.get(fam_iids[i], 0.0) for i in pheno_ok_idx]
+            miss_pheno = [gt_miss.get(fam_iids[i], 1.0) for i in pheno_ok_idx]
+            if len(set(dos_pheno)) < 2:
+                n_fail += 1
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_SNP\tConditional_NotRun_InvariantCovariate\n"
+                )
+                return checks, n_ok, n_fail
+
+            # CRITICAL: only include missingness indicator when strictly polymorphic among phenotyped samples!
+            # Including an all-0 missingness column for 0%-missing lead SNPs makes GEMMA's covariate matrix singular!
+            include_miss_col = len(set(miss_pheno)) >= 2
+
+            cov_p = tmpd / "cov_cond.txt"
+            with cov_p.open("w", encoding="utf-8") as cf:
+                for i, iid in enumerate(fam_iids):
+                    extra = [str(gt_dos.get(iid, 0.0))]
+                    if include_miss_col:
+                        extra.append(str(gt_miss.get(iid, 1.0)))
+                    cf.write("\t".join(base_cov[i] + extra) + "\n")
+
+            g_proc = run_gemma(c_bfile, args, cov_p, gemma_miss, len(pheno_ok_idx), "cond")
+            assoc = tmpd / "cond.assoc.txt"
+            n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = parse_gemma_assoc(assoc, snp, local_lo, local_hi)
+            if g_proc.returncode != 0 or n_total == 0:
+                n_fail += 1
+                err_lines = (g_proc.stderr or g_proc.stdout or "").strip().splitlines()
+                err_tail = " | ".join(err_lines[-2:]) if err_lines else f"rc={g_proc.returncode}"
+                print(f"[Stage09 cond_lmm WARN] {qid} ({snp}) GEMMA failed: {err_tail}")
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
+                )
+            elif n_other == 0 or chr_p is None:
+                n_fail += 1
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tNO_VALID_CONDITIONAL_RESULT\tOnly_Conditioned_SNP_Present\n"
+                )
+            elif n_local == 0 or loc_p is None:
+                n_fail += 1
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\t{chr_top}\t{fmt_p(chr_p)}\tNO_VALID_LOCAL_SNP\tNo_Other_SNP_In_Local500kb\n"
+                )
+            elif args.gwas_gemma and base_gemma_p is None:
+                n_ok += 1
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"NA\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
+                    f"BASELINE_MISSING\tConditional_Valid_But_Baseline_GEMMA_Missing\n"
+                )
+            else:
+                n_ok += 1
+                checks.append(
+                    f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                    f"{fmt_p(base_gemma_p)}\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
+                    f"OK\tSameModel_GEMMA_Local1Mb_Conditional_Diagnostic\n"
+                )
+
+            # Anchor gene sensitivity check (raw Untyped indicator, only if polymorphic)
+            for anc in anchors:
+                if anc.get("chrom") != f"Chr{ch}":
+                    continue
+                anchor_status, untyped_map = anchor_untyped(
+                    prefix, args.raw_vcf, anc, fam_iids, pheno_ok_idx, has_dp,
+                    cfg.get("gene_prioritization", {}))
+                if anchor_status != "OK":
+                    checks.append(
+                        f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\t{anchor_status}\tAnchor_Not_Tested\n"
                     )
                     continue
-                # Keep the window FAM intact. The response, kinship and PCs are positional.
-                window_fam = c_bfile.with_suffix(".fam").read_text().splitlines()
-                if [line.split()[1] for line in window_fam] != fam_iids:
-                    raise ValueError(f"{qid}: PLINK window sample order differs from the full FAM")
-
-                # Extract clean genotype dosage from local window PLINK bfile (fallback to full bfile / raw VCF)
-                gt_dos, gt_miss = extract_snp_dosage_plink(str(c_bfile), snp, fam_iids, tmpd, args.sif, args.bind)
-                if gt_dos is None:
-                    gt_dos, gt_miss = extract_snp_dosage_plink(args.bfile, snp, fam_iids, tmpd, args.sif, args.bind)
-                if gt_dos is None:
-                    s_csv = ",".join(fam_iids)
-                    res = subprocess.run(
-                        ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
-                         "-s", s_csv, "-r", f"Chr{ch}:{q['Rep_BP']}-{q['Rep_BP']}", "-f", "[%SAMPLE\t%GT\n]", args.raw_vcf],
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
-                    )
-                    gt_dos, gt_miss = {}, {}
-                    for line in res.stdout.splitlines():
-                        ps = line.split("\t")
-                        if len(ps) < 2:
-                            continue
-                        gt = ps[1]
-                        if gt in ("0/0", "0|0"): gt_dos[ps[0]], gt_miss[ps[0]] = 0.0, 0.0
-                        elif gt in ("0/1", "1/0", "0|1", "1|0"): gt_dos[ps[0]], gt_miss[ps[0]] = 1.0, 0.0
-                        elif gt in ("1/1", "1|1"): gt_dos[ps[0]], gt_miss[ps[0]] = 2.0, 0.0
-                        else: gt_dos[ps[0]], gt_miss[ps[0]] = 0.0, 1.0
-
-                dos_pheno = [gt_dos.get(fam_iids[i], 0.0) for i in pheno_ok_idx]
-                miss_pheno = [gt_miss.get(fam_iids[i], 1.0) for i in pheno_ok_idx]
-                if len(set(dos_pheno)) < 2:
-                    n_fail += 1
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tSKIPPED_INVARIANT_SNP\tConditional_NotRun_InvariantCovariate\n"
-                    )
-                    continue
-
-                # CRITICAL: only include missingness indicator when strictly polymorphic among phenotyped samples!
-                # Including an all-0 missingness column for 0%-missing lead SNPs makes GEMMA's covariate matrix singular!
-                include_miss_col = len(set(miss_pheno)) >= 2
-
-                cov_p = tmpd / "cov_cond.txt"
-                with cov_p.open("w", encoding="utf-8") as cf:
+                anc_cov_p = tmpd / f"cov_{anc['name']}.txt"
+                with anc_cov_p.open("w", encoding="utf-8") as acf:
                     for i, iid in enumerate(fam_iids):
-                        extra = [str(gt_dos.get(iid, 0.0))]
-                        if include_miss_col:
-                            extra.append(str(gt_miss.get(iid, 1.0)))
-                        cf.write("\t".join(base_cov[i] + extra) + "\n")
-
-                g_proc = run_gemma(c_bfile, args, cov_p, gemma_miss, len(pheno_ok_idx), "cond")
-                assoc = tmpd / "cond.assoc.txt"
-                n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = parse_gemma_assoc(assoc, snp, local_lo, local_hi)
-                if g_proc.returncode != 0 or n_total == 0:
-                    n_fail += 1
-                    err_lines = (g_proc.stderr or g_proc.stdout or "").strip().splitlines()
-                    err_tail = " | ".join(err_lines[-2:]) if err_lines else f"rc={g_proc.returncode}"
-                    print(f"[Stage09 cond_lmm WARN] {qid} ({snp}) GEMMA failed: {err_tail}")
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
+                        acf.write("\t".join(base_cov[i] + [str(untyped_map[iid])]) + "\n")
+                aproc = run_gemma(c_bfile, args, anc_cov_p, gemma_miss, len(pheno_ok_idx), f"cond_{anc['name']}")
+                a_assoc = tmpd / f"cond_{anc['name']}.assoc.txt"
+                an_tot, an_other, an_loc, aloc_top, aloc_p, achr_top, achr_p = parse_gemma_assoc(a_assoc, "", local_lo, local_hi)
+                if aproc.returncode != 0 or an_tot == 0:
+                    checks.append(
+                        f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
                         f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
                     )
-                elif n_other == 0 or chr_p is None:
-                    n_fail += 1
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tNO_VALID_CONDITIONAL_RESULT\tOnly_Conditioned_SNP_Present\n"
+                elif an_other == 0 or achr_p is None:
+                    checks.append(
+                        f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tNO_VALID_CONDITIONAL_RESULT\tNo_Valid_SNPs\n"
                     )
-                elif n_local == 0 or loc_p is None:
-                    n_fail += 1
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\t{chr_top}\t{fmt_p(chr_p)}\tNO_VALID_LOCAL_SNP\tNo_Other_SNP_In_Local500kb\n"
-                    )
-                elif args.gwas_gemma and base_gemma_p is None:
-                    n_ok += 1
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"NA\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
-                        f"BASELINE_MISSING\tConditional_Valid_But_Baseline_GEMMA_Missing\n"
+                elif an_loc == 0 or aloc_p is None:
+                    checks.append(
+                        f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\t{achr_top}\t{fmt_p(achr_p)}\tNO_VALID_LOCAL_SNP\tNo_SNP_In_Local500kb\n"
                     )
                 else:
-                    n_ok += 1
-                    rows.append(
-                        f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
-                        f"{fmt_p(base_gemma_p)}\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
-                        f"OK\tSameModel_GEMMA_Local1Mb_Conditional_Diagnostic\n"
+                    checks.append(
+                        f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
+                        f"{fmt_p(base_gemma_p)}\t{an_loc}\t{aloc_top}\t{fmt_p(aloc_p)}\t{achr_top}\t{fmt_p(achr_p)}\t"
+                        f"OK\tSensitivity_Linkage_vs_Independence_Open\n"
                     )
+        finally:
+            shutil.rmtree(tmpd, ignore_errors=True)
+        return checks, n_ok, n_fail
 
-                # Anchor gene sensitivity check (raw Untyped indicator, only if polymorphic)
-                for anc in anchors:
-                    if anc.get("chrom") != f"Chr{ch}":
-                        continue
-                    anchor_status, untyped_map = anchor_untyped(
-                        prefix, args.raw_vcf, anc, fam_iids, pheno_ok_idx, has_dp,
-                        cfg.get("gene_prioritization", {}))
-                    if anchor_status != "OK":
-                        rows.append(
-                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\t{anchor_status}\tAnchor_Not_Tested\n"
-                        )
-                        continue
-                    anc_cov_p = tmpd / f"cov_{anc['name']}.txt"
-                    with anc_cov_p.open("w", encoding="utf-8") as acf:
-                        for i, iid in enumerate(fam_iids):
-                            acf.write("\t".join(base_cov[i] + [str(untyped_map[iid])]) + "\n")
-                    aproc = run_gemma(c_bfile, args, anc_cov_p, gemma_miss, len(pheno_ok_idx), f"cond_{anc['name']}")
-                    a_assoc = tmpd / f"cond_{anc['name']}.assoc.txt"
-                    an_tot, an_other, an_loc, aloc_top, aloc_p, achr_top, achr_p = parse_gemma_assoc(a_assoc, "", local_lo, local_hi)
-                    if aproc.returncode != 0 or an_tot == 0:
-                        rows.append(
-                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_GEMMA\tConditional_Failed_DoNotInterpret\n"
-                        )
-                    elif an_other == 0 or achr_p is None:
-                        rows.append(
-                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tNO_VALID_CONDITIONAL_RESULT\tNo_Valid_SNPs\n"
-                        )
-                    elif an_loc == 0 or aloc_p is None:
-                        rows.append(
-                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\t{achr_top}\t{fmt_p(achr_p)}\tNO_VALID_LOCAL_SNP\tNo_SNP_In_Local500kb\n"
-                        )
-                    else:
-                        rows.append(
-                            f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"
-                            f"{fmt_p(base_gemma_p)}\t{an_loc}\t{aloc_top}\t{fmt_p(aloc_p)}\t{achr_top}\t{fmt_p(achr_p)}\t"
-                            f"OK\tSensitivity_Linkage_vs_Independence_Open\n"
-                        )
-            finally:
-                shutil.rmtree(tmpd, ignore_errors=True)
-    finally:
-        shutil.rmtree(chr_tmp_root, ignore_errors=True)
+    n_ok = n_fail = 0
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(targets))) as pool:
+        for checks, success, failures in pool.map(fit_qtl, targets):
+            rows.extend(checks)
+            n_ok += success
+            n_fail += failures
 
     tmp = Path(args.out + ".tmp")
     tmp.parent.mkdir(parents=True, exist_ok=True)

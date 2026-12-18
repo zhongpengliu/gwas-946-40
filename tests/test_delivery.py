@@ -84,14 +84,17 @@ class TestDelivery(unittest.TestCase):
         (d / "ann").write_text("".join(
             f"Chr1\t{i}\ts{i}\tA\tT\t.\t.\tANN=T|missense|MODERATE|g|G{gene}\n"
             for i, gene in [(10,10), (30,30), (50,50), (51,50)]))
-        def run(values):
+        def run(values, workers="1"):
             (d / "mlm").write_text("SNP\tP\n" + values)
             self.call("stage11/gene_triangulation.py", "--config", self.cfg, "--windows-tsv", "windows",
                       "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "fdr",
-                      "--ann-vcf", "ann", "--gwas-mlm", "mlm", "--ricepilaf-dir", ".",
+                      "--ann-vcf", "ann", "--gwas-mlm", "mlm", "--ricepilaf-dir", ".", "--workers", workers,
                       "--out-all", "all", "--out-top", "top")
         (d / "fdr").write_text("GENE\tP\tBH_FDR\nG10\t0.0009999999\t0.049999999\n")
         run("s10\t1\ns50\t0.002\ns51\tNA\n")
+        before = [(d / f).read_bytes() for f in ("all", "top")]
+        run("s10\t1\ns50\t0.002\ns51\tNA\n", workers="4")
+        self.assertEqual(before, [(d / f).read_bytes() for f in ("all", "top")])
         gene = next(r for r in table(d / "top") if r["Gene_ID"] == "G10")
         self.assertEqual((float(gene["MAGMA_P"]), float(gene["MAGMA_FDR"])), (.0009999999, .049999999))
         self.assertEqual((gene["MAGMA_FDR_Sig"], gene["Dim2_Strict_FDR"]), ("Yes", "1"))
@@ -180,7 +183,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
             self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT"])
-            self.assertEqual(mf["pipeline_version"], "4.2.0")
+            self.assertEqual(mf["pipeline_version"], "4.3.0")
             self.assertEqual(mf["magma_source_model"], "gemma_lmm")
             self.assertEqual(mf["susie_source_model"], "rmvp_mlm")
             self.assertEqual(mf["susie_coverage"], .9)
@@ -188,7 +191,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
             for value in ("90%", "MAGMA 使用 gemma_lmm", "批次随机种子为 `77`", "面板随机种子为 `2026`"):
                 self.assertIn(value, report.read_text())
-            self.assertIn("v4.2.0", report.read_text())
+            self.assertIn("v4.3.0", report.read_text())
             self.assertIn("计划性状数为 2", report.read_text())
             self.assertNotIn("MAF >= 0.05", report.read_text())
             self.assertNotIn("bpea", mf["enabled_models"])
@@ -196,6 +199,13 @@ class TestDelivery(unittest.TestCase):
         self.call("stage12/aggregate_all_traits.py", "--traits-dir", out / "traits",
                   "--traits-csv", ",".join(self.traits), "--downstream-tag", "no_bpea",
                   "--out-qtl", master, "--out-summary", out / "AllTraits_Pipeline_Summary.no_bpea.tsv")
+        parallel_master = out / "Check_Master_QTL_Summary.tsv"
+        parallel_summary = out / "Check_Pipeline_Summary.tsv"
+        self.call("stage12/aggregate_all_traits.py", "--traits-dir", out / "traits",
+                  "--traits-csv", ",".join(self.traits), "--downstream-tag", "no_bpea",
+                  "--out-qtl", parallel_master, "--out-summary", parallel_summary, "--workers", "2")
+        self.assertEqual(master.read_bytes(), parallel_master.read_bytes())
+        self.assertEqual((out / "AllTraits_Pipeline_Summary.no_bpea.tsv").read_bytes(), parallel_summary.read_bytes())
         for summary in table(out / "AllTraits_Pipeline_Summary.no_bpea.tsv"):
             self.assertEqual(summary["REMMAX_Fit"], "NOT_CONVERGED")
             self.assertEqual(summary["BLUPmrMLM_Fit"], "CONVERGED")
@@ -210,7 +220,7 @@ class TestDelivery(unittest.TestCase):
         wb.save(d / "test.xlsx")
         (d / "families.tsv").write_text("Trait\tFamily\nHeight\tA\nHeight_BLUP\tA\n")
         self.call("downstream/integrate_known_genes_and_candidates.py", "--pipeline-dir", d,
-                  "--known-xlsx", "test.xlsx", "--trait-families", "families.tsv")
+                  "--known-xlsx", "test.xlsx", "--trait-families", "families.tsv", "--workers", "2")
         integ = out / "Downstream_Integration/no_bpea"
         overview = table(integ / "00_Traits_Overview.tsv")
         self.assertEqual(overview[0]["广义遗传力H2"], "0.6")
@@ -228,7 +238,7 @@ class TestDelivery(unittest.TestCase):
         (m2 / "Pleiotropy_Synergy_vs_Tradeoff_Matrix.tsv").write_text("Hotspot_ID\nh\n")
         (m4 / "Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv").write_text("Trait\n")
         (m4 / "Top20_Elite_Breeding_Parents_Per_Trait.tsv").write_text("Trait\n")
-        self.call("downstream/supplement.py", "--pipeline-dir", d)
+        self.call("downstream/supplement.py", "--pipeline-dir", d, "--workers", "2")
         m6 = pub / "supplement"
         summary = (m6 / "Summary.md").read_text()
         self.assertIn("Tier 1 (n = 2)", summary)

@@ -44,10 +44,10 @@ if M_SW.get("rmvp_farmcpu", True):
             mkdir -p {params.outdir} $(dirname {log})
             raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
             export OMP_NUM_THREADS={threads}
-            export OPENBLAS_NUM_THREADS=1
+            export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
             {SING} Rscript {input.fit:q} \
                 {params.precomp_dir} {input.phe} {input.cmap} \
-                {input.q_uni} {wildcards.trait} "$raw" {params.seed} {params.precomp_dir} > {log} 2>&1
+                {input.q_uni} {wildcards.trait} "$raw" {params.seed} {params.precomp_dir} {threads} > {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 "$raw/{wildcards.trait}.FarmCPU.csv" {input.bim} {input.qc_json} \
                 {output.sig} {output.audit} >> {log} 2>&1
@@ -99,7 +99,7 @@ if M_SW.get("fast3_qtn", True):
             source {CONDA_SH}
             conda activate {params.env}
             set -u
-            export OMP_NUM_THREADS={threads}
+            export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
             bash {input.wrapper:q} {input.fit:q} \
                 {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv "$raw" \
                 {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} >> {log} 2>&1
@@ -203,7 +203,7 @@ if M_SW.get("blupmrllm", True):
             export OMP_NUM_THREADS={threads}
             Rscript {input.fit:q} \
                 {input.model:q} {S01_OUT}/{PRE}.ldprune_30k {input.phe:q} {wildcards.trait} "$raw" \
-                {params.max_snps} {params.lod} {params.rad} {params.seed} > {log} 2>&1
+                {params.max_snps} {params.lod} {params.rad} {params.seed} {threads} > {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --search-root "$raw" --bim {input.bim} --min-lod {params.lod} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1

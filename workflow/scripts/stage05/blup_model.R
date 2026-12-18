@@ -49,20 +49,23 @@ screen_markers <- function(p, chr, bp, radius_kb) {
   sort(selected)
 }
 
-select_by_chr <- function(g, chr, y) {
-  selected <- integer()
-  for (chrom in unique(chr)) {
-    idx <- which(chr == chrom)
-    set.seed(66)  # mrMLM uses the same seed on each chromosome
-    if (length(idx) > 2L) {
-      fit <- abess::abess(g[, idx, drop=FALSE], y, nfolds=20)
-      b <- coef(fit, support.size=fit$best.size, sparse=FALSE)[-1, 1]
-      if (length(b) != length(idx) || any(!is.finite(b))) stop("Invalid abess selection")
-      idx <- idx[b != 0]
-    }
-    selected <- c(selected, idx)
+select_chr <- function(idx, g, y) {
+  set.seed(66)  # mrMLM uses this seed independently for each chromosome.
+  if (length(idx) <= 2L) return(idx)
+  fit <- abess::abess(g[, idx, drop=FALSE], y, nfolds=20)
+  b <- coef(fit, support.size=fit$best.size, sparse=FALSE)[-1, 1]
+  if (length(b) != length(idx) || any(!is.finite(b))) stop("Invalid abess selection")
+  idx[b != 0]
+}
+
+select_by_chr <- function(g, chr, y, pool=NULL) {
+  groups <- lapply(unique(chr), function(chrom) which(chr == chrom))
+  if (is.null(pool) || length(groups) < 2L) {
+    parts <- lapply(groups, select_chr, g=g, y=y)
+  } else {
+    parts <- parallel::parLapply(pool, groups, select_chr, g=g, y=y)
   }
-  selected
+  as.integer(unlist(parts, use.names=FALSE))
 }
 
 eb_effects <- function(y, g) {
@@ -86,7 +89,11 @@ residual_ss <- function(x, y) {
   ss
 }
 
-blup_hits <- function(y, g, min_lod, fit=eb_effects) {
+dropped_ss <- function(j, design, y) {
+  residual_ss(design[, -(j+1), drop=FALSE], y)
+}
+
+blup_hits <- function(y, g, min_lod, fit=eb_effects, pool=NULL) {
   # The second fit tests only the remaining markers after removing first-pass effects.
   hits <- data.frame(index=integer(), effect=numeric(), lod=numeric())
   remaining <- seq_len(ncol(g))
@@ -100,10 +107,12 @@ blup_hits <- function(y, g, min_lod, fit=eb_effects) {
     if (!length(active)) break
     x <- cbind(1, g[, remaining[active], drop=FALSE])
     full <- residual_ss(x, y)
-    lod <- vapply(seq_along(active), function(j) {
-      reduced <- residual_ss(x[, -(j+1), drop=FALSE], y)
-      nrow(g)/2 * log10(reduced/full)
-    }, numeric(1))
+    if (is.null(pool) || length(active) < 2L) {
+      reduced <- vapply(seq_along(active), dropped_ss, numeric(1), design=x, y=y)
+    } else {
+      reduced <- unlist(parallel::parLapply(pool, seq_along(active), dropped_ss, design=x, y=y))
+    }
+    lod <- nrow(g)/2 * log10(reduced/full)
     chosen <- which(lod >= min_lod)
     if (!length(chosen)) break
     idx <- active[chosen]

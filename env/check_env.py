@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage 00. Validate this batch's configured inputs and tools before running analyses."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import math
 import random
 import hashlib
@@ -18,7 +19,10 @@ import yaml
 parser = argparse.ArgumentParser()
 parser.add_argument("config", nargs="?", default="config/config.yaml", type=Path)
 parser.add_argument("--out-json", type=Path)
+parser.add_argument("--workers", type=int, default=1)
 args = parser.parse_args()
+if args.workers < 1:
+    parser.error("workers must be positive")
 cfg_path = args.config.resolve()
 out_json = args.out_json
 cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
@@ -45,7 +49,8 @@ def record(group, name, ok, detail):
 def run_cmd(cmd, help_tool=None):
     try:
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, errors="replace", timeout=180)
+                           text=True, errors="replace", timeout=180,
+                           env=dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1"))
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     text = p.stdout.strip()
@@ -101,7 +106,20 @@ if models["blink"]:
     record("runtime", "r_libs_dir", (rlibs_dir / "GAPIT/DESCRIPTION").is_file(), str(rlibs_dir))
 
 # 3. Host tool execution checks
-for label, cmd in [
+def independent_probes(commands):
+    # Probe subprocesses concurrently. Emit records in a stable order in the controller.
+    def probe(task):
+        name, cmd, help_tool = task
+        ok, text = run_cmd(cmd, help_tool)
+        if name == "bpea" and not ok:
+            ok, text = run_cmd([cmd[0], "--help"], "bpea")
+        return name, ok, text
+
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        yield from pool.map(probe, commands)
+
+
+host = [
     ("snakemake", [rt["snakemake_bin"], "--version"]),
     ("host_python", [rt["host_python"], "--version"]),
     ("host_statistics", [rt["host_python"], "-c", "import numpy, scipy.stats, pysam, yaml; print(numpy.__version__, scipy.__version__, pysam.__version__)"]),
@@ -110,12 +128,10 @@ for label, cmd in [
                    str(susie_py.parent)]),
     ("host_plink", [rt["host_plink"], "--version"]),
     ("bpea", [rt.get("bpea_bin", ""), "--version"]),
-]:
-    if label == "bpea" and not use_bpea:
-        continue
-    ok, out = run_cmd(cmd, "bpea" if label == "bpea" else None)
-    if label == "bpea" and not ok:
-        ok, out = run_cmd([cmd[0], "--help"], "bpea")
+]
+host_jobs = [(label, cmd, "bpea" if label == "bpea" else None)
+             for label, cmd in host if label != "bpea" or use_bpea]
+for label, ok, out in independent_probes(host_jobs):
     line = out.splitlines()[0] if out else ""
     record("host", label, ok and bool(line), line)
     versions["host_tools"][label] = line
@@ -174,6 +190,7 @@ r_check = (f'pkgs=c({",".join(map(json.dumps, packages))}); '
            'ok=all(sapply(pkgs, requireNamespace, quietly=TRUE)); '
            'cat("R=", R.version.string, "PKGS_OK=", ok); quit(status=ifelse(ok,0,1))')
 
+container_jobs = []
 for tool, cmd in [
     ("bcftools", sing_prefix + ["bcftools", "--version"]),
     ("plink", sing_prefix + ["plink", "--version"]),
@@ -190,7 +207,8 @@ for tool, cmd in [
     if cfg.get("panel_dir") and tool in ("admixture", "PopLDdecay"):
         continue
     help_tool = tool.split("_")[0] if tool in ("admixture", "gemma", "emmax", "emmax_kin", "PopLDdecay", "LDBlockShow") else None
-    ok, out = run_cmd(cmd, help_tool)
+    container_jobs.append((tool, cmd, help_tool))
+for tool, ok, out in independent_probes(container_jobs):
     first = " | ".join(l.strip() for l in out.splitlines()[:2] if l.strip()) if out else ""
     has_ok = bool(first) if tool != "R_container" else ("PKGS_OK= TRUE" in out)
     record("container", tool, has_ok and ok, first[:160])
@@ -202,33 +220,36 @@ def conda_command(name, *args):
             "probe", rt["conda_sh"], rt[name], *args]
 
 
-def environment(label, cmd):
-    ok, out = run_cmd(cmd)
+def record_environment(label, ok, out):
     lines = [line for line in out.splitlines() if "OK" in line]
     detail = lines[-1] if ok and lines else out[-450:]
     record("conda", label, ok, detail)
     versions["conda_envs"][label] = {"ok": ok, "detail": detail}
 
 
+conda_jobs = []
 if models["blink"]:
     code = (f'library(GAPIT, lib.loc="{rt["r_libs_dir"]}"); library(BEDMatrix); library(data.table); '
             'stopifnot("Multi_iter" %in% names(formals(GAPIT))); cat("GAPIT_OK=", as.character(packageVersion("GAPIT")))')
-    environment("blink_gapit", [rt["blink_rscript"], "-e", code])
+    conda_jobs.append(("blink_gapit", [rt["blink_rscript"], "-e", code], None))
 
 if models["fast3_qtn"]:
     wrapper = Path(cfg["project_dir"]) / "workflow/scripts/stage05/run_with_fast3_env.sh"
-    environment("Fast3VmrMLM", conda_command("fast3_conda_env", "bash", str(wrapper), "-e",
-                'library(Fast3VmrMLM); cat("FAST3_OK=TRUE")'))
+    conda_jobs.append(("Fast3VmrMLM", conda_command("fast3_conda_env", "bash", str(wrapper), "-e",
+                'library(Fast3VmrMLM); cat("FAST3_OK=TRUE")'), None))
 
 if models["blupmrllm"]:
     code = ('library(mrMLM); library(gaston); library(abess); library(BEDMatrix); library(data.table); '
             'library(bigmemory); stopifnot(all(c("Kbm","LMM_bm","ebayes_EM") %in% getNamespaceExports("mrMLM"))); '
             'cat("MRMLM_OK=", as.character(packageVersion("mrMLM")))')
-    environment("BLUPmrMLM", conda_command("fast3_conda_env", "Rscript", "-e", code))
+    conda_jobs.append(("BLUPmrMLM", conda_command("fast3_conda_env", "Rscript", "-e", code), None))
 
 if models["remmax"]:
-    environment("remmax_gmat", conda_command("remmax_conda_env", "python", "-c",
-                "import gmat, numpy; print('GMAT_OK=', getattr(gmat, '__version__', 'unreported'), numpy.__version__)"))
+    conda_jobs.append(("remmax_gmat", conda_command("remmax_conda_env", "python", "-c",
+                "import gmat, numpy; print('GMAT_OK=', getattr(gmat, '__version__', 'unreported'), numpy.__version__)"), None))
+
+for result in independent_probes(conda_jobs):
+    record_environment(*result)
 
 # Exercise Stage 10 on a small nonempty MSU7 interval. The probe has its own cache.
 pilaf = cfg["ricepilaf"]
@@ -247,7 +268,7 @@ if not missing:
                               "--algorithm", pilaf["coexpression_algorithm"],
                               "--module-size", str(pilaf["coexpression_module_size"]), "--top-n", "1",
                               "--out-dir", folder)
-        environment("ricepilaf", probe)
+        record_environment("ricepilaf", *run_cmd(probe))
         genes = Path(folder) / "ricepilaf_top_genes.tsv"
         scored = genes.is_file() and len(genes.read_text().splitlines()) == 2
         record("conda", "ricepilaf_score", scored, "MSU7 probe scored" if scored else "No result for MSU7 probe")

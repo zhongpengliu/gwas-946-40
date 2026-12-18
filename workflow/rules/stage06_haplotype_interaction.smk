@@ -35,7 +35,7 @@ if USE_BPEA:
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
             {HOST_PY} {input.prep:q} {input.gwas:q} {params.outdir:q}/bpea_gwas.tsv > {log} 2>&1
-            export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS={threads}
+            export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
             {HOST_PY} {input.runner:q} --bin {params.bpea_bin:q} --bfile {S01_OUT}/{PRE}.final_clean \
                 --gwas {params.outdir:q}/bpea_gwas.tsv --p1 {params.p1} --gff {input.gff:q} \
                 --threads {threads} --intervals {output.intervals:q} --audit {output.audit:q} >> {log} 2>&1
@@ -138,7 +138,7 @@ if M_SW.get("remmax", True):
             export OMP_NUM_THREADS={threads}
             python {input.runner:q} {S01_OUT}/{PRE}.ldprune_30k {params.outdir:q}/pheno.txt \
                 {params.outdir:q}/raw/epiAA {params.p_cut} {params.seed} \
-                --keep {params.outdir:q}/keep.txt --plink {HOST_PLINK:q} >> {log} 2>&1
+                --keep {params.outdir:q}/keep.txt --plink {HOST_PLINK:q} --threads {threads} >> {log} 2>&1
             {HOST_PY} {input.std:q} --annotated {params.outdir:q}/raw/epiAA.anno \
                 --fit-log {log:q} \
                 --bim-30k {input.bim:q} --pheno {params.outdir:q}/pheno.txt \

@@ -73,7 +73,7 @@ class WorkflowControllerTest(unittest.TestCase):
             self.assertNotIn("--mem", path.read_text(), path.name)
 
     def preflight(self, snapshot, check=True):
-        return subprocess.run([sys.executable, str(ROOT / "env/check_env.py"), "--out-json", snapshot],
+        return subprocess.run([sys.executable, str(ROOT / "env/check_env.py"), "--workers", "2", "--out-json", snapshot],
                               cwd=self.d, env=self.env, text=True, capture_output=True, check=check, timeout=30)
 
     def test_preflight_distinguishes_help_from_failure(self):
@@ -170,7 +170,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.assertIn("delta=2.00", parse_haplotype_summary(strat)["q", "g"])
 
     def test_cross_trait_manifest_consistency(self):
-        record = dict(config_sha256="base", pipeline_version="4.2.0", use_bpea=True, trait="t1",
+        record = dict(config_sha256="base", pipeline_version="4.3.0", use_bpea=True, trait="t1",
                       downstream_tag="run", effective_config_sha256="1" * 64, env_versions="Not_Recorded_Before_Run")
         key = verify_manifest(record, "base", "t1", "run")
         record["trait"] = "t2"

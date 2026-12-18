@@ -30,9 +30,40 @@ rule s10_snpeff_build_db:
         cp -f {input.gff3} {S10_DB}/data/msu7/genes.gff
         (
             cd {S10_DB}
-            {SING} java -Xmx12g -jar /opt/snpEff/snpEff.jar build \
+            {SING} java -XX:ActiveProcessorCount={threads} -Xmx12g -jar /opt/snpEff/snpEff.jar build \
                 -c ./snpEff.config -gff3 -noCheckCds -noCheckProtein -v msu7 > {log} 2>&1
         )
+        """
+
+
+# Extract trait-specific windows while the shared SnpEff database is built.
+rule s10_extract_tier12:
+    input:
+        bed = f"{T_S08}/tier12_all.bed",
+        vcf = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
+        tbi = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
+    output:
+        vcf = f"{T_S10}/snpeff/work/tier12.vcf",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    params:
+        readers = lambda wildcards, threads: threads - 1,
+    log:
+        f"{LOG_DIR}/stage10/s10_extract_{DOWNSTREAM_TAG}_{{trait}}.log",
+    benchmark:
+        f"{BENCH_DIR}/stage10/s10_extract_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+    threads: 4
+    resources:
+        runtime = 60,
+    shell:
+        r"""
+        set -euo pipefail
+        exec 2> {log:q}
+        if [ -s {input.bed:q} ]; then
+            {SING} bcftools view --threads {params.readers} -R {input.bed:q} -Ov -o {output.vcf:q} {input.vcf:q}
+        else
+            {SING} bcftools view -h {input.vcf:q} > {output.vcf:q}
+        fi
         """
 
 
@@ -41,7 +72,8 @@ rule s10_snpeff_annotate_tier12:
         cfg = f"{S10_DB}/snpEff.config",
         db = f"{S10_DB}/data/msu7/snpEffectPredictor.bin",
         bed = f"{T_S08}/tier12_all.bed",
-        vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
+        vcf = f"{T_S10}/snpeff/work/tier12.vcf",
+        impl = f"{SCRIPTS}/stage10/run_tier12_snpeff.sh",
     output:
         ann_vcf = f"{T_S10}/snpeff/tier12_all.ann.vcf",
     wildcard_constraints:
@@ -58,9 +90,8 @@ rule s10_snpeff_annotate_tier12:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {log})
-        bash {SCRIPTS}/stage10/run_tier12_snpeff.sh \
-            "{SIF}" "{BIND}" {input.bed} {input.vcf_gz} \
-            {S10_DB} $(dirname {output.ann_vcf})/work {output.ann_vcf} > {log} 2>&1
+        bash {input.impl:q} {SIF:q} {BIND:q} {input.bed:q} {input.vcf:q} \
+            {S10_DB:q} {output.ann_vcf:q} {threads} > {log:q} 2>&1
         """
 
 
@@ -97,7 +128,8 @@ rule s10_ricepilaf_score:
         source {CONDA_SH}
         conda activate {params.env}
         set -u
-        python {SCRIPTS}/stage10/run_ricepilaf_summary.py \
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+        python {input.impl:q} --workers {threads} \
             --install-dir {params.install_dir} --windows-tsv {input.windows} \
             --network {params.net} --algorithm {params.alg} \
             --module-size {params.msize} --top-n {params.top_n} \

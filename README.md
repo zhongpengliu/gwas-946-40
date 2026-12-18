@@ -1,6 +1,8 @@
-# 水稻定量性状 GWAS · v4.2.0
+# 水稻定量性状 GWAS · v4.3.0
 
 在已部署的崖州湾账号下，复用同一套水稻基因型时，只需准备一张新表型表和一个未用过的批次名。默认采用 926 份材料的独立面板。每次只执行指定阶段，完成后停止。
+
+默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.3.0.md#分阶段并行策略)。
 
 ## 1. 填写表型表
 
@@ -14,10 +16,10 @@
 
 ## 2. 创建批次
 
-在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.2.0.md)。
+在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.3.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v4_2_0
+cd ~/population_snp/rice_gwas_v4_3_0
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -30,8 +32,16 @@ cd ~/population_snp/rice_gwas_v4_2_0
 | 提供外部遗传力 H² | `--heritability h2.csv`，按 [output_col,H2](examples/h2.csv) 匹配，H² 在 0 到 1 之间或为 NA。可选 source_type 支持 BLUP、zBLUP、SingleEnv、External |
 | 同一研究分批分析 | 每批指定相同的 `--study-size 40`。缺省为本批性状数。只影响 Stage08 研究范围校正 |
 | 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
+| MAGMA 串行对照 | `--magma-mode serial`，仅影响 Stage07。默认 `chromosome` |
+| GEMMA 串行对照 | `--gemma-mode serial`，仅改变 Stage04 的扫描方式。默认 `chromosome` |
 | 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
 | 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 14 |
+
+例如，下面这条命令新建一个只将 MAGMA 切换为串行的批次，需另行逐阶段提交。
+
+```bash
+~/miniconda3/bin/python3 gwas.py init height_serial ~/data/height.tsv --magma-mode serial
+```
 
 ## 3. 单独提交每个阶段
 
@@ -39,7 +49,7 @@ cd ~/population_snp/rice_gwas_v4_2_0
 
 ```bash
 # 环境和调度实测。查看 slurm-作业号.out 末尾的 PASS 或 FAIL。
-sbatch slurm/stage.sbatch height_01 00
+sbatch --cpus-per-task=8 slurm/stage.sbatch height_01 00
 ```
 
 ```bash
@@ -59,7 +69,7 @@ sbatch slurm/stage.sbatch height_01 04
 
 查询使用 `sacct -X -j 作业号 -o JobID,State,ExitCode,Elapsed`。失败后先检查主控日志，再看本批 `log/stage编号/` 及 `log/slurm-*`。已有部分输出时另建批次。不要删除锁或覆盖目录。
 
-主控默认 2 核、12 小时，使用站点默认分区。长作业可显式选择分区和时限，例如 `sbatch --partition=Low --time=4-00:00:00 slurm/stage.sbatch height_01 06`。主控和子作业都省略 Slurm 内存参数。调整子作业线程上限、分区和账号见[调度说明](profiles/cluster_generic/README.md)。
+主控默认 2 核、12 小时，使用站点默认分区。00 直接在主控内做独立的工具检查，上例给它 8 核。其余阶段单独为计算子作业分配 CPU。长作业可显式选择分区和时限，例如 `sbatch --partition=Low --time=4-00:00:00 slurm/stage.sbatch height_01 06`。主控和子作业都省略 Slurm 内存参数。调整子作业线程上限、分区和账号见[调度说明](profiles/cluster_generic/README.md)。
 
 | 阶段 | 完成后查看 | 需要 |
 |---|---|---|
@@ -101,4 +111,4 @@ sbatch slurm/stage.sbatch height_01 04
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[版本说明及站点准备](docs/release-4.2.0.md)介绍面板要求、软件与测试方法。历史论文专题、旧整批入口及配套脚本保存在 [v4.1.0](https://github.com/zhongpengliu/gwas-946-40/tree/v4.1.0)。新批次只使用本版目录。
+[版本说明及站点准备](docs/release-4.3.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。

@@ -163,6 +163,19 @@ class ContrastTests(unittest.TestCase):
             self.assertEqual(missing["Untyped_Sensitivity_QK_P"], "NA")
             self.assertEqual(valid["Depth_Status"], "OK")
 
+            expected = [(root / f).read_bytes() for f in ("out-strat", "out-contrasts")]
+
+            def by_region(cmd, **kwargs):
+                if "-r" not in cmd:
+                    return responses[0]
+                region = cmd[cmd.index("-r") + 1]
+                return responses[int(region.split("-")[-1])]
+
+            with patch.object(sys, "argv", args + ["--workers", "3"]), \
+                    patch.object(subprocess, "run", side_effect=by_region):
+                hap.main()
+            self.assertEqual(expected, [(root / f).read_bytes() for f in ("out-strat", "out-contrasts")])
+
             # A site INFO tag cannot substitute for sample-specific depth.
             responses[0].stdout = header + "##INFO=<ID=DP,Number=1>\n"
             with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=responses):

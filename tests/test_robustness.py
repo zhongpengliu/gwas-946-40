@@ -48,6 +48,9 @@ class SensitivityTest(unittest.TestCase):
 
     def test_direct_support_boundaries_and_missing_qc(self):
         a, b = self.audit_rows(region(), region(Trait="trait2", Model_Lead_r2="blink:0.8; gemma_lmm:1"))
+        parallel = self.out.with_name("parallel.tsv")
+        audit.run(self.master, self.qc, parallel, workers=2)
+        self.assertEqual(parallel.read_bytes(), self.out.read_bytes())
         self.assertEqual(a["Tier1_Retained_Strict_r2"], "No")
         self.assertEqual(a["Tier1_Lost_If_Omitted"], "blink,gemma_lmm")
         self.assertEqual(a["Tier1_Retained_CampA_QC"], "Yes")

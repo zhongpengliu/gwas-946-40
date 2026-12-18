@@ -4,7 +4,7 @@ suppressPackageStartupMessages({
   library(rMVP)
 })
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 6) stop("Usage: run_rmvp_farmcpu.R <vcf_or_precomp_dir> <traits.clean.tsv> <chrom.mapid> <pca_covariates.tsv> <trait> <out_dir> [seed=2026] [precomp_mvp_dir]")
+if (length(args) < 6) stop("Usage: run_rmvp_farmcpu.R <vcf_or_precomp_dir> <traits.clean.tsv> <chrom.mapid> <pca_covariates.tsv> <trait> <out_dir> [seed=2026] [precomp_mvp_dir] [threads=1]")
 vcf_or_dir <- args[1]
 phe_file   <- normalizePath(args[2], mustWork = TRUE)
 cmap_file  <- normalizePath(args[3], mustWork = TRUE)
@@ -14,7 +14,8 @@ out_dir    <- args[6]
 seed       <- if (length(args) >= 7) as.integer(args[7]) else 2026L
 precomp    <- if (length(args) >= 8 && nzchar(args[8])) normalizePath(args[8], mustWork = TRUE) else ""
 set.seed(seed)
-ncpus <- max(1L, as.integer(Sys.getenv("OMP_NUM_THREADS", unset = "8")), na.rm = TRUE)
+ncpus <- if (length(args) >= 9L) as.integer(args[9]) else 1L
+if (is.na(ncpus) || ncpus < 1L) stop("Invalid thread count")
 
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 setwd(out_dir)

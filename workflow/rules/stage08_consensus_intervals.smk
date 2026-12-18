@@ -34,7 +34,7 @@ rule s08_build_qtl_consensus:
         f"{LOG_DIR}/stage08/s08_build_qtl_consensus_{DOWNSTREAM_TAG}_{{trait}}.log",
     benchmark:
         f"{BENCH_DIR}/stage08/s08_build_qtl_consensus_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: 4
+    threads: 8
     resources:
         mem_mb = 16000,
         runtime = 90,
@@ -43,7 +43,7 @@ rule s08_build_qtl_consensus:
         set -euo pipefail
         mkdir -p $(dirname {output.master}) $(dirname {log})
         {HOST_PY} {input.impl:q} \
-            --config {input.config_file} \
+            --config {input.config_file} --threads {threads} \
             --pheno-tsv {input.pheno:q} --trait {wildcards.trait:q} --out-hit-qc {output.hit_qc:q} \
             --qc-json {input.qc_json} \
             --var-stats {input.var_stats} \

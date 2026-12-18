@@ -38,6 +38,28 @@ class MultiLocusAdapters(unittest.TestCase):
         with (self.work / "sig").open() as fh:
             return list(csv.DictReader(fh, delimiter="\t")), json.loads((self.work / "audit").read_text())
 
+    @unittest.skipUnless(shutil.which("Rscript"), "requires R")
+    def test_parallel_blup_preserves_marker_order_and_two_pass_lod(self):
+        code = """
+        source(commandArgs(TRUE)[1])
+        set.seed(6)
+        g <- matrix(rnorm(240), nrow=60)
+        y <- 4*g[,1] + 4*g[,2] + rnorm(60)
+        chr <- c(12, 1, 12, 2)
+        # One or two markers per chromosome bypass the abess dependency.
+        expect <- c(1L, 3L, 2L, 4L)
+        pool <- parallel::makePSOCKcluster(2)
+        parallel::clusterExport(pool, "residual_ss")
+        stopifnot(identical(select_by_chr(g, chr, y, pool), expect))
+        fit <- function(y,g) rep(1, ncol(g))
+        one <- blup_hits(y, g, 3, fit)
+        two <- blup_hits(y, g, 3, fit, pool)
+        parallel::stopCluster(pool)
+        stopifnot(isTRUE(all.equal(one, two, tolerance=1e-12)), identical(one$index, 1:2))
+        """
+        subprocess.run(["Rscript", "-e", code, SCRIPTS / "blup_model.R"], cwd=self.work,
+                       check=True, timeout=60)
+
     def fast3(self, sheet="result.Q", p="P value", reject=False):
         wb = Workbook()
         ws = wb.active

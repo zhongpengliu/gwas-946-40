@@ -46,10 +46,15 @@ class TestStage04(unittest.TestCase):
                     json.loads((self.d / f"{model}.json").read_text()))
 
     def overview(self, *models):
-        self.cli("aggregate_lambda_qc", "--inputs", *(f"{m}.json" for m in models), "--out", "qc.tsv")
-        self.cli("summarize_all_traits_overview", "--lambda-qc", "qc.tsv", "--std-dir", ".",
-                 "--traits-csv", "U", "--models-csv", ",".join(models), "--out", "overview")
-        return tsv(self.d / "overview")[0]
+        for workers in ("1", "3"):
+            self.cli("aggregate_lambda_qc", "--inputs", *(f"{m}.json" for m in models),
+                     "--workers", workers, "--out", "qc" + workers)
+            self.cli("summarize_all_traits_overview", "--lambda-qc", "qc" + workers, "--std-dir", ".",
+                     "--traits-csv", "U", "--models-csv", ",".join(models), "--workers", workers,
+                     "--out", "overview" + workers)
+        for name in ("qc", "overview"):
+            self.assertEqual((self.d / (name + "1")).read_bytes(), (self.d / (name + "3")).read_bytes())
+        return tsv(self.d / "overview3")[0]
 
     def test_emmax_versions_and_orientation(self):
         rows, meta = self.standardize("emmax", "a -2 1e-7\nb 0.1 0.2\n")
@@ -81,7 +86,7 @@ class TestStage04(unittest.TestCase):
         self.assertEqual(float(rows[0]["BETA"]), 2.1)
         self.assertEqual((meta["expected_M"], meta["n_model_filtered"], meta["n_invalid"]), (2, 1, 0))
         self.overview("gemma_lmm")
-        self.assertEqual(tsv(self.d / "qc.tsv")[0]["Count_Match"], "PASS")
+        self.assertEqual(tsv(self.d / "qc3")[0]["Count_Match"], "PASS")
         invalid = "1\tb\t198\tA\tT\tnan\t0.2\t1e-20\n"
         rows, meta = self.standardize("gemma_lmm", GEMMA + GOOD + invalid)
         self.assertFalse(meta["snp_count_match"])

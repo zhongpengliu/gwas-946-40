@@ -2,6 +2,7 @@
 import subprocess
 from scipy import stats
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import math
 import re
@@ -27,7 +28,7 @@ def short_symbol(raw):
     return str(raw).split("|")[0].split(";")[0].strip()
 
 
-def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir):
+def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir, workers=1):
     """Extract dosage matrix (0, 1, 2 copies of counted allele) for snp_list via PLINK --recode A."""
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -41,7 +42,7 @@ def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir):
     snps_file.write_text("\n".join(uniq_snps) + "\n", encoding="utf-8")
     subprocess.run(
         [plink_bin, "--bfile", str(bfile_prefix), "--extract", str(snps_file),
-         "--recode", "A", "--out", str(out_pref), "--allow-extra-chr"],
+         "--recode", "A", "--threads", str(workers), "--out", str(out_pref), "--allow-extra-chr"],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     raw_df = pd.read_csv(str(out_pref) + ".raw", sep=r"\s+", low_memory=False, dtype={"IID": str})
@@ -64,7 +65,7 @@ def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir):
 
 
 def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, snp_col_map,
-                 out_m4, breed_targets, seed=2026):
+                 out_m4, breed_targets, seed=2026, workers=1):
     """Compare Indica and Japonica, then score user-specified trait directions."""
     subsp_map = meta_df.set_index("Taxa")["亚种"].to_dict()
     ind_ids = [i for i in geno_df.index if subsp_map.get(i) == "Indica"]
@@ -295,7 +296,8 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
             oof_pred = np.full(len(valid_ids), np.nan, dtype=float)
             y_vec = y_all.loc[valid_ids].to_numpy(dtype=float)
             G_sub = geno_df.loc[valid_ids, used_locus_cols].to_numpy(dtype=float)
-            for f_idx in range(5):
+
+            def predict_fold(f_idx):
                 te = folds[f_idx]
                 tr = np.concatenate([folds[j] for j in range(5) if j != f_idx])
                 tr_score = np.zeros(len(tr), dtype=float)
@@ -328,10 +330,15 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
                     x_tr = (tr_score[ok_fit] / tr_cnt[ok_fit]) * float(n_used_loci)
                     x_te = (te_score[ok_eval] / te_cnt[ok_eval]) * float(n_used_loci)
                     y_tr = y_vec[tr][ok_fit]
-                    if np.ptp(x_tr) == 0 or np.ptp(y_tr) == 0:
-                        continue
-                    sl_f, ic_f, _, _, _ = stats.linregress(x_tr, y_tr)
-                    oof_pred[te[ok_eval]] = ic_f + sl_f * x_te
+                    if np.ptp(x_tr) > 0 and np.ptp(y_tr) > 0:
+                        sl_f, ic_f, _, _, _ = stats.linregress(x_tr, y_tr)
+                        return te[ok_eval], ic_f + sl_f * x_te
+                return [], []
+
+            # Partition once above. Only the caller writes the ordered out-of-fold estimates.
+            with ThreadPoolExecutor(max_workers=min(workers, len(folds))) as pool:
+                for indices, predictions in pool.map(predict_fold, range(len(folds))):
+                    oof_pred[indices] = predictions
             ok_oof = np.isfinite(oof_pred)
             cv_n_valid = int(ok_oof.sum())
             if cv_n_valid >= 30:
@@ -453,7 +460,10 @@ def main():
     parser.add_argument("--sample-meta", type=Path, required=True, help="TSV with Taxa, 亚种, 品种名, Z编号")
     parser.add_argument("--higher", nargs="+", default=[])
     parser.add_argument("--lower", nargs="+", default=[])
+    parser.add_argument("--workers", type=int, default=1, help="Maximum parallel workers (default 1)")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("workers must be positive")
     root, tag = args.pipeline_dir, args.downstream_tag
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", tag):
         raise ValueError("Invalid downstream tag")
@@ -478,10 +488,10 @@ def main():
     dest = catalog / "pyramiding"
     dest.mkdir()
     g, mapping, _ = extract_plink_genotypes(cfg["runtime"]["host_plink"], prefix,
-                                            [q["Rep_SNP"] for q in qtls], dest)
+                                            [q["Rep_SNP"] for q in qtls], dest, workers=args.workers)
     if list(phe.Taxa) != list(g.index):
         raise ValueError("Pyramiding sample order differs from Stage 02")
-    score_traits(qtls, novel, known, phe, meta, g, mapping, dest, targets, cfg["random_seed"])
+    score_traits(qtls, novel, known, phe, meta, g, mapping, dest, targets, cfg["random_seed"], workers=args.workers)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ rule s03_admixture_k:
         f"{LOG_DIR}/stage03/s03_admixture_k{{k}}.log",
     benchmark:
         f"{BENCH_DIR}/stage03/s03_admixture_k{{k}}.tsv",
-    threads: 12
+    threads: 10
     resources:
         mem_mb = 6000,
         runtime = 180,
@@ -81,46 +81,27 @@ rule s03_infer_subpop:
         """
 
 
-rule s03_kinship_and_pca:
+rule s03_kinship:
     input:
-        export_cov = f"{SCRIPTS}/stage03/export_covariates.py",
-        plot_pca = f"{SCRIPTS}/stage03/plot_pca.R",
         clean_bed = f"{S01_OUT}/{PRE}.final_clean.bed",
         clean_bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         clean_fam = f"{S01_OUT}/{PRE}.final_clean.fam",
-        ld_bed = f"{S01_OUT}/{PRE}.ld_core.bed",
-        ld_bim = f"{S01_OUT}/{PRE}.ld_core.bim",
-        ld_fam = f"{S01_OUT}/{PRE}.ld_core.fam",
-        inferred_pop = f"{S03_ADM}/structure.inferred.pop",
     output:
         gemma_kin = f"{S03_KIN}/kinship.sXX.txt",
         kin_ids = f"{S03_KIN}/kinship.ids.tsv",
-        eigenvec = f"{S03_PCA}/plink_PCA.eigenvec",
-        eigenval = f"{S03_PCA}/plink_PCA.eigenval",
-        q_uni = f"{S03_PCA}/pca_covariates.tsv",
-        q_emmax = f"{S03_PCA}/q_emmax.txt",
-        q_gemma = f"{S03_PCA}/q_gemma.txt",
-        q_rmvp = f"{S03_PCA}/q_rmvp.tsv",
-        q_gapit = f"{S03_PCA}/q_gapit.tsv",
-        pca_pdf = f"{S03_PCA}/pca.pc1_pc2.pdf",
-        scree_pdf = f"{S03_PCA}/pca.scree.pdf",
     params:
-        n_pcs = config["structure"]["pca_pcs"],
-        cov_pcs = config["structure"]["pca_num_pcs"],
         gemma_miss = config["qc"]["gemma_miss"],
     log:
-        f"{LOG_DIR}/stage03/s03_kinship_and_pca.log",
+        f"{LOG_DIR}/stage03/s03_kinship.log",
     benchmark:
-        f"{BENCH_DIR}/stage03/s03_kinship_and_pca.tsv",
-    threads: 16
+        f"{BENCH_DIR}/stage03/s03_kinship.tsv",
+    threads: 12
     resources:
-        mem_mb = 16000,
         runtime = 120,
     shell:
         r"""
         set -euo pipefail
-        mkdir -p {S03_KIN} {S03_PCA} $(dirname {log})
-
+        exec > {log:q} 2>&1
         # Standardized GEMMA kinship (-gk 2) on clean panel with dummy col6=1
         gk_dir="{S03_KIN}/gk_tmp"
         mkdir "$gk_dir"
@@ -128,23 +109,77 @@ rule s03_kinship_and_pca:
         ln -sf {input.clean_bim} "$gk_dir/gk.bim"
         awk '{{print $1, $2, $3, $4, $5, 1}}' {input.clean_fam} > "$gk_dir/gk.fam"
         {SING} gemma -bfile "$gk_dir/gk" -gk 2 -miss {params.gemma_miss} -maf 0.01 -hwe 0 \
-            -outdir {S03_KIN} -o kinship > {log} 2>&1
+            -outdir {S03_KIN} -o kinship
         awk 'BEGIN{{OFS="\t"}} {{print $1,$2}}' "$gk_dir/gk.fam" > {output.kin_ids}
         rm -rf "$gk_dir"
+        """
 
+
+rule s03_pca:
+    input:
+        export_cov = f"{SCRIPTS}/stage03/export_covariates.py",
+        clean_fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+        ld_bed = f"{S01_OUT}/{PRE}.ld_core.bed",
+        ld_bim = f"{S01_OUT}/{PRE}.ld_core.bim",
+        ld_fam = f"{S01_OUT}/{PRE}.ld_core.fam",
+    output:
+        eigenvec = f"{S03_PCA}/plink_PCA.eigenvec",
+        eigenval = f"{S03_PCA}/plink_PCA.eigenval",
+        q_uni = f"{S03_PCA}/pca_covariates.tsv",
+        q_emmax = f"{S03_PCA}/q_emmax.txt",
+        q_gemma = f"{S03_PCA}/q_gemma.txt",
+        q_rmvp = f"{S03_PCA}/q_rmvp.tsv",
+        q_gapit = f"{S03_PCA}/q_gapit.tsv",
+    params:
+        cov_pcs = config["structure"]["pca_num_pcs"],
+    log:
+        f"{LOG_DIR}/stage03/s03_pca.log",
+    benchmark:
+        f"{BENCH_DIR}/stage03/s03_pca.tsv",
+    threads: 12
+    resources:
+        runtime = 120,
+    shell:
+        r"""
+        set -euo pipefail
+        exec > {log:q} 2>&1
         # Request the full spectrum: PC percentages need a whole-panel denominator.
         n_samples=$(awk 'NF {{n++}} END {{print n+0}}' {input.ld_fam:q})
         {SING} plink --bfile {S01_OUT}/{PRE}.ld_core --pca "$n_samples" \
             --keep-allele-order --allow-extra-chr --threads {threads} \
-            --out {S03_PCA}/plink_PCA >> {log} 2>&1
+            --out {S03_PCA}/plink_PCA
 
         # Export unified Q + exact tool adapters
         {HOST_PY} {input.export_cov:q} \
             --eigenvec {output.eigenvec} --fam {input.clean_fam} \
-            --num-pcs {params.cov_pcs} --out-dir {S03_PCA} >> {log} 2>&1
+            --num-pcs {params.cov_pcs} --out-dir {S03_PCA}
+        """
 
+
+rule s03_plot_pca:
+    input:
+        plot_pca = f"{SCRIPTS}/stage03/plot_pca.R",
+        inferred_pop = f"{S03_ADM}/structure.inferred.pop",
+        eigenvec = f"{S03_PCA}/plink_PCA.eigenvec",
+        eigenval = f"{S03_PCA}/plink_PCA.eigenval",
+    output:
+        pca_pdf = f"{S03_PCA}/pca.pc1_pc2.pdf",
+        scree_pdf = f"{S03_PCA}/pca.scree.pdf",
+    params:
+        n_pcs = config["structure"]["pca_pcs"],
+    log:
+        f"{LOG_DIR}/stage03/s03_plot_pca.log",
+    benchmark:
+        f"{BENCH_DIR}/stage03/s03_plot_pca.tsv",
+    threads: 2
+    resources:
+        runtime = 30,
+    shell:
+        r"""
+        set -euo pipefail
+        exec > {log:q} 2>&1
         {SING} Rscript {input.plot_pca:q} \
-            {output.eigenvec} {output.eigenval} {input.inferred_pop} {S03_PCA}/pca {params.n_pcs} >> {log} 2>&1
+            {input.eigenvec} {input.eigenval} {input.inferred_pop} {S03_PCA}/pca {params.n_pcs}
         """
 
 
@@ -166,7 +201,7 @@ rule s03_poplddecay:
         f"{LOG_DIR}/stage03/s03_poplddecay.log",
     benchmark:
         f"{BENCH_DIR}/stage03/s03_poplddecay.tsv",
-    threads: 12
+    threads: 10
     resources:
         mem_mb = 24000,
         runtime = 240,

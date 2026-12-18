@@ -2,13 +2,15 @@ suppressPackageStartupMessages(library(lme4))
 
 # Optional upstream analysis. Check trait_family_heritability.csv before selecting columns.
 args <- commandArgs(trailingOnly=TRUE)
-if (length(args) < 5 || length(args) > 7) {
-  stop("Expected traits.tsv rules.csv metadata.tsv summary.csv NEW_DIR [min_pair_n] [min_repeat_fraction]")
+if (length(args) < 5 || length(args) > 8) {
+  stop("Expected traits.tsv rules.csv metadata.tsv summary.csv NEW_DIR [min_pair_n] [min_repeat_fraction] [workers]")
 }
 base <- args[5]
 if (file.exists(base)) stop("Choose a new output directory")
 min_pair_n <- if (length(args) >= 6) as.numeric(args[6]) else 30
 min_repeat_fraction <- if (length(args) >= 7) as.numeric(args[7]) else 0.5
+workers <- if (length(args) >= 8) as.numeric(args[8]) else 1
+stopifnot(is.finite(workers), workers >= 1, workers == floor(workers))
 stopifnot(is.finite(min_pair_n), min_pair_n >= 3, min_pair_n == floor(min_pair_n),
           is.finite(min_repeat_fraction), min_repeat_fraction > 0, min_repeat_fraction <= 1)
 mb <- file.path(base, "multienv_blup")
@@ -122,11 +124,8 @@ rank_int <- function(x) {
   res
 }
 
-blup_mat <- data.frame(Taxa = taxa, stringsAsFactors = FALSE)
-res <- list()
-pairs <- list()
-
-for (i in seq_len(nrow(rules))) {
+# Each family uses the same input data and its own environmental replicates.
+fit_family <- function(i) {
   r <- rules[i, ]
   cols <- strsplit(r$included_traits, ";")[[1]]
   if (!length(cols) || anyNA(cols) || any(!nzchar(cols))) {
@@ -140,7 +139,6 @@ for (i in seq_len(nrow(rules))) {
   }
   m[!is.finite(m)] <- NA_real_
   overlap <- assess_overlap(m, r$family_id)
-  pairs[i] <- list(overlap$details)
   off <- overlap$correlations
   long <- data.frame(Taxa = rep(taxa, times = ncol(m)),
                      Env = rep(cols, each = length(taxa)),
@@ -196,10 +194,9 @@ for (i in seq_len(nrow(rules))) {
     "Secondary_ModerateStability"
   } else "LowStability_or_GE"
   sk <- calc_skew(blup); ku <- calc_kurt(blup)
-  blup_mat[[r$output_col]] <- blup
   write.table(data.frame(Taxa = taxa, Val = blup), file = file.path(mb, "by_trait", paste0("trait.", r$output_col, ".txt")),
               quote = FALSE, sep = "\t", row.names = FALSE, col.names = FALSE, na = "NA")
-  res[[i]] <- data.frame(family_id = r$family_id, output_col = r$output_col, n_envs = ncol(m),
+  record <- data.frame(family_id = r$family_id, output_col = r$output_col, n_envs = ncol(m),
                          source_type = if (r$scale_mode == "zscore") "zBLUP" else "BLUP",
                          n_taxa_obs = n_obs, n_taxa_repeated = overlap$n_repeated,
                          repeat_fraction = overlap$fraction, overlap_ok = overlap$ok,
@@ -217,9 +214,32 @@ for (i in seq_len(nrow(rules))) {
                          skew = round(sk, 3), kurt = round(ku, 3),
                          R2_subpop = round(calc_r2_subpop(blup, subpop), 4),
                          normality_advice = norm_advice(blup, sk, ku), stringsAsFactors = FALSE)
-  cat(sprintf("[%d/%d] %s n_env=%d n_obs=%d H2=%.3f level=%s\n", i, nrow(rules), r$family_id, ncol(m), n_obs, H2, lvl))
+  list(values = blup, summary = record, pairs = overlap$details)
 }
 
+# The master collects results in rule order, including families with failed fits.
+indices <- seq_len(nrow(rules))
+if (workers == 1 || length(indices) < 2) {
+  fits <- lapply(indices, fit_family)
+} else {
+  cl <- parallel::makeCluster(min(workers, length(indices)))
+  fits <- tryCatch({
+    parallel::clusterEvalQ(cl, suppressPackageStartupMessages(library(lme4)))
+    parallel::clusterExport(cl, c("rules", "taxa", "subpop", "dat", "min_pair_n", "min_repeat_fraction",
+                                  "mb", "assess_overlap", "calc_skew", "calc_kurt", "calc_r2_subpop",
+                                  "norm_advice"))
+    parallel::parLapplyLB(cl, indices, fit_family)
+  }, finally = parallel::stopCluster(cl))
+}
+blup_mat <- data.frame(Taxa = taxa, stringsAsFactors = FALSE)
+for (i in indices) {
+  blup_mat[[rules$output_col[i]]] <- fits[[i]]$values
+  rec <- fits[[i]]$summary
+  cat(sprintf("[%d/%d] %s n_env=%d n_obs=%d H2=%.3f level=%s\n", i, nrow(rules), rec$family_id,
+              rec$n_envs, rec$n_taxa_obs, rec$H2, rec$recommend_level))
+}
+res <- lapply(fits, "[[", "summary")
+pairs <- lapply(fits, "[[", "pairs")
 herit <- do.call(rbind, res)
 write.csv(do.call(rbind, pairs), file.path(mb, "trait_environment_overlap.csv"),
           row.names = FALSE, na = "NA")

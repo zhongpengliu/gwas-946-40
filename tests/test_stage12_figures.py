@@ -52,6 +52,11 @@ class TestStage12Figures(unittest.TestCase):
             (d / "h").write_text("QTL_ID\tGene_ID\tMean_Trait\tSubpop_Stratum\tHap_Group\nq\tG\t4\tAll\tH1\n")
             subprocess.run(["Rscript", PLOT, "--qtl", "q", "--top-genes", "g", "--hap-strat", "h",
                             "--out-dir", "fig"], cwd=d, check=True)
+            subprocess.run(["Rscript", PLOT, "--top-genes", "g", "--figure", "2",
+                            "--out-dir", "isolated"], cwd=d, check=True)
+            outputs = [p.name for p in (d / "isolated").iterdir()]
+            self.assertEqual(len(outputs), 2)
+            self.assertTrue(all(name.startswith("Fig2_") for name in outputs))
             for ext in ("pdf", "png"):
                 files = list((d / "fig").glob("*." + ext))
                 self.assertEqual(len(files), 3)

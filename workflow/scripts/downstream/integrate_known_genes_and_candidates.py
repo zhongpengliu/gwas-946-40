@@ -13,6 +13,7 @@ Reusable for both `--downstream-tag no_bpea` and `--downstream-tag with_bpea`.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
 import json
@@ -462,7 +463,7 @@ def phenotype_summary(audit, trait, meta_h2):
 def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
     """Require all traits to share one Stage 12 mode and effective configuration."""
     version = manifest.get("pipeline_version")
-    if manifest.get("config_sha256") != config_hash or version != "4.2.0":
+    if manifest.get("config_sha256") != config_hash or version != "4.3.0":
         raise ValueError(f"Outdated Stage 12 run for {trait}. Check config and recompute using this version.")
     if manifest.get("trait") != trait or manifest.get("downstream_tag") != tag:
         raise ValueError(f"Stage 12 trait/tag mismatch for {trait} in {tag}")
@@ -491,7 +492,10 @@ def main():
     p.add_argument("--trait-meta", type=Path)
     p.add_argument("--trait-families", type=Path)
     p.add_argument("--downstream-tag", default="no_bpea")
+    p.add_argument("--workers", type=int, default=1, help="Maximum parallel workers (default 1)")
     args = p.parse_args()
+    if args.workers < 1:
+        p.error("workers must be positive")
 
     pipe = Path(args.pipeline_dir)
     tag = args.downstream_tag
@@ -551,12 +555,15 @@ def main():
 
     config_hash = hashlib.sha256((pipe / "config/config.yaml").read_bytes()).hexdigest()
     pheno_by_trait = {}
-    run_key = None
-    for t in trait_order:
+
+    def read_trait(t):
+        genes = defaultdict(dict)
+        contrasts = {}
+        haplotypes = {}
+        top = []
         tdir = pipe / "output" / "traits" / t / tag
         manifest = json.loads((tdir / "Stage12_Final_Delivery/run_manifest.json").read_text(encoding="utf-8"))
-        run_key = verify_manifest(manifest, config_hash, t, tag, run_key)
-        pheno_by_trait[t] = phenotype_summary(manifest["phenotype_audit"], t, trait_meta.get(t, {}).get("h2", ""))
+        pheno = phenotype_summary(manifest["phenotype_audit"], t, trait_meta.get(t, {}).get("h2", ""))
         counts = {f"Tier {i}": int(pipe_summary[t][f"Tier{i}_QTLs"]) for i in (1, 2, 3)}
         if manifest.get("qtl_tier_counts") != counts:
             raise ValueError(f"Stage 12 manifest and summary counts differ for {t}")
@@ -564,7 +571,7 @@ def main():
         for (trait, qid), row in qtl_lookup.items():
             if trait != t:
                 continue
-            if int(row["N_Pheno"]) != pheno_by_trait[t]["N_Pheno"]:
+            if int(row["N_Pheno"]) != pheno["N_Pheno"]:
                 raise ValueError(f"Stage 02 and Stage 08 phenotype counts disagree for {t}, {qid}")
             observed_counts[row["Evidence_Tier"]] += 1
         if observed_counts != counts:
@@ -580,7 +587,7 @@ def main():
         if all_g_path.is_file():
             with all_g_path.open("r", encoding="utf-8", newline="") as fh:
                 for row in csv.DictReader(fh, delimiter="\t"):
-                    all_genes_by_trait_qtl[(t, row.get("QTL_ID", ""))][row.get("Gene_ID", "")] = row
+                    genes[(t, row.get("QTL_ID", ""))][row.get("Gene_ID", "")] = row
 
         # A missing/stale file must not shrink the global multiplicity denominator.
         with con_path.open("r", encoding="utf-8", newline="") as fh:
@@ -590,22 +597,33 @@ def main():
                 raise ValueError(f"Rerun Stage 11 for {t}: outdated {con_path}")
             for row in reader:
                 key = (t, row["QTL_ID"], row["Gene_ID"])
-                if key in contrasts_map:
+                if key in contrasts:
                     raise ValueError(f"Duplicate Stage 11 contrast: {key}")
                 if row["Hap_Test_Status"] == "OK" and valid_haplotype_p(row) is None:
                     raise ValueError(f"Invalid P for estimable contrast: {key}")
-                contrasts_map[key] = row
+                contrasts[key] = row
 
         for (qid, gid), s in parse_haplotype_summary(str(strat_path)).items():
-            hap_summary_map[(t, qid, gid)] = s
+            haplotypes[(t, qid, gid)] = s
 
-        snpeff_by_trait[t] = parse_snpeff_mutations(str(vcf_path))
+        annotations = parse_snpeff_mutations(str(vcf_path))
 
-        if top_g_path.is_file():
-            with top_g_path.open("r", encoding="utf-8", newline="") as fh:
-                for row in csv.DictReader(fh, delimiter="\t"):
-                    row["_Trait"] = t
-                    top_genes_rows.append(row)
+        with top_g_path.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                row["_Trait"] = t
+                top.append(row)
+        return t, manifest, pheno, genes, contrasts, haplotypes, annotations, top
+
+    run_key = None
+    with ThreadPoolExecutor(max_workers=min(args.workers, len(trait_order) or 1)) as pool:
+        for t, manifest, pheno, genes, contrasts, haplotypes, annotations, top in pool.map(read_trait, trait_order):
+            run_key = verify_manifest(manifest, config_hash, t, tag, run_key)
+            pheno_by_trait[t] = pheno
+            all_genes_by_trait_qtl.update(genes)
+            contrasts_map.update(contrasts)
+            hap_summary_map.update(haplotypes)
+            snpeff_by_trait[t] = annotations
+            top_genes_rows.extend(top)
 
     global_fdr = global_haplotype_fdr(contrasts_map)
     top_gid_set = set((r["_Trait"], r.get("QTL_ID", ""), r.get("Gene_ID", "")) for r in top_genes_rows)

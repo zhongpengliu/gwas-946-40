@@ -62,7 +62,10 @@ def main():
     p.add_argument("seed", type=int, nargs="?", default=2026)
     p.add_argument("--keep", required=True)
     p.add_argument("--plink", required=True)
+    p.add_argument("--threads", type=int, default=1)
     args = p.parse_args()
+    if args.threads < 1:
+        p.error("threads must be positive")
     if not 0 < args.p_cut <= 1:
         p.error("invalid REMMAX p_cut")
 
@@ -77,7 +80,7 @@ def main():
         # Multiple-testing denominators still use the original panel size.
         subprocess.run([args.plink, "--bfile", args.bed_prefix, "--keep", args.keep,
                         "--mac", "1", "--make-bed", "--keep-allele-order", "--allow-extra-chr",
-                        "--out", bed], check=True, stdout=subprocess.DEVNULL)
+                        "--threads", str(args.threads), "--out", bed], check=True, stdout=subprocess.DEVNULL)
         if sample_ids(Path(bed + ".fam")) != sample_ids(Path(args.pheno)):
             raise ValueError("REMMAX FAM/phenotype mismatch")
         try:

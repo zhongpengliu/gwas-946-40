@@ -26,7 +26,7 @@ rule s02_build_phenotypes:
         f"{LOG_DIR}/stage02/s02_build_phenotypes.log",
     benchmark:
         f"{BENCH_DIR}/stage02/s02_build_phenotypes.tsv",
-    threads: 2
+    threads: min(12, len(ALL_EXPORT_TRAITS))
     resources:
         mem_mb = 8000,
         runtime = 30,
@@ -40,5 +40,5 @@ rule s02_build_phenotypes:
             --clean-fam {input.clean_fam} \
             --traits-csv "{params.traits_csv}" \
             --qei-only-csv "{params.qei_only_csv}" \
-            --out-dir {S02_OUT} > {log} 2>&1
+            --workers {threads} --out-dir {S02_OUT} > {log} 2>&1
         """

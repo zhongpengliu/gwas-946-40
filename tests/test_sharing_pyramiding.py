@@ -38,7 +38,7 @@ class PyramidingTest(unittest.TestCase):
             for selected in [loci, []]:
                 module.score_traits(selected, [], [], phenos, meta, genotypes,
                                     {"A": ("A", "A"), "B": ("B", "G")}, root,
-                                    [("Length", "Length", 1), ("Mass", "Mass", 1), ("Angle", "Angle", -1)])
+                                    [("Length", "Length", 1), ("Mass", "Mass", 1), ("Angle", "Angle", -1)], workers=3)
                 audit = pd.read_csv(root / "Pyramiding_5Fold_CV_Audit.tsv", sep="\t", index_col="Trait")
                 scores = pd.read_csv(root / "Elite_Allele_Pyramiding_Accessions.tsv", sep="\t")
                 self.assertEqual(len(audit), 3)
