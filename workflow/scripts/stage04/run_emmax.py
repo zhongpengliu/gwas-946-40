@@ -45,6 +45,10 @@ def main():
     chromosomes = sorted(int(p.stem[3:]) for p in args.parts.glob("chr*.tped"))
     if not chromosomes or args.workers < 1 or not args.command:
         parser.error("Supply the per-chromosome TPEDs, positive CPU count and EMMAX command")
+    for suffix in ("ps", "reml", "ps.tmp"):
+        path = Path(f"{args.out}.{suffix}")
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"Output already exists: {path}")
     directory = Path(f"{args.out}.chromosomes")
     directory.mkdir()
 

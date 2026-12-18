@@ -18,7 +18,7 @@ cd rice_gwas_v4_3_0
 | `panel/Stage01_GenotypeQC` | 前缀对应的 final_clean 和 ldprune_30k 各一套 BED、BIM、FAM，final_clean 与 keep 两份 VCF.gz 及其 TBI，qc_metrics.json，03.variant_qc/variant_qc_stats.tsv |
 | `panel/Stage03_StructureLD` | 五份协变量表、亚群表、kinship.sXX.txt 与配对的 kinship.ids.tsv、ld_decay.summary.tsv，启用 LD 图时还需 global_ldblock.done |
 | `site/` | gwas.sif、plink、chrom.mapid、msu7 下的 FASTA 和 GFF3、fine-mapping-inf、ricepilaf 及其数据。启用 BLINK 时需 R_libs/GAPIT，BPEA 需整个程序目录及 runtime |
-| 宿主机 | Linux、Slurm、Singularity、Python 3.10+、NumPy、SciPy、PyYAML、pysam、openpyxl、Snakemake 8 和 cluster-generic 插件。各工具依赖参见 [Stage00](../env/check_env.py) 和站点配置中的 Conda 环境及解释器 |
+| 宿主机 | Linux、Slurm、Singularity、Python 3.10+、NumPy、SciPy、PyYAML、pysam、openpyxl，启用 LD 图时需 pdfinfo，建面板的 LD 图检查还需 Pillow。Snakemake 8 和 cluster-generic 插件。各工具依赖参见 [Stage00](../env/check_env.py) 和站点配置中的 Conda 环境及解释器 |
 | 容器 | bcftools、PLINK、GEMMA、MAGMA、SnpEff、R 与 rMVP 等。按模型和建面板方式检查 EMMAX、LDBlockShow、ADMIXTURE、PopLDdecay 等 |
 
 面板文件列表和检查细节见 [panel.py](../workflow/scripts/stage03/panel.py)。默认 22 项，约 55.6 GiB，另需软件、数据库和分析空间。面板中的文件不能用软链接指向外部项目。复用时检查必需文件、样本顺序、协变量、亲缘矩阵、BED 尺寸、BIM 行数及稀疏子集、QC 阈值与两个 VCF 索引的染色体端点。端点检查无法代替全文件核对。深度分析使用含原始分型信息的 keep.vcf.gz。亲缘矩阵必须随附计算时的真实样本顺序。
@@ -56,6 +56,8 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 ## 本版应满足的检查
 
 - 表型先校验列名、ID、数值、缺失码与有效人数。以面板内的实际观测分析，单列全缺失的材料仍可用于其他性状。若提交外部 H²，按性状名匹配。Stage04 的 GEMMA 和 Stage09 条件分析共用 Stage02 按 FAM 样本顺序写出的单列表型，通过 `-p` 读取并检查入组人数。这样能保留真实的 `-9` 观测。用 `-9` 标缺失时，在初始化指定 `--missing-code -9`。
+- GEMMA 分片在软件正常退出、样本匹配、日志明确为 0 个受检位点且关联表只有表头时可参与合并。整批没有受检位点或缺失分片仍会报错。Stage04 的 EMMAX 和绘图日志用点号分隔模型与性状，区分 `emmax.cov_X` 和 `emmax_cov.X`。
+- Stage03 和 Stage09 的 LD 图会检查命令退出状态和 PDF 页信息。Stage03 还检查 PNG。窗口不足两个位点标作 `INSUFFICIENT_SNPS`，不会计入成功图数。程序超时、命令失败或输出损坏时停止。若想查看跳过的区间，可查 Stage03 的 `global_ldblock.done` 和 Stage09 的 `ldblock_manifest.tsv`。
 - Stage00 仅按已启用的工具和输入进行检查。EMMAX 用小数据实际运行，RicePilaf 在独立目录评分。共享数据目录可只读，缓存互不混用。
 - 同一处定义模型开关与生效默认值。MAGMA 与 SuSiE 独立选择来源。EMMAX 用于精细定位时必须输出有效标准误。Stage12 记录研究范围、来源、可信集覆盖率、批次种子和面板种子。
 - BLUPmrMLM 对单态、异常方差或效应记录原因并跳过。MAGMA 校正前拒绝不合法 P 值。有效输入沿用原算法与阈值。可信集成员标志采用 `In_CS`，以 `CS_Coverage` 标明覆盖率。

@@ -17,6 +17,8 @@ class TestWorkflowDryRun(unittest.TestCase):
 
         config = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
         config["traits"].update(gwas_traits=[f"Trait_{i}" for i in range(n)], primary_trait="Trait_0")
+        if n >= 4:
+            config["traits"]["gwas_traits"][-3:] = ["X", "cov_X", "prep"]
         config["input"]["traits_table"] = "traits.tsv"
         config["consensus"]["study_wide_n_traits"] = n
         config["project_dir"] = str(ROOT)
@@ -77,7 +79,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                     self.assertIn("s03_pca", result.stdout)
                 if index == 2:
                     self.assertEqual(sum("/traits_by_name/gemma." in f for f in files), n)
-                if index == 4 and n == 1:
+                if index == 4 and (n == 1 or not bpea):
                     plan = subprocess.run([SNAKEMAKE, "-s", str(ROOT / "workflow/step.smk"), "selected_step",
                                            "--dry-run", "--printshellcmds", "--cores", "2", "--config", "step=s04"],
                                           cwd=directory, text=True, capture_output=True, timeout=60)
@@ -86,10 +88,15 @@ class TestWorkflowDryRun(unittest.TestCase):
                     self.assertIn("s04_chromosome_panel", plan.stdout)
                     self.assertIn("s04_rmvp_mlm_trait", plan.stdout)
                     if diagnostics:
-                        self.assertIn("s04_emmax_cov_Trait_0.log", plan.stdout)
-                        self.assertIn("s04_emmax_Trait_0.log", plan.stdout)
+                        self.assertIn("s04_emmax_cov.Trait_0.log", plan.stdout)
+                        self.assertIn("s04_emmax.Trait_0.log", plan.stdout)
                     for model in ("gemma_lmm", "rmvp_mlm"):
-                        self.assertIn(f"s04_plot_{model}_Trait_0.log", plan.stdout)
+                        self.assertIn(f"s04_plot_{model}.Trait_0.log", plan.stdout)
+                    if n >= 4:
+                        for stem in ("emmax_cov.X", "emmax.cov_X", "emmax.prep"):
+                            for suffix in ("log", "tsv"):
+                                self.assertIn(f"s04_{stem}.{suffix}", plan.stdout + plan.stderr)
+                                self.assertIn(f"s04_plot_{stem}.{suffix}", plan.stdout + plan.stderr)
                 if index == 6:
                     self.assertEqual(sum(p.endswith("/bpea/qtl.intervals.tsv") for p in files), n if bpea else 0)
                 if index in (7, 8, 9, 10, 11, 12):

@@ -53,7 +53,7 @@ def read_bim(path):
     return variants
 
 
-def gemma_counts(log_path, trait_file):
+def gemma_counts(log_path, trait_file, *, chromosome=False):
     """Account for GEMMA's internal per-trait SNP filters before validating output."""
     log = Path(log_path).read_text(encoding="utf-8")
 
@@ -66,7 +66,8 @@ def gemma_counts(log_path, trait_file):
     total = count("total SNPs(?:/var)?")
     tested = count("analyzed SNPs(?:/var)?")
     n = count("analyzed individuals")
-    if not 0 < tested <= total or n <= 0:
+    # A single chromosome can be entirely filtered. A whole genome may not be empty.
+    if total <= 0 or tested > total or (not chromosome and tested == 0) or n <= 0:
         raise ValueError("GEMMA reported invalid or empty analysis")
     if trait_file:
         samples = {}

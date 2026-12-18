@@ -6,8 +6,16 @@ import argparse
 import csv
 import math
 import subprocess
+import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from ld_plot import render
+else:
+    from ..ld_plot import render
 
 
 def thin_vcf(in_vcf: Path, out_vcf: Path, max_snps: int) -> int:
@@ -38,40 +46,18 @@ def run_one(r: dict, args, out_dir: Path) -> str:
     ch, st, en = r["chrom"], r["start"], r["end"]
     reg = f"Chr{ch}:{st}-{en}"
     pref = out_dir / wname
-    raw_vcf = out_dir / f"{wname}.raw.vcf"
-    thinned_vcf = out_dir / f"{wname}.thin.vcf"
-    reg_vcf = out_dir / f"{wname}.region.vcf"
-    pdf = Path(str(pref) + ".pdf")
-    if pdf.is_file() and pdf.stat().st_size > 1024:
-        return f"{wname}\t{qid}\t{reg}\tOK\t{pdf}\n"
-    try:
-        subprocess.run(
-            ["singularity", "exec", "-B", args.bind, args.sif,
-             "bcftools", "view", "-r", reg, args.vcf_gz, "-Ov", "-o", str(raw_vcf)],
-            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180,
-        )
-        if raw_vcf.is_file():
-            kept = thin_vcf(raw_vcf, thinned_vcf, args.max_snps)
-            if kept >= 2:
-                subprocess.run(
-                    ["singularity", "exec", "-B", args.bind, args.sif,
-                     "LDBlockShow", "-InVCF", str(thinned_vcf), "-Region", reg,
-                     "-BlockType", "2", "-OutPut", str(pref), "-OutPdf"],
-                    check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300,
-                )
-    except subprocess.TimeoutExpired:
-        pass
-    finally:
-        for p in (raw_vcf, thinned_vcf, reg_vcf):
-            if p.exists():
-                try:
-                    p.unlink()
-                except OSError:
-                    pass
-    pdf = Path(str(pref) + ".pdf")
-    status = "OK" if (pdf.is_file() and pdf.stat().st_size > 0) else "NO_OUTPUT"
-    pdf_s = str(pdf) if status == "OK" else "NA"
-    return f"{wname}\t{qid}\t{reg}\t{status}\t{pdf_s}\n"
+    if Path(f"{pref}.pdf").exists():
+        raise FileExistsError(f"LD plot already exists: {pref}")
+    command = ["singularity", "exec", "-B", args.bind, args.sif]
+    with tempfile.TemporaryDirectory(dir=out_dir) as work:
+        raw = Path(work) / "raw.vcf"
+        thinned = Path(work) / "thin.vcf"
+        subprocess.run([*command, "bcftools", "view", "-r", reg, args.vcf_gz, "-Ov", "-o", str(raw)],
+                       check=True, timeout=180)
+        if thin_vcf(raw, thinned, args.max_snps) < 2:
+            return f"{wname}\t{qid}\t{reg}\tINSUFFICIENT_SNPS\tNA\n"
+        pdf = render([*command, "LDBlockShow"], thinned, reg, pref, timeout=300)
+    return f"{wname}\t{qid}\t{reg}\tOK\t{pdf}\n"
 
 
 def main():
@@ -88,6 +74,8 @@ def main():
     args = p.parse_args()
 
     out_dir = Path(args.out_dir)
+    if Path(args.out_manifest).exists() or (out_dir.is_dir() and any(out_dir.iterdir())):
+        raise FileExistsError(f"LD outputs already exist: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     rows = []
     with open(args.windows_tsv, newline="", encoding="utf-8") as fh:
@@ -110,9 +98,11 @@ def main():
 
     tmp = Path(args.out_manifest + ".tmp")
     tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_text("".join(manifest), encoding="utf-8")
+    with tmp.open("x", encoding="utf-8") as fh:
+        fh.writelines(manifest)
     tmp.replace(args.out_manifest)
-    print(f"[Stage09 LDBlockShow] rendered {len(target_rows)} regions (max_snps={args.max_snps}, threads={workers}).")
+    rendered = sum("\tOK\t" in row for row in manifest[1:])
+    print(f"[Stage09 LDBlockShow] rendered {rendered}/{len(target_rows)} regions (max_snps={args.max_snps}, threads={workers}).")
 
 
 if __name__ == "__main__":

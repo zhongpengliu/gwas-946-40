@@ -82,9 +82,9 @@ rule s04_emmax_trait:
         cov = lambda w, input: ["-c", input.q_emmax] if w.emodel == "emmax_cov" else [],
         prefix = f"{S04_OUT}/emmax/{{emodel}}.{{trait}}",
     log:
-        f"{LOG_DIR}/stage04/s04_{{emodel}}_{{trait}}.log",
+        f"{LOG_DIR}/stage04/s04_{{emodel}}.{{trait}}.log",
     benchmark:
-        f"{BENCH_DIR}/stage04/s04_{{emodel}}_{{trait}}.tsv",
+        f"{BENCH_DIR}/stage04/s04_{{emodel}}.{{trait}}.tsv",
     threads: 12
     resources:
         mem_mb = 8000,
@@ -164,7 +164,6 @@ rule s04_rmvp_prepare:
         impl = f"{SCRIPTS}/stage04/prepare_rmvp.R",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
         phe = f"{S02_OUT}/traits.clean.tsv",
-        cmap = config["input"]["chrom_map"],
         q_rmvp = f"{S03_OUT}/covariates/q_rmvp.tsv",
     output:
         shared = f"{S04_OUT}/rmvp_mlm/mlm_inputs.rds",
@@ -188,7 +187,7 @@ rule s04_rmvp_prepare:
         export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {SING} bcftools view --threads "$(({threads} - 1))" -O v -o {S04_OUT}/rmvp_mlm/clean_num.vcf {input.vcf_gz}
         {SING} Rscript {input.impl:q} \
-            {S04_OUT}/rmvp_mlm/clean_num.vcf {input.phe} {input.cmap} \
+            {S04_OUT}/rmvp_mlm/clean_num.vcf {input.phe} \
             {input.q_rmvp} "{params.traits_csv}" {S04_OUT}/rmvp_mlm {SEED} {threads} > {log} 2>&1
         rm -f {S04_OUT}/rmvp_mlm/clean_num.vcf
         """
@@ -276,9 +275,9 @@ rule s04_plot_trait:
         trait = TRAIT_REGEX,
         model = "|".join(CAMP_A_ENABLED),
     log:
-        f"{LOG_DIR}/stage04/s04_plot_{{model}}_{{trait}}.log",
+        f"{LOG_DIR}/stage04/s04_plot_{{model}}.{{trait}}.log",
     benchmark:
-        f"{BENCH_DIR}/stage04/s04_plot_{{model}}_{{trait}}.tsv",
+        f"{BENCH_DIR}/stage04/s04_plot_{{model}}.{{trait}}.tsv",
     threads: 2
     resources:
         mem_mb = 16000,

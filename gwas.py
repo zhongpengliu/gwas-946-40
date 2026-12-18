@@ -113,6 +113,10 @@ def execute(args, run):
     if cfg["output_dir"] != str(run / "output") or cfg["project_dir"] != str(ROOT):
         raise ValueError("Run paths changed. Initialize a new run.")
     step = args.step
+    if args.local is not None and os.environ.get("SLURM_JOB_ID"):
+        allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+        if args.local > allocated:
+            raise ValueError(f"--local {args.local} exceeds SLURM_CPUS_PER_TASK={allocated}")
     if "panel_dir" in cfg and step in ("01", "03"):
         raise ValueError("Panel reuse is read-only. Skip stages 01 and 03.")
     # Stop before invoking Snakemake if any product of this step already exists.

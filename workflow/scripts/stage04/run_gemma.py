@@ -17,7 +17,7 @@ def join_results(directory, chromosomes, trait, dest):
     temp = Path(f"{dest}.assoc.tmp")
     with temp.open("xb") as out:
         for c in chromosomes:
-            markers, active, measured = gemma_counts(directory/f"chr{c}.log.txt", trait)
+            markers, active, measured = gemma_counts(directory/f"chr{c}.log.txt", trait, chromosome=True)
             total += markers
             tested += active
             with (directory/f"chr{c}.assoc.txt").open("rb") as part:
@@ -37,6 +37,8 @@ def join_results(directory, chromosomes, trait, dest):
                     count += 1
                 if count != active:
                     raise ValueError(f"Chr{c} association count disagrees with GEMMA log")
+    if not tested:
+        raise ValueError("GEMMA reported an empty genome-wide analysis")
     with Path(f"{dest}.log.txt").open("x") as log:
         print(f"## Combined GEMMA counts. Per-chromosome logs under {directory}", file=log)
         print(f"## number of total individuals = {len(trait.read_text().splitlines())}", file=log)

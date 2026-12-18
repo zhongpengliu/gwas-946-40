@@ -4,25 +4,23 @@ suppressPackageStartupMessages({
   library(rMVP)
 })
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) != 8) {
-  stop("Usage: prepare_rmvp.R <vcf> <traits.clean.tsv> <chrom.mapid> <q_rmvp.tsv> <traits_comma> <out_dir> <seed> <threads>")
+if (length(args) != 7) {
+  stop("Usage: prepare_rmvp.R <vcf> <traits.clean.tsv> <q_rmvp.tsv> <traits_comma> <out_dir> <seed> <threads>")
 }
 vcf_file   <- normalizePath(args[1], mustWork = TRUE)
 phe_file   <- normalizePath(args[2], mustWork = TRUE)
-cmap_file  <- normalizePath(args[3], mustWork = TRUE)
-q_file     <- normalizePath(args[4], mustWork = TRUE)
-traits_req <- strsplit(args[5], ",", fixed = TRUE)[[1]]
-out_dir    <- args[6]
-seed       <- as.integer(args[7])
+q_file     <- normalizePath(args[3], mustWork = TRUE)
+traits_req <- strsplit(args[4], ",", fixed = TRUE)[[1]]
+out_dir    <- args[5]
+seed       <- as.integer(args[6])
 set.seed(seed)
 
-ncpus <- as.integer(args[8])
+ncpus <- as.integer(args[7])
 if (is.na(ncpus) || ncpus < 1L) stop("Invalid CPU count")
 
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 out_dir <- normalizePath(out_dir, mustWork = TRUE)
 setwd(out_dir)
-
 
 if (length(Sys.glob("mvp.geno.*")) || file.exists("mvp.phe")) {
   stop("rMVP output already exists. Use a new batch.")

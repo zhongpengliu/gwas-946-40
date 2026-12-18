@@ -221,6 +221,8 @@ rule s03_poplddecay:
 
 rule s03_global_ldblock:
     input:
+        impl = f"{SCRIPTS}/ld_plot.py",
+        index = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
     output:
         done = f"{S03_BLK}/global_ldblock.done",
@@ -236,8 +238,7 @@ rule s03_global_ldblock:
         r"""
         set -euo pipefail
         mkdir -p {S03_BLK} $(dirname {log})
-        {SING} LDBlockShow -InVCF {input.vcf_gz} \
-            -OutPut {S03_BLK}/Chr1_300k_350k \
-            -Region Chr1:300000-350000 -BlockType 2 -OutPdf -OutPng > {log} 2>&1
-        echo "GLOBAL_LDBLOCK_OK" > {output.done}
+        {HOST_PY} {input.impl:q} --vcf {input.vcf_gz:q} --region Chr1:300000-350000 \
+            --prefix {S03_BLK}/Chr1_300k_350k --done {output.done:q} \
+            --command {SING} LDBlockShow > {log:q} 2>&1
         """

@@ -150,6 +150,14 @@ class GemmaPartition(unittest.TestCase):
             (d/"chr2.assoc.txt").write_text(head)
             with self.assertRaisesRegex(ValueError, "count"):
                 join_results(d, [1, 2], trait, d/"short")
+            # A successful scan can filter all markers on just one chromosome.
+            log = d/"chr2.log.txt"
+            log.write_text(log.read_text().replace("analyzed SNPs/var = 1", "analyzed SNPs/var = 0"))
+            join_results(d, [1, 2], trait, d/"filtered")
+            self.assertEqual((d/"filtered.assoc.txt").read_bytes(), (d/"chr1.assoc.txt").read_bytes())
+            with self.assertRaisesRegex(ValueError, "empty"):
+                join_results(d, [2], trait, d/"empty")
+            self.assertFalse((d/"empty.assoc.txt").exists())
 
 
 class ParallelPhenotypes(unittest.TestCase):
@@ -281,6 +289,20 @@ class CandidateFamilyTests(unittest.TestCase):
 
 
 class EmmaxPartitionTests(unittest.TestCase):
+    def test_emmax_does_not_overwrite_an_orphan_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "chr1.tped").touch()
+            saved = root / "trait.ps"
+            saved.write_text("old scan")
+            run = subprocess.run([sys.executable, ROOT / "workflow/scripts/stage04/run_emmax.py",
+                                  "--parts", root, "--bim", root / "a.bim", "--out", root / "trait",
+                                  "--workers", "1", "--command", "unused-command"], capture_output=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(b"FileExistsError", run.stderr)
+            self.assertEqual(saved.read_text(), "old scan")
+            self.assertFalse((root / "trait.chromosomes").exists())
+
     def test_emmax_keeps_numeric_order_and_one_whole_panel_fit(self):
         from workflow.scripts.stage04.run_emmax import join_results
         with tempfile.TemporaryDirectory() as folder:

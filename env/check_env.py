@@ -129,6 +129,10 @@ host = [
     ("host_plink", [rt["host_plink"], "--version"]),
     ("bpea", [rt.get("bpea_bin", ""), "--version"]),
 ]
+if models["ldblockshow"]:
+    host.append(("pdfinfo", ["pdfinfo", "-v"]))
+    if not cfg.get("panel_dir"):
+        host.append(("pillow", [rt["host_python"], "-c", "from PIL import Image; print(Image.__version__)"]))
 host_jobs = [(label, cmd, "bpea" if label == "bpea" else None)
              for label, cmd in host if label != "bpea" or use_bpea]
 for label, ok, out in independent_probes(host_jobs):

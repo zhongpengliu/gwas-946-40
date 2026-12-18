@@ -14,6 +14,7 @@ Reusable for both `--downstream-tag no_bpea` and `--downstream-tag with_bpea`.
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import csv
 import hashlib
 import json
@@ -485,6 +486,18 @@ def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
     return key
 
 
+@dataclass
+class TraitEvidence:
+    trait: str
+    manifest: dict
+    phenotype: dict
+    genes: dict
+    contrasts: dict
+    haplotypes: dict
+    annotations: dict
+    top: list
+
+
 def main():
     p = argparse.ArgumentParser(description="Integrate known rice gene list with multi-trait GWAS results.")
     p.add_argument("--pipeline-dir", required=True, type=Path)
@@ -612,18 +625,20 @@ def main():
             for row in csv.DictReader(fh, delimiter="\t"):
                 row["_Trait"] = t
                 top.append(row)
-        return t, manifest, pheno, genes, contrasts, haplotypes, annotations, top
+        return TraitEvidence(trait=t, manifest=manifest, phenotype=pheno, genes=genes,
+                             contrasts=contrasts, haplotypes=haplotypes, annotations=annotations, top=top)
 
     run_key = None
     with ThreadPoolExecutor(max_workers=min(args.workers, len(trait_order) or 1)) as pool:
-        for t, manifest, pheno, genes, contrasts, haplotypes, annotations, top in pool.map(read_trait, trait_order):
-            run_key = verify_manifest(manifest, config_hash, t, tag, run_key)
-            pheno_by_trait[t] = pheno
-            all_genes_by_trait_qtl.update(genes)
-            contrasts_map.update(contrasts)
-            hap_summary_map.update(haplotypes)
-            snpeff_by_trait[t] = annotations
-            top_genes_rows.extend(top)
+        for evidence in pool.map(read_trait, trait_order):
+            t = evidence.trait
+            run_key = verify_manifest(evidence.manifest, config_hash, t, tag, run_key)
+            pheno_by_trait[t] = evidence.phenotype
+            all_genes_by_trait_qtl.update(evidence.genes)
+            contrasts_map.update(evidence.contrasts)
+            hap_summary_map.update(evidence.haplotypes)
+            snpeff_by_trait[t] = evidence.annotations
+            top_genes_rows.extend(evidence.top)
 
     global_fdr = global_haplotype_fdr(contrasts_map)
     top_gid_set = set((r["_Trait"], r.get("QTL_ID", ""), r.get("Gene_ID", "")) for r in top_genes_rows)

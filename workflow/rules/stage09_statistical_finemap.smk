@@ -55,6 +55,8 @@ rule s09_susie_inf_finemap:
 rule s09_local_ldblock:
     input:
         impl = f"{SCRIPTS}/stage09/run_local_ldblock.py",
+        plot = f"{SCRIPTS}/ld_plot.py",
+        index = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
         windows = f"{T_S08}/tier12_windows.tsv",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
     output:

@@ -69,6 +69,16 @@ class GeneralTests(unittest.TestCase):
         self.assertEqual(int(cmd[cmd.index("--max-threads") + 1]), 12)
         self.assertFalse(any(arg.startswith("--mem") for arg in cmd))
 
+    def test_local_mode_respects_the_slurm_allocation_before_creating_output(self):
+        from unittest.mock import patch
+        run = self.create("allocated")
+        args = argparse.Namespace(step="00", dry_run=False, local=12)
+        with patch.dict("os.environ", {"SLURM_JOB_ID": "51", "SLURM_CPUS_PER_TASK": "4"}), \
+                patch("gwas.subprocess.run") as launch, self.assertRaisesRegex(ValueError, "SLURM_CPUS_PER_TASK"):
+            execute(args, run)
+        launch.assert_not_called()
+        self.assertFalse((run / "Stage00").exists())
+
     def test_model_contract_before_initialization(self):
         for name, explicit, expected in [("default", None, True), ("off", False, False)]:
             run = self.create(name, models={"bpea": True}, bpea=explicit)
