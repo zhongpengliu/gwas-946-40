@@ -21,7 +21,9 @@ cd rice_gwas_v4_3_0
 | 宿主机 | Linux、Slurm、Singularity、Python 3.10+、NumPy、SciPy、PyYAML、pysam、openpyxl，启用 LD 图时需 pdfinfo，建面板的 LD 图检查还需 Pillow。Snakemake 8 和 cluster-generic 插件。各工具依赖参见 [Stage00](../env/check_env.py) 和站点配置中的 Conda 环境及解释器 |
 | 容器 | bcftools、PLINK、GEMMA、MAGMA、SnpEff、R 与 rMVP 等。按模型和建面板方式检查 EMMAX、LDBlockShow、ADMIXTURE、PopLDdecay 等 |
 
-面板文件列表和检查细节见 [panel.py](../workflow/scripts/stage03/panel.py)。默认 22 项，约 55.6 GiB，另需软件、数据库和分析空间。面板中的文件不能用软链接指向外部项目。复用时检查必需文件、样本顺序、协变量、亲缘矩阵、BED 尺寸、BIM 行数及稀疏子集、QC 阈值与两个 VCF 索引的染色体端点。端点检查无法代替全文件核对。深度分析使用含原始分型信息的 keep.vcf.gz。亲缘矩阵必须随附计算时的真实样本顺序。
+默认面板含 22 项。本版用 946 份材料重新建面板，质控后保留 926 份。可复用的文件合计约 70.5 GiB，其中 keep.vcf.gz 约 68.4 GiB。Stage01 采用分染色体快速压缩，分片和合并文件会同时存在，实测该阶段目录一度占用约 159 GiB。建面板时还需为原始输入、软件、数据库、其他分析结果和另存的面板留出空间。复用同一面板时无需为每个新批次再复制这 22 项。
+
+面板文件列表和检查细节见 [panel.py](../workflow/scripts/stage03/panel.py)。面板中的文件不能用软链接指向外部项目。复用时检查必需文件、样本顺序、协变量、亲缘矩阵、BED 尺寸、BIM 行数及稀疏子集、QC 阈值与两个 VCF 索引的染色体端点。端点检查无法代替全文件核对。深度分析使用含原始分型信息的 keep.vcf.gz。亲缘矩阵必须随附计算时的真实样本顺序。
 
 新建面板时提供有索引、按染色体排序的水稻 VCF（Chr1 至 Chr12）和每行一个材料 ID 的保留清单。每个清单 ID 在表型表中保留一行。样本是否进入面板由基因型清单和质控决定。以后可用 `--panel /path/to/runs/批次名/output` 复用，或把规定的文件按原相对路径实体复制到独立目录后再指定该目录。面板一经采用请只读保存。
 
