@@ -118,6 +118,7 @@ magma:
   source_model: gemma_lmm
   mode: chromosome  # 12 条染色体分批，串行全基因组扫描选 serial
 finemapping:
+  input_mode: matched  # 用相同的 GEMMA 零模型调整表型和分型。复核原方法时选 wald
   susie_source_model: gemma_lmm
   L: 5
   coverage: 0.95

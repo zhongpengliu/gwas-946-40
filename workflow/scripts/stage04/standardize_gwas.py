@@ -53,6 +53,39 @@ def read_bim(path):
     return variants
 
 
+def gemma_inputs(log_path):
+    """Read -p, -k and -c from a serial command or the shared part of chromosome commands."""
+    lines = Path(log_path).read_text(encoding="utf-8").splitlines()
+    labels = ("## Command Line Input =", "## GEMMA null model inputs =")
+    commands = [line.split("=", 1)[1].split() for line in lines if line.startswith(labels)]
+    if len(commands) != 1:
+        raise ValueError(f"{log_path}: expected one GEMMA null model command")
+    args = commands[0]
+    inputs = []
+    for option in ("-p", "-k", "-c"):
+        if args.count(option) != 1 or args[-1] == option:
+            raise ValueError(f"{log_path}: missing or duplicate GEMMA null model input {option}")
+        inputs.append(Path(args[args.index(option) + 1]).resolve())
+    return tuple(inputs)
+
+
+def gemma_null(log_path):
+    """Read the two exact variance fields, never pve or the marker-specific REML ratio."""
+    lines = Path(log_path).read_text(encoding="utf-8").splitlines()
+
+    def variance(name):
+        pattern = re.compile(rf"##\s+{name} estimate in the null model\s*=\s*(.*)")
+        try:
+            (value,) = [float(m[1]) for line in lines if (m := pattern.fullmatch(line.strip()))]
+        except ValueError as exc:
+            raise ValueError(f"{log_path}: expected one GEMMA null model {name}") from exc
+        if not math.isfinite(value) or value < 0 or (name == "ve" and value == 0):
+            raise ValueError(f"{log_path}: invalid GEMMA null model {name}")
+        return value
+
+    return variance("vg"), variance("ve")
+
+
 def gemma_counts(log_path, trait_file, *, chromosome=False):
     """Account for GEMMA's internal per-trait SNP filters before validating output."""
     log = Path(log_path).read_text(encoding="utf-8")

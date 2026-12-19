@@ -131,6 +131,7 @@ rule s04_gemma_trait:
         trait = TRAIT_REGEX,
     params:
         gemma_miss = config["qc"]["gemma_miss"],
+        null_opt = "--require-null" if config["finemapping"]["input_mode"] == "matched" else "",
         panel = ["--parts", BED_SPLIT] if BY_CHROM else ["--bfile", f"{S01_OUT}/{PRE}.final_clean"],
     log:
         f"{LOG_DIR}/stage04/s04_gemma_{{trait}}.log",
@@ -148,7 +149,7 @@ rule s04_gemma_trait:
         export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {HOST_PY} {input.impl:q} {params.panel:q} -p {input.gemma_pheno} \
             --trait-file {input.trait_file} -k {input.kin} -c {input.q_gemma} \
-            -miss {params.gemma_miss} --workers {threads} \
+            -miss {params.gemma_miss} --workers {threads} {params.null_opt} \
             --out {S04_OUT}/gemma/gemma_lmm.{wildcards.trait} --command {SING} gemma > {log:q} 2>&1
 
         {HOST_PY} {input.standardizer:q} \

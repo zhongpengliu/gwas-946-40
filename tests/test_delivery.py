@@ -34,7 +34,7 @@ class TestDelivery(unittest.TestCase):
         config = yaml.safe_load(self.cfg.read_text())
         self.traits = ["Height", "Height_BLUP"]
         config["random_seed"] = 77
-        config["finemapping"].update(coverage=.9, susie_source_model="rmvp_mlm")
+        config["finemapping"].update(coverage=.9, susie_source_model="rmvp_mlm", input_mode="wald")
         config["traits"]["gwas_traits"] = self.traits
         config["consensus"]["study_wide_n_traits"] = len(self.traits)
         self.cfg.write_text(yaml.safe_dump(config))
@@ -60,7 +60,7 @@ class TestDelivery(unittest.TestCase):
             dict(window="w1", status="OK", converged=True),
             dict(window="w2", status="NOT_CONVERGED", converged=False)]))
         (d / "pip").write_text("window\tQTL_ID\tCHR\tPOS\tPIP\tcs_id\tconverged\n"
-                               "w1\ta\t1\t198\t0.8\tCS1\tYes\nw2\tb\t1\t198\t0.9\tCS1\tYes\n")
+                               "w1\ta\t1\t198\t0.00134256\tCS1\tYes\nw2\tb\t1\t198\t0.9\tCS1\tYes\n")
         (d / "ricepilaf_top_genes.tsv").write_text("name\tQTL_ID\trank\tGene\tcombined_score\n")
         self.call("stage11/gene_triangulation.py", "--config", self.cfg, "--windows-tsv", "windows",
                   "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "empty",
@@ -69,9 +69,59 @@ class TestDelivery(unittest.TestCase):
         a, b = table(d / "top")
         self.assertEqual((a["Dim1"], b["Dim1"], b["Max_PIP"]), ("1", "0", "NA"))
         self.assertEqual((a["In_CS"], a["CS_Coverage"]), ("Yes", "0.9"))
+        self.assertEqual(a["Max_PIP"], "0.00134256")
+        self.assertEqual(a["Next_Same_Score_Gene"], "NA")
         self.assertNotIn("In_95CS", a)
         self.assertEqual(a["MAGMA_FDR"], "NA")
         self.assertEqual((a["Func_Var_MLM_P"], a["Func_Var_Status"]), ("NA", "NO_VARIANTS"))
+
+    def test_same_score_at_candidate_cutoff_is_visible_without_adding_tests(self):
+        from workflow.scripts.stage11.gene_triangulation import select_candidates
+        def gene(name, qtl="q", score=1, te="No", conv="Yes"):
+            return dict(Gene_ID=name, QTL_ID=qtl, Evidence_Dimensions_Met=score, Is_TE=te,
+                        SuSiE_Converged=conv, Max_PIP=0.00132431)
+
+        rows = [gene("A"), gene("B"), gene("TE", te="Yes"), gene("C"), gene("D"),
+                gene("E","r"), gene("F","r"), gene("G","r",0),
+                gene("H","s"), gene("I","s"), gene("J","s",conv="No")]
+        picks = select_candidates(rows, 2)
+        self.assertEqual([r["Gene_ID"] for r in picks], list("ABEFHI"))
+        self.assertEqual(picks[1]["Next_Same_Score_Gene"], "C")
+        self.assertEqual(picks[1]["Next_Same_Score_PIP"], "0.00132431")
+        self.assertNotIn("Next_Same_Score_Gene", picks[3])
+        self.assertEqual(picks[-1]["Next_Same_Score_PIP"], "NA")
+
+    def test_gene_input_rejects_cross_mode_or_truncated_pips(self):
+        import hashlib
+        from workflow.scripts.stage11.gene_triangulation import read_susie
+        summary = self.d / "susie_summary.json"
+        row = dict(window="w", QTL_ID="q", status="OK", converged=True, n_snps=2,
+                   input_mode="matched", phenotype_file="trait.Height.txt")
+        pips = self.d / "pips.tsv"
+        header = "window\tQTL_ID\tSNP\tPIP\tPOS\tcs_id\tconverged\tSuSiE_Input\n"
+        first = "w\tq\ta\t0.8\t1\tCS1\tYes\tmatched\n"
+        second = "w\tq\tb\t0.1\t2\t\tYes\tmatched\n"
+        local = "".join(line.split("\t", 2)[2] for line in (header, first, second))
+        row.update(source_batch="study", pip_sha256=hashlib.sha256(local.encode()).hexdigest())
+        summary.write_text(json.dumps([row]))
+
+        def load():
+            source = {"SuSiE_Input": "matched", "Source_Trait": "Height", "Source_Batch": "study"}
+            return read_susie(pips, {"w": "q"}, source)
+
+        pips.write_text(header + first + second)
+        self.assertEqual(len(load()[1]["q"]), 2)
+        for bad in [header, header + first, header + first*2, header + first + second.replace("matched", "wald"),
+                    header + first + second.replace("0.1", "0.99"), header + second + first]:
+            pips.write_text(bad)
+            with self.assertRaises(ValueError):
+                load()
+        pips.write_text(header + first + second)
+        for other in [dict(row, input_mode="wald"), dict(row, phenotype_file="trait.Other.txt"),
+                      dict(row, source_batch="old")]:
+            summary.write_text(json.dumps([other]))
+            with self.assertRaises(ValueError):
+                load()
 
     def test_functional_variant_p_one_and_missing_are_distinct(self):
         d = self.d
@@ -143,6 +193,76 @@ class TestDelivery(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_counts({"n_samples": 100}, ph, "Height", [], {"gemma_lmm": {"N_Analyzed": 80}})
 
+    def test_susie_warnings_depend_on_scale_fit_and_method(self):
+        from workflow.scripts.stage12.delivery import finemapping_counts, window_notes
+        meta = dict(status="OK", converged=True, n_snps=10, z_ld_ratio=1.000000001, sigmasq=1., tausq=0.,
+                    solver_warnings=[])
+        mle = dict(method="MLE", meansq=2.)
+        self.assertEqual(window_notes(meta, mle), [])
+        warn = dict(meta, z_ld_ratio=1.5, sigmasq=.4, tausq=.24)
+        self.assertEqual(window_notes(warn, mle), ["Z_LD_MISMATCH", "SIGMA_FLOOR", "TAU_CEILING"])
+        self.assertEqual(window_notes(warn, dict(mle, method="moments")), ["Z_LD_MISMATCH"])
+        self.assertEqual(window_notes(dict(meta, sigmasq=2.4), mle), ["SIGMA_CEILING"])
+        self.assertEqual(window_notes(dict(meta, tausq=None), mle), ["VARIANCE_UNAVAILABLE"])
+        self.assertEqual(window_notes(dict(meta, solver_warnings=["WARNING: update"]), mle), ["SOLVER_WARNING"])
+        with self.assertRaises(ValueError):
+            window_notes(dict(meta, solver_warnings="none"), mle)
+        failed = dict(warn, status="NOT_CONVERGED", converged=False)
+        self.assertIn("NOT_CONVERGED", window_notes(failed, mle))
+        for status, count in (("EMPTY_REGION", 0), ("TOO_FEW_SNPS", 1)):
+            self.assertEqual(window_notes(dict(status=status, converged=False, n_snps=count), mle), [status])
+        for bad in [dict(meta, converged=False), dict(meta, status="FAILED"), dict(meta, n_snps=1),
+                    dict(meta, n_snps=True), dict(meta, z_ld_ratio=None), dict(meta, z_ld_ratio=True),
+                    dict(meta, z_ld_ratio=-1.), dict(meta, z_ld_ratio=float("nan"))]:
+            with self.assertRaises(ValueError):
+                window_notes(bad, mle)
+        self.assertEqual(finemapping_counts([])["SuSiE_Notes"], "NO_WINDOWS")
+        counts = finemapping_counts([dict(status=x["status"], notes=window_notes(x, mle))
+                                    for x in (meta, warn, failed)])
+        self.assertEqual([counts[k] for k in ("SuSiE_Windows", "SuSiE_Converged", "SuSiE_Z_LD_Warnings",
+                                              "SuSiE_Variance_Bounds")], [3, 2, 2, 2])
+
+    def test_susie_windows_match_trait_coordinates_and_eligible_intervals(self):
+        from workflow.scripts.stage12.delivery import read_finemapping
+        from workflow.scripts.stage12.write_final_report import finemapping_report
+        windows, summary = self.d / "windows", self.d / "summary.json"
+        qtls = [dict(QTL_ID="q", CHR="1", Start="2", End="8", Evidence_Tier="Tier 1")]
+        header = "name\tQTL_ID\tchrom\tstart\tend\n"
+        windows.write_text(header)
+        summary.write_text("[]")
+
+        def read(rows):
+            settings = dict(meansq=1., method="MLE", input_mode="matched")
+            return read_finemapping(windows, summary, "Height", 80, settings, rows)
+
+        self.assertEqual(read([]), [])
+        self.assertIn("无待分析窗口", finemapping_report([]))
+        with self.assertRaises(ValueError):
+            read(qtls)
+        windows.write_text(header + "a\tq\t1\t2\t5\nb\tq\t1\t6\t8\n")
+        a = dict(window="a", QTL_ID="q", chrom=1, start_bp=2, end_bp=5, n_samples=80,
+                 phenotype_file="trait.Height.txt", status="OK", n_snps=12, converged=True,
+                 z_ld_ratio=.8, sigmasq=1., tausq=1.e-12, solver_warnings=[],
+                 input_mode="matched", null_vg_over_ve=2., n_covariates=5)
+        b = dict(a, window="b", start_bp=6, end_bp=8)
+        summary.write_text(json.dumps([a, b]))
+        self.assertEqual(len(read(qtls)), 2)
+        self.assertIn("未触发", finemapping_report(read(qtls)))
+        with self.assertRaises(ValueError):
+            read([dict(qtls[0], Evidence_Tier="Tier 3")])
+        for wrong in [[], {}, [a], [b, a], [a, a], [a, dict(b, start_bp=5)], [a, dict(b, n_samples=79)],
+                      [a, dict(b, phenotype_file="trait.Other.txt")], [a, dict(b, QTL_ID="r")],
+                      [a, dict(b, input_mode="wald")], [a, dict(b, null_vg_over_ve=1.)],
+                      [a, dict(b, z_ld_ratio=3.)],
+                      [a, {k: v for k, v in b.items() if k != "z_ld_ratio"}]]:
+            summary.write_text(json.dumps(wrong))
+            with self.assertRaises(ValueError):
+                read(qtls)
+        windows.write_text(header + "a\tq\t1\t2\t5\na\tq\t1\t2\t5\n")
+        summary.write_text(json.dumps([a, a]))
+        with self.assertRaises(ValueError):
+            read(qtls)
+
     def test_consensus_to_supplement(self):
         d, out = self.d, self.out
         qc = out / "Stage01_GenotypeQC/qc_metrics.json"
@@ -188,14 +308,25 @@ class TestDelivery(unittest.TestCase):
         (d / "strat").write_text("QTL_ID\tGene_ID\tSubpop_Stratum\n")
         (d / "cc").write_text("CompleteCase_Status\n")
         (d / "cond").write_text("Status\nFAILED_GEMMA\n")
-        (d / "genes").write_text("QTL_ID\tGene_ID\tKnown_Symbol\tEvidence_Dimensions_Met\tMax_PIP\tN_High_Mod\tCHR\tStart\tEnd\tIn_CS\tCS_Coverage\n"
-                                 f"{qid}\tG\t-\t2\t0.5\t1\t1\t190000\t210000\tYes\t0.9\n")
+        (d / "genes").write_text("QTL_ID\tGene_ID\tKnown_Symbol\tEvidence_Dimensions_Met\tMax_PIP\tN_High_Mod\tCHR\tStart\tEnd\tIn_CS\tCS_Coverage\tNext_Same_Score_Gene\tNext_Same_Score_PIP\n"
+                                 f"{qid}\tG\t-\t2\t0.5\t1\t1\t190000\t210000\tYes\t0.9\tCUTGENE\t0.499\n")
         (d / "ties.tsv").write_text("name\tQTL_ID\tinterval\trank\tGene\tcombined_score\tCutoff\tSelected\n"
                                     f"w\t{qid}\tChr01:1-400000\t3\tG3\t7\t3\tYes\n"
                                     f"w\t{qid}\tChr01:1-400000\t4\tG4\t7\t3\tNo\n")
         for t in self.traits:
             base = out / "traits" / t / "no_bpea"
             s12 = base / "Stage12_Final_Delivery"
+            windows = base / "Stage08_Consensus/tier12_windows.tsv"
+            windows.parent.mkdir(parents=True)
+            shutil.copy(d / "win", windows)
+            susie = base / "Stage09_FineMapping_Audit/susie_inf/susie_summary.json"
+            susie.parent.mkdir(parents=True)
+            susie.write_text(json.dumps([
+                dict(window=w["name"], QTL_ID=w["QTL_ID"], chrom=int(w["chrom"]), start_bp=int(w["start"]),
+                     end_bp=int(w["end"]), phenotype_file=f"trait.{t}.txt", n_samples=100, n_snps=20,
+                     status="OK", converged=True, sigmasq=.2, tausq=.06, z_ld_ratio=3.5,
+                     solver_warnings=["WARNING: update"], input_mode="wald")
+                for w in table(windows)]))
             con = base / "Stage11_Gene_Haplotype_Valid/Top_Gene_Haplotype_Contrasts.tsv"
             con.parent.mkdir(parents=True)
             # Include an extra estimable anchor even though it is absent from the top genes.
@@ -203,6 +334,7 @@ class TestDelivery(unittest.TestCase):
                            f"{qid}\tG\tOK\t0.04\nAnchor\tother\tOK\t0.8\n")
             master = s12 / "Master_QTL_Consensus_with_Genes.tsv"
             self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg,
+                      "--windows", windows, "--susie-summary", susie,
                       "--remmax-audit", "remmax.json", "--fast3-audit", "fast3.json",
                       "--blup-audit", "blup.json",
                       "--trait", t, "--downstream-tag", "no_bpea", "--use-bpea", "false", "--master-qtl",
@@ -216,6 +348,8 @@ class TestDelivery(unittest.TestCase):
                       "--top-genes", "genes", "--depth-audit", "depth", "--complete-case", "cc",
                       "--cond-lmm", "cond", "--hap-contrasts", con, "--trait", t, "--out-md", report)
             self.assertIn("FAILED_GEMMA=1", report.read_text())
+            for flag in ("Z_LD_MISMATCH", "SIGMA_FLOOR", "TAU_CEILING", "3.5", "候选排序", "SOLVER_WARNING"):
+                self.assertIn(flag, report.read_text())
             self.assertIn("未收敛", report.read_text())
             self.assertIn("GAMMA_ITERATION_LIMIT", report.read_text())
             self.assertIn("GAMMA_CV_NONFINITE", report.read_text())
@@ -230,10 +364,16 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["fast3_result"], "NO_QTN")
             self.assertEqual(mf["single_locus_qc"]["gemma_lmm"]["N_Invalid"], 5)
             self.assertEqual(mf["n_top_genes"], 1)
+            self.assertEqual(mf["finemapping_qc"][0]["z_ld_ratio"], 3.5)
             for value in ("WARN_COUNT", "WARN_LAMBDA", "999985", "1.34", "NO_QTN"):
                 self.assertIn(value, report.read_text())
             self.assertEqual(mf["magma_source_model"], "gemma_lmm")
             self.assertEqual(mf["susie_source_model"], "rmvp_mlm")
+            self.assertEqual(mf["susie_input"], "wald")
+            self.assertIn("原始分型", report.read_text())
+            self.assertIn("数值精度", report.read_text())
+            self.assertIn("CUTGENE", report.read_text())
+            self.assertIn("0.499", report.read_text())
             self.assertEqual(mf["susie_coverage"], .9)
             self.assertEqual(mf["random_seed"], 77)
             self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
@@ -259,6 +399,10 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(summary["BLUPmrMLM_Fit"], "CONVERGED")
             self.assertEqual(summary["Fast3_Notes"], "GAMMA_ITERATION_LIMIT,GAMMA_CV_NONFINITE")
             self.assertEqual(summary["RicePilaf_Tied_Windows"], "1")
+            self.assertEqual(summary["SuSiE_Z_LD_Warnings"], "1")
+            self.assertEqual(summary["SuSiE_Input"], "wald")
+            self.assertEqual(summary["SuSiE_Variance_Bounds"], "1")
+            self.assertIn("SIGMA_FLOOR", summary["SuSiE_Notes"])
             self.assertEqual(summary["gemma_lmm_N_Invalid"], "5")
             self.assertEqual(summary["gemma_lmm_Lambda_GC"], "1.34")
             self.assertIn("WARN_LAMBDA", summary["Single_Locus_Warnings"])
@@ -266,6 +410,7 @@ class TestDelivery(unittest.TestCase):
         mf_path = s12 / "run_manifest.json"
         original = json.loads(mf_path.read_text())
         for field, bad in [("config_path", "/different"), ("study_wide_n_traits", 40),
+                           ("finemapping_qc", []),
                            ("config_sha256", "3" * 64), ("effective_config_sha256", "8" * 64),
                            ("qtl_tier_counts", {"Tier 1": 5, "Tier 2": 0, "Tier 3": 0}),
                            ("n_top_genes", 0), ("enabled_models", []), ("single_locus_qc", {})]:

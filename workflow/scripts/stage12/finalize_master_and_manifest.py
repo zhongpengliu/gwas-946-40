@@ -14,8 +14,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import NOTICES, usable
 from workflow.models import remmax_fit
-from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, validate_counts
-from workflow.tables import source_labels, table
+from workflow.scripts.stage12.delivery import (
+    batch_settings, delivery_counts, read_finemapping, read_single_locus, validate_counts,
+)
+from workflow.tables import gene_labels, source_labels, table
 
 
 def read_preflight(path, cfg_sha, use_bpea):
@@ -60,6 +62,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
     p.add_argument("--master-qtl", required=True)
+    p.add_argument("--windows", required=True)
+    p.add_argument("--susie-summary", required=True)
     p.add_argument("--top-genes", required=True)
     p.add_argument("--strat-haps", required=True)
     p.add_argument("--qc-json", required=True)
@@ -94,10 +98,14 @@ def main():
         raise ValueError("Stage 02 and delivery traits differ")
     scans = read_single_locus(args.lambda_qc, cfg, qc["n_snps_M"])
     source = source_labels(cfg, args.trait)
-    _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Known_Symbol", "Evidence_Dimensions_Met", "Max_PIP"], source)
+    gene_source = gene_labels(source, identity["susie_input"])
+    _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Known_Symbol", "Evidence_Dimensions_Met", "Max_PIP"], gene_source)
     hdr, rows = table(args.master_qtl, ["QTL_ID", "Evidence_Tier", "REMMAX_Fit", "N_Pheno", "N_Called_Pheno"], source)
     validate_counts(qc, ph, args.trait, rows, scans[args.trait])
     counts = delivery_counts(rows, genes)
+    observed = ph["phenotype_qc_by_trait"][args.trait]["n_valid"]
+    fine = read_finemapping(args.windows, args.susie_summary, args.trait, observed, cfg["finemapping"], rows,
+                            source.get("Source_Batch"))
     _, ties = table(args.ricepilaf_ties, ["name", "QTL_ID", "interval", "rank", "Gene",
                                          "combined_score", "Cutoff", "Selected"])
     if {r["QTL_ID"] for r in ties} - {r["QTL_ID"] for r in rows}:
@@ -120,6 +128,7 @@ def main():
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "qc_metrics": qc,
         "single_locus_qc": scans[args.trait],
+        "finemapping_qc": fine,
         "ricepilaf_boundary_ties": ties,
         "phenotype_audit": ph,
         "env_versions": preflight,

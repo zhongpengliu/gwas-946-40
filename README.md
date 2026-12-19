@@ -4,6 +4,8 @@
 
 默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.4.0.md#分阶段并行策略)。
 
+**精细定位默认使用配套计算。** Stage09 按同一 GEMMA 零模型调整表型与分型，在相同样本上计算输入统计量和 LD。它会影响可信集、基因排序和后续候选校正。新批次不要沿用其他输入方式生成的候选名单或校正值。
+
 ## 1. 填写表型表
 
 使用 UTF-8 编码的 TSV。首行是列名，第一列用文本保存材料 ID，保留前导零，不能使用字面值 `NA` 或带空白的 ID。每份材料一行，顺序任意。其余列是整理好的定量性状。[示例文件](examples/traits.tsv)中的 ID 为虚构示例。
@@ -19,7 +21,7 @@
 在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.4.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v440_stable
+cd ~/population_snp/rice_gwas_v440_final
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -35,6 +37,7 @@ cd ~/population_snp/rice_gwas_v440_stable
 | 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
 | MAGMA 串行对照 | `--magma-mode serial`，仅影响 Stage07。默认 `chromosome` |
 | GEMMA 串行对照 | `--gemma-mode serial`，仅改变 Stage04 的扫描方式。默认 `chromosome` |
+| 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
 | 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
 | 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 14 |
 
@@ -123,6 +126,10 @@ sbatch slurm/stage.sbatch height_01 04
 
 ## 如何读候选结果
 
+- 先看 Stage12 的 `SuSiE_Input`、`SuSiE_Converged`、`SuSiE_Windows` 和 `SuSiE_Notes`。有提示时看对应的性状报告及 Stage09 的 `susie_summary.json`。PIP 已收敛的窗口仍可能有方差更新警告。没有可信集不等于没有遗传效应。
+- Stage09 位点表保留单点模型的 `BETA`、`SE` 和 `z`。精细定位实际输入见 `z_input` 和 `SuSiE_Input`。[方法和诊断](docs/release-4.4.0.md#精细定位输入与对照)说明两种模式、异常处理及适用范围。Stage13 的候选表、覆盖表均标明方法，跨批汇总只接受相同分析设置。
+- Stage12 报告列出候选末位与紧随其后的同分基因。个别窗口的 PIP 对数值精度敏感，若两者主要靠很小的 PIP 差异分出先后，实验前请复核 Stage11 全部基因表和其他独立证据。
+
 - Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
 - Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存扫描表。BLUPmrMLM 的 `intermediate.csv` 用 `Status` 区分正常、单态、异常方差与异常效应。不可估计的 P 值为 NA，不参加筛选。
 - Stage10 的 `ricepilaf_boundary_ties.tsv` 列出评分截断处全部同分基因。总分相同时按基因 ID 升序，固定取前 N。该次序没有生物学优先含义。
@@ -140,7 +147,7 @@ sbatch slurm/stage.sbatch height_01 04
 
 ## 适用范围
 
-完整候选评分需要 GEMMA、rMVP MLM、MAGMA、SuSiE、SnpEff 和 RicePilaf。关闭这些必需模块会在初始化时报错，避免不同批次的四维评分含义改变。EMMAX 两种模式需要成对开关。LD 图和条件分析可分别关闭，关闭后不调度相应作业。MAGMA 和 SuSiE 分别由 `magma.source_model` 和 `finemapping.susie_source_model` 指定已启用的单位点模型，默认均为 GEMMA。条件模型基线固定来自 GEMMA。
+完整候选评分需要 GEMMA、rMVP MLM、MAGMA、SuSiE、SnpEff 和 RicePilaf。关闭这些必需模块会在初始化时报错，避免不同批次的四维评分含义改变。EMMAX 两种模式需要成对开关。LD 图和条件分析可分别关闭，关闭后不调度相应作业。MAGMA 和 SuSiE 默认均使用 GEMMA 的标记。MAGMA 可单独指定 `magma.source_model`。精细定位 `matched` 要求 `finemapping.susie_source_model` 为 `gemma_lmm`。若要比较其他来源须显式选择 `wald` 和已启用且提供标准误的单位点模型。条件模型基线固定来自 GEMMA。
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 

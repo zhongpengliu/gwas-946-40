@@ -13,6 +13,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import NOTICES
 
 
+def finemapping_report(records):
+    """List warnings before the candidate table, including windows excluded from scoring."""
+    title = "### 精细定位输入和拟合检查\n\n"
+    if not records:
+        return title + "无待分析窗口，本性状未拟合 SuSiE-inf。\n\n"
+    title += ("即使拟合收敛，数值精度和计算顺序也可能影响个别窗口的 PIP 或可信集边界。"
+              "若入选只靠很小的 PIP 差异，请同时复核名额外的同分基因。\n\n")
+    warned = [r for r in records if r["notes"]]
+    if not warned:
+        return title + f"{len(records)} 个窗口均未触发提示。这项检查不能证明 PIP 已校准。\n\n"
+    lines = [title, f"**请先复核精细定位。{len(records)} 个窗口中有 {len(warned)} 个需要关注。** "
+             "输入尺度、方差估计和收敛情况可能影响 PIP、可信集及候选排序。"
+             "仅收敛窗口参与计分，提示本身不改变分值。\n\n",
+             "| 窗口 | QTL | 拟合状态 | z 与 LD 尺度比 | 提示 |\n|---|---|---|---:|---|\n"]
+    labels = {
+        "Z_LD_MISMATCH": "尺度比大于 1 + 10⁻⁸。统计量与 LD 无法由同一套指定尺度的内积精确重建。"
+                         "混合模型的逐位点统计量与原始分型 LD 配合使用时可能出现这一现象。",
+        "SIGMA_FLOOR": "残差方差达到估计下限。",
+        "SIGMA_CEILING": "残差方差达到估计上限。",
+        "TAU_CEILING": "微效应方差达到估计上限。",
+        "VARIANCE_UNAVAILABLE": "缺少有效的方差估计。",
+        "SOLVER_WARNING": "求解器在迭代中给出警告。即使最终 PIP 收敛，也请查看 Stage09 的 susie_summary.json 中该窗口的 solver_warnings。",
+        "NOT_CONVERGED": "迭代未收敛，正式评分不采用该窗口的 PIP。",
+        "EMPTY_REGION": "窗口没有可提取的标记。",
+        "TOO_FEW_SNPS": "可用标记不足两个，未拟合。",
+    }
+    for r in warned:
+        ratio = "NA" if r["z_ld_ratio"] is None else format(r["z_ld_ratio"], ".10g")
+        lines.append(f"| {r['window']} | {r['QTL_ID']} | {r['status']} | {ratio} | {', '.join(r['notes'])} |\n")
+    lines.append("\n")
+    for flag in sorted({flag for r in warned for flag in r["notes"]}):
+        lines.append(f"- {flag} 表示{labels[flag]}\n")
+    lines.append("\n尺度比用于检查输入相容性，不是 P 值。比值不超过 1 也不能证明 PIP 已校准。\n\n")
+    return "".join(lines)
+
+
 def fit_summary(manifest):
     """Report variance fit decisions even when the QTL table is empty."""
     messages = []
@@ -77,9 +113,16 @@ def main():
     md.append(f"- 研究计划性状数为 {total}，主模型为 {mf['study_wide_primary_model']}，"
               f"研究范围 Bonferroni 阈值为 `P < {qc['bonf_p']/total:.4e}`。\n")
     md.append(f"- 本批启用的模型和分析包括 {', '.join(mf['enabled_models'])}。"
-              f"SuSiE 使用 {mf['susie_source_model']}，可信集目标覆盖率为 {mf['susie_coverage']*100:g}%。"
+              f"SuSiE 使用 {mf['susie_source_model']} 的标记，可信集目标覆盖率为 {mf['susie_coverage']*100:g}%。"
               f"MAGMA 使用 {mf['magma_source_model']}。全量与稀疏面板的位点密度不同，应按区间和直接 LD 比较。\n\n")
 
+    if mf["susie_input"] == "matched":
+        md.append("**精细定位采用配套计算（matched）。** 使用同一 GEMMA 零模型和协变量调整分型与表型，"
+                  "在同一批实测材料上计算相关矩阵和输入统计量。逐位点 GWAS 的效应和标准误另行保留。"
+                  "该方法固定零模型方差比，不传播方差比估计的不确定性。\n\n")
+    else:
+        md.append("**精细定位采用对照方法（wald）。** 逐位点效应除以标准误，再与原始分型 LD 配合使用。"
+                  "两者的调整方式可能不同，请谨慎解读 PIP 和可信集。\n\n")
     md.append("## 二、预先规定的核心做法\n\n")
     md.append(f"1. 先按物理距离合并区间。Tier 1 只计入与代表 SNP 相同或直接 LD 达到 r² ≥ {mf['tier1_min_lead_r2']} 的模型主峰。各模型共享样本，不能视作独立重复。\n")
     md.append("2. 对 Tier 1/2 区间开展精细定位，高缺失主峰用 GEMMA 在完整病例中复核。计分仅纳入明确收敛窗口的 PIP。\n")
@@ -108,7 +151,21 @@ def main():
               f"附表保留三级区间 {tiers.get('Tier 3', 0)} 个。\n")
     md.append(f"- 相对区域规则变级 {changed} 个。完整病例复核状态为 {counts(args.complete_case, 'CompleteCase_Status')}。\n")
     md.append(f"- 条件模型状态为 {counts(args.cond_lmm, 'Status')}。单倍型检验状态为 {counts(args.hap_contrasts, 'Hap_Test_Status')}。失败或不可估计的检验不可用作阴性证据。\n")
-    md.append("- **声称边界**：Stage 08 仅界定哪些共识区间进入正文汇报（不直接等同于独立因果基因个数）；Stage 09 条件 LMM 仅作遗传敏感性诊断；Stage 11 仅给出区间内候选基因跟进优先级（`0–4 ★`）与分层效应参考，不替代基因功能敲除/转基因因果证明；低覆盖或过量缺失归为 `Untyped`。启用深度阈值时，已分型位置深度不完整归为 `Depth_Missing`。两者均不能证明基因缺失。\n\n")
+    md.append("- Stage 08 的共识区间数不等同于独立因果基因数。Stage 09 条件 LMM 用于遗传敏感性诊断。"
+              "Stage 11 的 0–4 星排序和分层效应供筛选参考，因果关系仍需独立验证。低覆盖或过量缺失归为 Untyped。"
+              "启用深度阈值时，已分型位置深度不完整归为 Depth_Missing。两者均不能证明基因缺失。\n\n")
+    md.append(finemapping_report(mf["finemapping_qc"]))
+    with open(args.top_genes, newline="", encoding="utf-8") as fh:
+        tied = [r for r in csv.DictReader(fh, delimiter="\t") if r["Next_Same_Score_Gene"] != "NA"]
+    if tied:
+        md.append("### 候选名额边界的同分基因\n\n"
+                  "每个区间列出末位入选基因和紧随其后的同分非转座基因。后者只供复核，"
+                  "不新增 Stage13 检验。完整排序见 Stage11 的 `Master_Gene_Prioritization_All.tsv`。\n\n"
+                  "| 区间 | 证据项数 | 末位入选 | 最大 PIP | 首位未入选 | 最大 PIP |\n|---|---:|---|---:|---|---:|\n")
+        for r in tied:
+            md.append(f"| {r['QTL_ID']} | {r['Evidence_Dimensions_Met']} | {r['Gene_ID']} | {r['Max_PIP']} | "
+                      f"{r['Next_Same_Score_Gene']} | {r['Next_Same_Score_PIP']} |\n")
+        md.append("\n")
 
     md.append("### 单位点模型质控\n\n| 模型 | 有效 SNP | 原始行数 | 无效行数 | 计数 | λGC | λ 检查 |\n"
               "|---|---:|---:|---:|---|---:|---|\n")

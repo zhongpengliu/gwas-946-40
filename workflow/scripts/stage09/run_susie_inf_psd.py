@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stdout
 from functools import partial
+from io import StringIO
 from bisect import bisect_left, bisect_right
 from collections import Counter
 import csv
@@ -17,9 +19,13 @@ import shutil
 from pathlib import Path
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import Z_LD_LIMIT
+from workflow.scripts.stage09.matched_ld import load_model
 
-PIP_HEADER = "SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\tEffect_Allele\tOther_Allele\n"
-CS_HEADER = "cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\tEffect_Allele\tOther_Allele\n"
+
+PIP_HEADER = "SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\n"
+CS_HEADER = "cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\n"
 
 
 def phenotype_panel(fam_path, trait_path, expected_n):
@@ -34,15 +40,17 @@ def phenotype_panel(fam_path, trait_path, expected_n):
             iid, val = line.split()
             if iid in observed:
                 raise ValueError(f"Duplicate phenotype IID {iid}")
-            observed[iid] = val.upper() not in {"NA", "NAN", ".", "NULL"}
-            if observed[iid] and not np.isfinite(float(val)):
+            missing = val.upper() in {"NA", "NAN", ".", "NULL"}
+            observed[iid] = np.nan if missing else float(val)
+            if not missing and not np.isfinite(observed[iid]):
                 raise ValueError(f"Non-finite phenotype for {iid}")
     if observed.keys() != {iid for _, iid in samples}:
         raise ValueError("Phenotype and FAM IID sets differ")
-    panel = [(fid, iid) for fid, iid in samples if observed[iid]]
+    values = np.array([observed[iid] for _, iid in samples])
+    panel = [sample for sample, val in zip(samples, values) if np.isfinite(val)]
     if len(panel) < 15:
         raise ValueError("Below panel threshold for SuSiE (15 nonmissing phenotypes)")
-    return panel
+    return panel, values
 
 
 def window_variants(bim_path, windows):
@@ -72,7 +80,7 @@ def window_variants(bim_path, windows):
     return variants
 
 
-def index_gwas(path, variants):
+def index_gwas(path, variants, *, matched=False):
     """Match exact same-build coordinates and allele pairs, with no strand inference."""
     stats = {}
     with open(path, newline="", encoding="utf-8") as fh:
@@ -80,6 +88,8 @@ def index_gwas(path, variants):
             sid = row["SNP"]
             if sid not in variants:
                 continue
+            if matched and row.get("MODEL") != "gemma_lmm":
+                raise ValueError("Matched fine mapping requires gemma_lmm markers")
             if sid in stats:
                 raise ValueError(f"Duplicate GWAS SNP in target intervals: {sid}")
             chrom, pos, ref1, ref2 = variants[sid]
@@ -112,7 +122,9 @@ def aligned_genotypes(raw_path, panel, gwas):
             rows.append([np.nan if val == "NA" else float(val) for val in fields[6:]])
     if len(ids) != len(panel) or set(ids) != set(panel):
         raise ValueError("PLINK and phenotype sample sets differ")
-    G = np.asarray(rows, dtype=float)
+    # The phenotype, covariates and kinship matrix follow FAM order, even if PLINK reorders rows.
+    by_sample = dict(zip(ids, rows))
+    G = np.asarray([by_sample[pair] for pair in panel], dtype=float)
     if G.shape != (len(panel), len(headers)) or not np.isin(G[~np.isnan(G)], [0, 1, 2]).all():
         raise ValueError("Invalid PLINK dosage matrix")
     matched, snps, excluded = [], [], Counter()
@@ -152,10 +164,51 @@ def aligned_genotypes(raw_path, panel, gwas):
     return X[:, valid] / std[valid], z, snps, audit
 
 
+def z_ld_ratio(x, z, meansq):
+    """Check z against the same standardized dosages that produce LD. Never change the fit.
+
+    If z = X' y / sqrt(n) and y' y = n * meansq, the ratio cannot exceed one.
+    Solve on the smaller dimension. The ridge residual form avoids cancellation for p > n.
+    """
+    n, p = x.shape
+    ridge = .01 * n
+    gram = x.T @ x if p <= n else x @ x.T
+    np.fill_diagonal(gram, gram.diagonal() + ridge)
+    if p <= n:
+        value = z @ np.linalg.solve(gram, z)
+    else:
+        b = np.linalg.solve(gram, x @ z)
+        residual = z - x.T @ b
+        value = b @ b + residual @ residual / ridge
+    ratio = float(value / meansq)
+    if not np.isfinite(ratio) or ratio < 0:
+        raise ValueError("Invalid z and LD diagnostic")
+    return ratio
+
+
 def explicit_convergence(fit):
     flag = fit.get("converged")
     # Accept 1 from libraries using an integer flag, never truthy strings or NaN.
     return isinstance(flag, (bool, np.bool_, int, np.integer)) and int(flag) == 1
+
+
+def fit_susie(solver, z, ld, n, args, window):
+    """The installed solver prints failed parameter updates separately from PIP convergence."""
+    output = StringIO()
+    try:
+        # Each window runs in its own process, or serially.
+        with redirect_stdout(output):
+            for limit in (100, 300):
+                fit = solver(z, float(args.meansq), n, int(args.L), LD=ld, pi0=None,
+                             est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
+                             maxiter=limit, PIP_tol=1e-3, verbose=False)
+                if explicit_convergence(fit):
+                    break
+    finally:
+        messages = output.getvalue().splitlines()
+        for line in messages:
+            print(f"[Stage09 {window}] {line}", flush=True)
+    return fit, limit, [line for line in messages if line.strip().startswith("WARNING:")]
 
 
 def digest(path):
@@ -193,9 +246,11 @@ def window_workers(markers, n_samples, requested):
     return max(1, workers)
 
 
-def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
+def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None):
     import susieinf as si
 
+    if (model is not None) != (args.input_mode == "matched"):
+        raise ValueError("SuSiE input mode and null model disagree")
     n_samples = len(non_miss_iids)
     sample_hash = global_fp_parts["sample_hash"]
     wname, qid, ch, st, en = w["name"], w["QTL_ID"], int(w["chrom"]), int(w["start"]), int(w["end"])
@@ -218,6 +273,10 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
             isinstance(cached_meta, dict)
             and cached_meta.get("cache_fingerprint") == expected_fp
             and cached_meta.get("status") == "OK"
+            and cached_meta.get("input_mode") == args.input_mode
+            and cached_meta.get("phenotype_file") == Path(args.trait_file).name
+            and "z_ld_ratio" in cached_meta
+            and isinstance(cached_meta.get("solver_warnings"), list)
             and cached_meta.get("converged") is True
             and cached_meta.get("pip_sha256") == digest(w_pip_p)
             and cached_meta.get("cs_sha256") == digest(w_cs_p)
@@ -237,7 +296,12 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
         result = subprocess.run(plink_cmd, capture_output=True, text=True)
         raw_path = bpref.with_suffix(".raw")
         base = {"window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
+                "input_mode": args.input_mode,
+                "source_batch": global_fp_parts.get("source_batch"),
+                "phenotype_file": Path(args.trait_file).name,
                 "n_samples": n_samples, "sample_hash": sample_hash, "cache_fingerprint": expected_fp}
+        if model is not None:
+            base.update(null_vg_over_ve=model.ratio, n_covariates=model.q.shape[1])
         if result.returncode or not raw_path.is_file():
             details = result.stdout + result.stderr
             if "No variants" not in details and "No remaining variants" not in details:
@@ -245,7 +309,13 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
             meta_list, audit = [], {}
             status = "EMPTY_REGION"
         else:
-            X, z, meta_list, audit = aligned_genotypes(raw_path, non_miss_iids, gwas_idx)
+            X, wald, meta_list, audit = aligned_genotypes(raw_path, non_miss_iids, gwas_idx)
+            z = wald
+            if model is not None and meta_list:
+                X, z, keep = model.scores(X)
+                wald = wald[keep]
+                meta_list = [entry for entry, valid in zip(meta_list, keep) if valid]
+                audit["excluded_snps"]["collinear_with_covariates"] = int((~keep).sum())
             status = "TOO_FEW_SNPS"
         audit_cs_p = wout / "credible_sets_unconverged_audit.tsv"
         if audit_cs_p.exists():
@@ -258,19 +328,15 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
             meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
             return meta
 
+        base["z_ld_ratio"] = z_ld_ratio(X, z, args.meansq)
+        if model is not None and base["z_ld_ratio"] > Z_LD_LIMIT:
+            raise ValueError(f"Incompatible matched score and LD in {wname}")
         LD = (X.T @ X) / float(X.shape[0])
         LD = 0.5 * (LD + LD.T)
         np.fill_diagonal(LD, 1.0)
 
-        for used_maxiter in (100, 300):
-            fit = si.susie(
-                z, float(args.meansq), n_samples, int(args.L), LD=LD, pi0=None,
-                est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
-                maxiter=used_maxiter, PIP_tol=1e-3, verbose=False,
-            )
-            converged = explicit_convergence(fit)
-            if converged:
-                break
+        fit, used_maxiter, warnings = fit_susie(si.susie, z, LD, n_samples, args, wname)
+        converged = explicit_convergence(fit)
 
         pip_mat = np.asarray(fit["PIP"], dtype=np.float64)
         if (pip_mat.ndim != 2 or pip_mat.shape[0] != len(z) or not pip_mat.shape[1]
@@ -289,8 +355,8 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
                 cs_of[j] = f"CS{c_idx}"
                 sid, gm = meta_list[j]
                 win_cs.append(
-                    f"CS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{z[j]:.6g}"
-                    f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
+                    f"CS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{wald[j]:.6g}"
+                    f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\t{z[j]:.17g}\t{args.input_mode}\n"
                 )
 
         # Keep unconverged estimates local for audit. Aggregate files are formal only.
@@ -299,8 +365,9 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
             for j, (sid, gm) in enumerate(meta_list):
                 formal_cs = cs_of[j] if converged else ""
                 row_str = (
-                    f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{z[j]:.6g}"
-                    f"\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\t{gm['A1']}\t{gm['A2']}\n"
+                    f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{wald[j]:.6g}"
+                    f"\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\t{gm['A1']}\t{gm['A2']}"
+                    f"\t{z[j]:.17g}\t{args.input_mode}\n"
                 )
                 fp.write(row_str)
         if not converged:
@@ -317,6 +384,7 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids):
             "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
             "max_pip": float(np.max(pip)),
             "converged": converged, "maxiter_used": used_maxiter,
+            "solver_warnings": warnings,
             **{key: float(fit[key]) if fit.get(key) is not None and np.isfinite(fit[key]) else None
                for key in ("sigmasq", "tausq")},
             "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
@@ -331,6 +399,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--windows-tsv", required=True)
     p.add_argument("--gwas-tsv", required=True)
+    p.add_argument("--batch", help="Source batch of the Stage 02 phenotype")
+    p.add_argument("--input-mode", choices=("matched", "wald"), default="matched")
+    p.add_argument("--kin")
+    p.add_argument("--covariates")
+    p.add_argument("--gemma-log")
+    p.add_argument("--gemma-pheno")
     p.add_argument("--bfile", required=True)
     p.add_argument("--qc-json", required=True)
     p.add_argument("--trait-file", required=True, help="Per-trait 2-col phenotype file to subset LD & N to non-missing samples")
@@ -339,7 +413,7 @@ def main():
     p.add_argument("--L", type=int, default=5)
     p.add_argument("--coverage", type=float, default=0.95)
     p.add_argument("--purity", type=float, default=0.5)
-    p.add_argument("--method", default="MLE")
+    p.add_argument("--method", choices=("MLE", "moments"), default="MLE")
     p.add_argument("--meansq", type=float, default=1.0)
     p.add_argument("--min-maf", type=float, default=0.01)
     p.add_argument("--out-dir", required=True)
@@ -347,6 +421,14 @@ def main():
     args = p.parse_args()
     if args.workers < 1:
         p.error("workers must be positive")
+    if not np.isfinite(args.meansq) or args.meansq <= 0:
+        p.error("meansq must be positive and finite")
+    matched = args.input_mode == "matched"
+    model_files = (args.kin, args.covariates, args.gemma_log, args.gemma_pheno)
+    if matched and not all(model_files):
+        p.error("matched requires --kin, --covariates, --gemma-log and --gemma-pheno")
+    if not matched and any(model_files):
+        p.error("GEMMA null model files are only used for matched inputs")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -374,13 +456,14 @@ def main():
     sys.path.insert(0, str(mod_dir))
 
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
-    non_miss_iids = phenotype_panel(args.bfile + ".fam", args.trait_file, int(qc["n_samples"]))
+    non_miss_iids, full_y = phenotype_panel(args.bfile + ".fam", args.trait_file, int(qc["n_samples"]))
+    model = load_model(args, full_y) if matched else None
     n_samples = len(non_miss_iids)
     variants = window_variants(args.bfile + ".bim", windows)
     markers = index_windows(windows, variants)
     workers = window_workers(markers, n_samples, args.workers)
     print(f"[Stage09 SuSiE-inf] {len(windows)} windows, {workers} concurrent fits", flush=True)
-    gwas_idx = index_gwas(args.gwas_tsv, variants)
+    gwas_idx = index_gwas(args.gwas_tsv, variants, matched=matched)
     del variants
 
     # Compute deterministic input-file & parameter fingerprint components for cache validation
@@ -398,7 +481,9 @@ def main():
         "\n".join(f"{fid}:{iid}" for fid, iid in non_miss_iids).encode("utf-8")
     ).hexdigest()[:16]
     global_fp_parts = {
-        "schema_ver": "v3_harmonized_panel",
+        "schema_ver": "matched_inputs_1",
+        "source_batch": args.batch,
+        "input_mode": args.input_mode,
         "runner_sha256": digest(Path(__file__)),
         "fam": file_stamp(args.bfile + ".fam", content_hash=True),
         "susie": file_stamp(str(mod_dir / "susieinf.py"), content_hash=True),
@@ -417,7 +502,11 @@ def main():
         "min_maf": float(args.min_maf),
     }
 
-    fit = partial(fit_window, args=args, global_fp_parts=global_fp_parts,
+    if matched:
+        global_fp_parts["model_files"] = [file_stamp(path, content_hash=True) for path in model_files]
+        global_fp_parts["model_code"] = digest(Path(__file__).with_name("matched_ld.py"))
+        global_fp_parts["null_vg_over_ve"] = model.ratio
+    fit = partial(fit_window, args=args, global_fp_parts=global_fp_parts, model=model,
                   non_miss_iids=non_miss_iids)
     # Independent processes also isolate cred()'s NumPy random seed for large sets.
     if workers == 1:

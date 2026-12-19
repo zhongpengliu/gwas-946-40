@@ -1,9 +1,11 @@
 """One model contract for batch creation and the step-by-step workflow."""
 import json
+import math
 import re
 from pathlib import Path
 
 VERSION = "4.4.0"
+Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product bound
 # MAGMA v1.10 requires this many observed samples for --pval N= in either mode.
 MAGMA_MIN_N = 50
 SINGLE_LOCUS = ("rmvp_mlm", "gemma_lmm", "emmax", "emmax_cov")
@@ -63,6 +65,10 @@ def validate_models(cfg):
     if type(cfg["random_seed"]) is not int or not 0 <= cfg["random_seed"] <= 2147483647:
         raise ValueError("random_seed must be a non-negative R integer")
     fine.setdefault("susie_source_model", "gemma_lmm")
+    if fine.setdefault("input_mode", "matched") not in ("matched", "wald"):
+        raise ValueError("finemapping.input_mode must be matched or wald")
+    if fine["input_mode"] == "matched" and fine["susie_source_model"] != "gemma_lmm":
+        raise ValueError("Matched fine mapping requires gemma_lmm. For other source models select --finemap-mode wald.")
     fine.setdefault("coverage", .95)
     gemma = cfg.setdefault("gemma", {})
     if not isinstance(gemma, dict) or gemma.setdefault("mode", "chromosome") not in ("chromosome", "serial"):
@@ -74,6 +80,11 @@ def validate_models(cfg):
     consensus.setdefault("tier1_min_lead_r2", .6)
     if type(fine["coverage"]) not in (int, float) or not 0 < fine["coverage"] < 1:
         raise ValueError("finemapping.coverage must be between zero and one")
+    scale = fine.setdefault("meansq", 1.0)
+    if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+        raise ValueError("finemapping.meansq must be positive and finite")
+    if fine.setdefault("method", "MLE") not in ("MLE", "moments"):
+        raise ValueError("finemapping.method must be MLE or moments")
     r2 = consensus["tier1_min_lead_r2"]
     if type(r2) not in (int, float) or not 0 < r2 <= 1:
         raise ValueError("Invalid tier1_min_lead_r2")

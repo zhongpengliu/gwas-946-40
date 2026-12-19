@@ -16,6 +16,8 @@ rule s12_backfill_and_manifest:
         config_file = "config/config.yaml",
         env_json = [ENV_VER_OPT] if ENV_VER_OPT else [],
         master_qtl = f"{T_S08}/Master_QTL_Consensus.tsv",
+        windows = f"{T_S08}/tier12_windows.tsv",
+        susie_summary = f"{T_S09}/susie_inf/susie_summary.json",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
         ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
@@ -52,6 +54,7 @@ rule s12_backfill_and_manifest:
         mkdir -p $(dirname {output.master}) $(dirname {log})
         {HOST_PY} {SCRIPTS}/stage12/finalize_master_and_manifest.py \
             --config {input.config_file} --master-qtl {input.master_qtl} \
+            --windows {input.windows:q} --susie-summary {input.susie_summary:q} \
             --top-genes {input.top_genes} --strat-haps {input.strat_haps} \
             --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
             --remmax-audit "{input.remmax_audit}" --fast3-audit "{input.fast3_audit}" \
@@ -146,6 +149,8 @@ rule s12_all_traits_summary:
         delivery = f"{SCRIPTS}/stage12/delivery.py",
         config_file = "config/config.yaml",
         manifests = expand(f"{T_S12}/run_manifest.json", trait=GWAS_TRAITS),
+        windows = expand(f"{T_S08}/tier12_windows.tsv", trait=GWAS_TRAITS),
+        susie_summary = expand(f"{T_S09}/susie_inf/susie_summary.json", trait=GWAS_TRAITS),
         masters = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Master_QTL_Consensus_with_Genes.tsv", trait=GWAS_TRAITS),
         top_genes = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Top_Candidate_Genes_Per_QTL.tsv", trait=GWAS_TRAITS),
         reports = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Final_Integrated_GWAS_Report.md", trait=GWAS_TRAITS),

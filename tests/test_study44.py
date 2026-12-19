@@ -34,7 +34,8 @@ class StudyTests(unittest.TestCase):
         self.plan = {"name": "Trial", "traits": ["Width", "Mass", "Zero", "Length"]}
         self.values = {"Width": ["0.03", "NA"], "Mass": ["0.005"], "Zero": [], "Length": ["0.03"]}
 
-    def batch(self, name, traits, explicit=True, size=40, seed=2026, panel="panel", plan=None, partition="", revision="same"):
+    def batch(self, name, traits, explicit=True, size=40, seed=2026, panel="panel", plan=None,
+              partition="", revision="same", mode="matched"):
         run = self.root / "runs" / name
         config = run / "config/config.yaml"
         config.parent.mkdir(parents=True)
@@ -43,6 +44,7 @@ class StudyTests(unittest.TestCase):
                    random_seed=seed, panel_dir=str(self.root / panel), env_versions_file=str(run / "Stage00/env_versions.json"),
                    candidate_plan=(plan or self.plan) if explicit else None)
         cfg["slurm"]["partition"] = partition
+        cfg["finemapping"]["input_mode"] = mode
         cfg["traits"].update(primary_trait=traits[0], gwas_traits=traits)
         cfg["consensus"]["study_wide_n_traits"] = size
         cfg["input"]["traits_table"] = str(run / "input/traits.tsv")
@@ -63,7 +65,7 @@ class StudyTests(unittest.TestCase):
             genes, tests = [], []
             for i, p in enumerate(ps):
                 gene = dict.fromkeys(FIELDS, "NA")
-                gene.update(QTL_ID="q", Gene_ID=f"g{i}", N_Pheno=30, Is_TE="No")
+                gene.update(QTL_ID="q", Gene_ID=f"g{i}", N_Pheno=30, Is_TE="No", SuSiE_Input=mode)
                 genes.append(gene)
                 tests.append(dict(QTL_ID="q", Gene_ID=f"g{i}", N_Typed_Pheno=20,
                                   Hap_Test_Status="NOT_ESTIMABLE" if p == "NA" else "OK", QK_Net_Contrast_P=p))
@@ -109,6 +111,18 @@ class StudyTests(unittest.TestCase):
         empty.write_text("QTL_ID\tGene_ID\tHap_Test_Status\tN_Typed_Pheno\tSource_Batch\tSource_Trait\n")
         with self.assertRaises(ValueError):
             read_batch(root, "no_bpea", ["Zero"], "a", 1)
+
+    def test_reject_mixed_fine_mapping_batches_and_mislabeled_gene_table(self):
+        a = self.batch("a", ["Mass", "Zero"])
+        b = self.batch("b", ["Width", "Length"], mode="wald")
+        for folder, mode in [(a,"matched"), (b,"wald")]:
+            for filename in ["Candidates.tsv","Trait_Coverage.tsv"]:
+                self.assertEqual({r["SuSiE_Input"] for r in read_rows(folder / filename)}, {mode})
+        self.combine("a", "b", error="mismatch")
+        self.batch("c", ["Width","Length"])
+        genes = a.parent/"traits/Mass/no_bpea/Stage11_Gene_Haplotype_Valid/Top_Candidate_Genes_Per_QTL.tsv"
+        genes.write_text(genes.read_text().replace("matched", "wald"))
+        self.combine("a", "c", error="source")
 
     def test_batch_adjustment_and_explicit_scope(self):
         first = self.batch("a", ["Width", "Zero"])

@@ -11,6 +11,11 @@ def source_labels(cfg, trait):
     return {"Source_Batch": Path(cfg["output_dir"]).parent.name, "Source_Trait": trait}
 
 
+def gene_labels(source, mode):
+    """Candidate tables from initialized batches also identify the fine-mapping input."""
+    return dict(source, SuSiE_Input=mode) if source and mode else source
+
+
 def table(path, required, source=None):
     source = source or {}
     with open(path, encoding="utf-8", newline="") as stream:
@@ -22,7 +27,8 @@ def table(path, required, source=None):
         for row in reader:
             if None in row or None in row.values():
                 raise ValueError(f"Malformed row: {path} line {reader.line_num}")
-            if any(row[k] != value for k, value in source.items()):
-                raise ValueError(f"Wrong source batch or trait: {path} line {reader.line_num}")
+            for key, value in source.items():
+                if row[key] != value:
+                    raise ValueError(f"Wrong source {key}: {path} line {reader.line_num}")
             rows.append(row)
     return fields, rows

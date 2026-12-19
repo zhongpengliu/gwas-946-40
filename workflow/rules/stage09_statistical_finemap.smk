@@ -3,10 +3,18 @@
 #           Raw Unimputed Depth + Complete-Case Check, and Conditional LMM per {trait}
 # ============================================================================
 
+S09_MATCHED = config["finemapping"]["input_mode"] == "matched"
+
 rule s09_susie_inf_finemap:
     input:
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         impl = f"{SCRIPTS}/stage09/run_susie_inf_psd.py",
+        model_impl = f"{SCRIPTS}/stage09/matched_ld.py",
+        gemma_reader = f"{SCRIPTS}/stage04/standardize_gwas.py",
+        kin = f"{S03_OUT}/kinship/kinship.sXX.txt" if S09_MATCHED else [],
+        cov = f"{S03_OUT}/covariates/q_gemma.txt" if S09_MATCHED else [],
+        gemma_log = f"{S04_OUT}/gemma/gemma_lmm.{{trait}}.log.txt" if S09_MATCHED else [],
+        gemma_pheno = f"{S02_OUT}/traits_by_name/gemma.{{trait}}.txt" if S09_MATCHED else [],
         windows = f"{T_S08}/tier12_windows.tsv",
         gwas = f"{S04_STD}/{SUSIE_SOURCE_MODEL}.{{trait}}.gwas.tsv",
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
@@ -21,6 +29,12 @@ rule s09_susie_inf_finemap:
         trait = TRAIT_REGEX,
     params:
         susie_dir = RT["susie_inf_dir"],
+        mode = config["finemapping"]["input_mode"],
+        batch = os.path.basename(os.path.dirname(OUT)),
+        model_args = lambda wildcards, input: [
+            "--kin", input.kin, "--covariates", input.cov,
+            "--gemma-log", input.gemma_log, "--gemma-pheno", input.gemma_pheno,
+        ] if S09_MATCHED else [],
         L = config["finemapping"]["L"],
         cov = config["finemapping"]["coverage"],
         pur = config["finemapping"]["purity"],
@@ -43,6 +57,7 @@ rule s09_susie_inf_finemap:
         export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {HOST_PY} {input.impl:q} --workers {threads} \
             --windows-tsv {input.windows} --gwas-tsv {input.gwas} \
+            --batch {params.batch:q} --input-mode {params.mode} {params.model_args:q} \
             --bfile {S01_OUT}/{PRE}.final_clean --qc-json {input.qc_json} \
             --trait-file "{input.trait_file}" \
             --susie-dir {params.susie_dir} --plink {HOST_PLINK} \

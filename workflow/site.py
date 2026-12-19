@@ -72,6 +72,8 @@ def load_site(args):
         raise ValueError("Use models.bpea or --bpea/--no-bpea")
     if args.bpea is not None:
         cfg["models"]["bpea"] = args.bpea
+    if getattr(args, "finemap_mode", None) is not None:
+        cfg["finemapping"]["input_mode"] = args.finemap_mode
     for tool in ("gemma", "magma"):
         mode = getattr(args, f"{tool}_mode", None)
         if mode is not None:

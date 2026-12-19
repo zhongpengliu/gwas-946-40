@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, validate_counts
-from workflow.tables import source_labels, table
+from workflow.scripts.stage12.delivery import (
+    batch_settings, delivery_counts, finemapping_counts, read_finemapping, read_single_locus, validate_counts,
+)
+from workflow.tables import gene_labels, source_labels, table
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 
@@ -65,10 +67,15 @@ def main():
                                         "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"], source)
         if "Trait" in fields:
             raise ValueError(f"Unexpected pre-merged master: {m_file}")
-        _, genes = table(g_file, ["QTL_ID", "Gene_ID"], source)
+        gene_source = gene_labels(source, identity["susie_input"])
+        _, genes = table(g_file, ["QTL_ID", "Gene_ID"], gene_source)
         validate_counts(qc, manifest["phenotype_audit"], tr, master, scans[tr])
         counts = delivery_counts(master, genes)
-        expected = dict(identity, trait=tr, single_locus_qc=scans[tr], **counts)
+        observed = manifest["phenotype_audit"]["phenotype_qc_by_trait"][tr]["n_valid"]
+        fine = read_finemapping(s12.parent / "Stage08_Consensus/tier12_windows.tsv",
+                                s12.parent / "Stage09_FineMapping_Audit/susie_inf/susie_summary.json",
+                                tr, observed, cfg["finemapping"], master, source.get("Source_Batch"))
+        expected = dict(identity, trait=tr, single_locus_qc=scans[tr], finemapping_qc=fine, **counts)
         for key, value in expected.items():
             if key not in manifest or manifest[key] != value:
                 raise ValueError(f"Stage 12 {key} mismatch: {s12}")
@@ -92,6 +99,8 @@ def main():
             "Top_Candidate_Genes": len(genes),
             "Single_Locus_Warnings": " | ".join(warnings) or "NONE",
             **model_values,
+            "SuSiE_Input": manifest["susie_input"],
+            **finemapping_counts(fine),
             "Fast3_Result": manifest["fast3_result"],
             "RicePilaf_Tied_Windows": len({r["name"] for r in manifest["ricepilaf_boundary_ties"]}),
             "REMMAX_Fit": manifest["remmax_variance_fit"],

@@ -77,6 +77,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                                      fast3_qtn=False, blupmrllm=False)
                 del cfg["fast3"], cfg["blupmrllm"], cfg["bpea"]
                 cfg["finemapping"]["susie_source_model"] = "rmvp_mlm"
+                cfg["finemapping"]["input_mode"] = "wald"
                 for key in ("blink_rscript", "r_libs_dir", "bpea_bin", "fast3_conda_env"):
                     cfg["runtime"].pop(key)
                 config.write_text(yaml.safe_dump(cfg))
@@ -125,6 +126,16 @@ class TestWorkflowDryRun(unittest.TestCase):
                     for suffix in ("log", "tsv"):
                         self.assertIn(f"stage07/s07_magma_annotate_shared.{suffix}", plan.stdout + plan.stderr)
                         self.assertIn(f"stage07/shared/magma_annotation.{suffix}", plan.stdout + plan.stderr)
+                if index == 9 and n == 1:
+                    plan = subprocess.run([SNAKEMAKE, "-s", str(ROOT / "workflow/step.smk"), "selected_step",
+                                           "--dry-run", "--printshellcmds", "--cores", "2", "--config", "step=s09"],
+                                          cwd=directory, text=True, capture_output=True, timeout=60)
+                    self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+                    mode = "matched" if diagnostics else "wald"
+                    self.assertIn("--input-mode " + mode, plan.stdout)
+                    self.assertEqual("--gemma-log " in plan.stdout, diagnostics)
+                    if diagnostics:
+                        self.assertIn("gemma_lmm.Trait_0.log.txt", plan.stdout)
                 if index == 6:
                     self.assertEqual(sum(p.endswith("/bpea/qtl.intervals.tsv") for p in files), n if bpea else 0)
                 if index in (7, 8, 9, 10, 11, 12):

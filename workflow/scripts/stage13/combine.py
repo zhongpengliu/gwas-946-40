@@ -69,8 +69,9 @@ def combine(project, name, batches, workers):
         if groups.keys() & set(traits):
             raise ValueError(f"Duplicate traits: {sorted(groups.keys() & set(traits))}")
         size = cfg["consensus"]["study_wide_n_traits"]
-        current = read_batch(run / "output/traits", analysis_tag(cfg), traits, batch, workers)
-        rows, coverage = summarize(current, plan, size)
+        mode = cfg["finemapping"]["input_mode"]
+        current = read_batch(run / "output/traits", analysis_tag(cfg), traits, batch, workers, mode)
+        rows, coverage = summarize(current, plan, size, mode)
         base = run / "output/Stage13_Candidates"
         verify_table(base / "Candidates.tsv", FIELDS, rows)
         verify_table(base / "Trait_Coverage.tsv", COVERAGE, coverage)
@@ -80,7 +81,7 @@ def combine(project, name, batches, workers):
     if missing:
         raise ValueError(f"Study missing traits: {sorted(missing)}")
     # The raw test P values still come from Stage 11, never from a batch q-value.
-    rows, coverage = summarize(groups, plan, size)
+    rows, coverage = summarize(groups, plan, size, mode)
     destination.mkdir(parents=True)
     out = destination / "Stage13_Candidates"
     write_table(out / "Candidates.tsv", FIELDS, rows)

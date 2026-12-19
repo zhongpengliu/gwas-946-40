@@ -25,9 +25,11 @@ class BatchModes(unittest.TestCase):
             for label, mode in [("default", "chromosome"), ("serial", "serial")]:
                 if label == "serial":
                     args.magma_mode = label
+                    args.finemap_mode = "wald"
                 initialize(args, root/label)
                 cfg = yaml.safe_load((root/label/"config/config.yaml").read_text())
                 self.assertEqual(cfg["magma"]["mode"], mode)
+                self.assertEqual(cfg["finemapping"]["input_mode"], "wald" if label == "serial" else "matched")
                 self.assertEqual(cfg["slurm"]["max_threads"], 12)
                 self.assertEqual(cfg["pipeline_version"], "4.4.0")
                 for section in ("input", "runtime"):
@@ -138,6 +140,32 @@ class GemmaPartition(unittest.TestCase):
             panel.with_suffix(".bim").write_text("".join([rows[0], rows[2], rows[1]]))
             with self.assertRaises(ValueError):
                 split_panel(panel, Path(folder)/"interleaved")
+
+    def test_chromosomes_share_one_null_model_for_matched_inputs(self):
+        from workflow.scripts.stage04.run_gemma import join_results
+        from workflow.scripts.stage04.standardize_gwas import gemma_null
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            trait = d/"trait"
+            trait.write_text("a 1\nb NA\nc 3\n")
+            header = ("## Command Line Input = gemma -p pheno -k K -c C -lmm 1\n"
+                      "## number of total individuals = 3\n## number of analyzed individuals = 2\n"
+                      "## number of total SNPs/var = 1\n## number of analyzed SNPs/var = 1\n"
+                      "## pve estimate in the null model = 0.88\n## vg estimate in the null model = 1.2\n")
+            text = header + "## ve estimate in the null model = 2.4\n"
+            for c in (1, 2):
+                (d/f"chr{c}.assoc.txt").write_text(f"chr\trs\tps\tp_wald\n{c}\tm{c}\t1\t0.01\n")
+                (d/f"chr{c}.log.txt").write_text(text)
+            join_results(d, [1, 2], trait, d/"out", require_null=True)
+            self.assertEqual(gemma_null(d/"out.log.txt"), (1.2, 2.4))
+            self.assertEqual(gemma_null(d/"chr1.log.txt"), (1.2, 2.4))
+            duplicate = text + "## ve estimate in the null model = 2.4\n"
+            for i, bad in enumerate([header, duplicate, text.replace("2.4", "nan"),
+                                     text.replace("2.4", "0"), text.replace("1.2", "-1"),
+                                     text.replace("1.2", "1.21"), text.replace("-p pheno", "-p other")]):
+                with self.subTest(i=i), self.assertRaisesRegex(ValueError, "null model"):
+                    (d/"chr2.log.txt").write_text(bad)
+                    join_results(d, [1, 2], trait, d/f"bad{i}", require_null=True)
 
     def test_joint_counts_validate_every_chromosome(self):
         from workflow.scripts.stage04.run_gemma import join_results

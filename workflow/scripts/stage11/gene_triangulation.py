@@ -6,6 +6,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import bisect
 import csv
+import hashlib
 import json
 import math
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.tables import source_labels
+from workflow.tables import gene_labels, source_labels
 
 
 def interval_genes(gff3, qtl_intervals):
@@ -51,25 +52,58 @@ def interval_genes(gff3, qtl_intervals):
     return target_genes
 
 
-def read_susie(pip_file, win_to_qtl):
+def read_susie(pip_file, win_to_qtl, source=None):
     # A SNP may occur in overlapping windows. Evidence belongs to its own QTL.
     summary = json.loads(Path(pip_file).with_name("susie_summary.json").read_text(encoding="utf-8"))
     win_conv_map = {item["window"]: item.get("status") == "OK" and item.get("converged") is True
                     for item in summary}
     if len(win_conv_map) != len(summary) or set(win_conv_map) != set(win_to_qtl):
         raise ValueError("SuSiE summary windows disagree with Stage 08")
+    expected, seen, checks = {}, {}, {}
+    if source:
+        trait, mode = source["Source_Trait"], source["SuSiE_Input"]
+        for item in summary:
+            name = item["window"]
+            if (item.get("input_mode") != mode or item.get("QTL_ID") != win_to_qtl[name]
+                    or item.get("source_batch") != source["Source_Batch"]
+                    or item.get("phenotype_file") != f"trait.{trait}.txt"):
+                raise ValueError(f"Wrong SuSiE input mode, batch, QTL or phenotype for {name}")
+            expected[name] = item["n_snps"] if win_conv_map[name] else 0
+            seen[name] = set()
     pips_by_qtl = defaultdict(list)
     with open(pip_file, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
+        reader = csv.DictReader(fh, delimiter="\t")
+        fields = reader.fieldnames or []
+        if source:
+            if fields[:2] != ["window", "QTL_ID"] or len(fields) != len(set(fields)) or "SuSiE_Input" not in fields:
+                raise ValueError(f"Invalid SuSiE PIP header for {trait}")
+            # Stage 09 prefixes the original per-window rows with two columns.
+            # Reuse its existing PIP digest to detect even a same-size table from a different fit.
+            header = ("\t".join(fields[2:]) + "\n").encode()
+            checks = {w: hashlib.sha256(header) for w in expected}
+        for r in reader:
             wn, qid = r["window"], r["QTL_ID"]
             if win_to_qtl.get(wn) != qid:
                 raise ValueError(f"Unexpected SuSiE window/QTL {wn}/{qid}")
+            if source:
+                snp = r.get("SNP")
+                if (None in r or None in r.values() or r.get("SuSiE_Input") != mode or not snp or snp in seen[wn]
+                        or r.get("converged") != "Yes" or not win_conv_map[wn]):
+                    raise ValueError(f"Invalid SuSiE input or duplicate marker for {wn}")
+                seen[wn].add(snp)
+                checks[wn].update(("\t".join(r[k] for k in fields[2:]) + "\n").encode())
             pip = float(r["PIP"])
             if not 0 <= pip <= 1:
                 raise ValueError(f"Invalid PIP for {wn}")
             in_cs = r["cs_id"].strip().startswith("CS")
             is_conv = win_conv_map[wn] and r.get("converged", "").strip().lower() in ("yes", "true", "1")
             pips_by_qtl[qid].append((int(r["POS"]), pip, in_cs, is_conv))
+    if source:
+        for item in summary:
+            name = item["window"]
+            if (len(seen[name]) != expected[name] or
+                    (win_conv_map[name] and checks[name].hexdigest() != item.get("pip_sha256"))):
+                raise ValueError(f"Incomplete or mismatched SuSiE PIP table for {trait} {name}")
     for values in pips_by_qtl.values():
         values.sort(key=lambda x: x[0])
     pos_index = {qid: [x[0] for x in values] for qid, values in pips_by_qtl.items()}
@@ -152,6 +186,29 @@ def read_ricepilaf(directory, win_to_qtl):
     return rp_best
 
 
+def format_pip(row):
+    """Retain the six significant digits supplied by Stage 09, including small values."""
+    return f"{row['Max_PIP']:.6g}" if row["SuSiE_Converged"] == "Yes" else "NA"
+
+
+def select_candidates(ranked, top_n):
+    """Keep the original non-TE ranking. Show the first excluded gene if its score ties."""
+    by_qtl = defaultdict(list)
+    for row in ranked:
+        if row["Is_TE"] == "No":
+            by_qtl[row["QTL_ID"]].append(row)
+    selected = []
+    for qid in sorted(by_qtl):
+        genes = by_qtl[qid]
+        selected.extend(genes[:top_n])
+        if len(genes) > top_n:
+            last, following = genes[top_n - 1], genes[top_n]
+            if last["Evidence_Dimensions_Met"] == following["Evidence_Dimensions_Met"]:
+                last["Next_Same_Score_Gene"] = following["Gene_ID"]
+                last["Next_Same_Score_PIP"] = format_pip(following)
+    return selected
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
@@ -171,7 +228,7 @@ def main():
         p.error("workers must be positive")
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
-    source = source_labels(cfg, args.trait)
+    source = gene_labels(source_labels(cfg, args.trait), cfg["finemapping"].get("input_mode"))
     gcfg = cfg["gene_prioritization"]
     up_bp = int(gcfg["gene_up_bp"])
     down_bp = int(gcfg["gene_down_bp"])
@@ -185,8 +242,11 @@ def main():
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
     hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_CS\tCS_Coverage\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note"
+    hdr_all += "\tNext_Same_Score_Gene\tNext_Same_Score_PIP"
     hdr_all += "".join("\t" + field for field in source) + "\n"
     if not windows:
+        if source:
+            read_susie(args.susie_pips, {}, source)
         for op in (args.out_all, args.out_top):
             t = Path(op + ".tmp"); t.parent.mkdir(parents=True, exist_ok=True); t.write_text(hdr_all, encoding="utf-8"); t.replace(op)
         print("[Stage11 gene_triang] 0 Tier 1/2 windows -> graceful empty tables.")
@@ -204,7 +264,7 @@ def main():
         (read_functional, args.ann_vcf, args.gwas_mlm),
         (interval_genes, args.gff3, qtl_intervals),
         (read_magma, args.magma_fdr),
-        (read_susie, args.susie_pips, win_to_qtl),
+        (read_susie, args.susie_pips, win_to_qtl, source),
         (read_ricepilaf, args.ricepilaf_dir, win_to_qtl),
     ]
     if args.workers == 1:
@@ -299,22 +359,19 @@ def main():
                 fh.write("\t".join(map(str, [
                     r["QTL_ID"], r["Window"], r["CHR"], r["Gene_ID"], r["Known_Symbol"],
                     r["Start"], r["End"], r["Strand"], r["Is_TE"], r["SuSiE_Converged"],
-                    f"{r['Max_PIP']:.4f}" if r["SuSiE_Converged"] == "Yes" else "NA", r["In_CS"], cfg["finemapping"]["coverage"],
+                    format_pip(r), r["In_CS"], cfg["finemapping"]["coverage"],
                     r["MAGMA_P"] if r["Gene_ID"] in magma_p else "NA",
                     r["MAGMA_FDR"] if r["Gene_ID"] in magma_fdr else "NA", r["MAGMA_FDR_Sig"],
                     r["N_High_Mod"], r["N_Func_P"], r["Func_Var_Status"], r["Func_Var_MLM_P"],
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],
-                    r["Evidence_Dimensions_Met"], r["MSU7_Note"], *source.values()
+                    r["Evidence_Dimensions_Met"], r["MSU7_Note"], r.get("Next_Same_Score_Gene", "NA"),
+                    r.get("Next_Same_Score_PIP", "NA"), *source.values()
                 ])) + "\n")
         tmp.replace(path)
 
+    top_recs = select_candidates(all_rows, top_n)
     dump_rows(args.out_all, all_rows)
-    by_qtl = defaultdict(list)
-    for r in all_rows:
-        if r["Is_TE"] == "No" and len(by_qtl[r["QTL_ID"]]) < top_n:
-            by_qtl[r["QTL_ID"]].append(r)
-    top_recs = [r for qid in sorted(by_qtl) for r in by_qtl[qid]]
     dump_rows(args.out_top, top_recs)
     print(f"[Stage11 gene_triang] total_genes={len(all_rows)} top_exported={len(top_recs)}")
 
