@@ -15,9 +15,12 @@
 
 ## 一次性站点准备
 
+崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v440`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
+
 ```bash
-git clone --branch v4.4.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v440_final
-cd rice_gwas_v440_final
+cd ~/population_snp
+git clone --branch v4.4.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v440
+cd rice_gwas_v440
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_resources_v440/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
