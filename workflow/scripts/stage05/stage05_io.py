@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from itertools import zip_longest
 import json
 import math
 import re
@@ -84,7 +85,25 @@ def write_audit(path, audit):
     tmp.replace(path)
 
 
-def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
+def aligned_scan(reader, header, bim):
+    """Fast3 and rMVP save a row per BIM marker, in order. Validate even unselected rows."""
+    sid, ch, bp = marker_columns(header)
+    with open(bim, encoding="utf-8") as panel:
+        for i, (row, line) in enumerate(zip_longest(reader, panel), 1):
+            if row is None or line is None:
+                raise ValueError(f"Scan and BIM differ in length at marker {i}")
+            fields = line.split()
+            if len(row) != len(header) or len(fields) != 6:
+                raise ValueError(f"Malformed scan or BIM record at marker {i}")
+            chrom, snp, _, pos, a1, a2 = fields
+            if row[sid].strip() != snp or coordinate(row[ch], row[bp]) != coordinate(chrom, pos):
+                raise ValueError(f"Scan marker {i} disagrees with BIM: {snp}, {row[sid]}")
+            if a1 == a2 or a1 not in {"A", "C", "G", "T"} or a2 not in {"A", "C", "G", "T"}:
+                raise ValueError(f"Invalid BIM alleles for {snp}")
+            yield row, (a1, a2)
+
+
+def read_lod_hits(args, model, rows):
     """Final QTN calls require an explicit LOD, even if an optional P is available."""
     if not math.isfinite(args.min_lod) or args.min_lod <= 0:
         raise ValueError("min_lod must be positive")
@@ -117,6 +136,17 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
         selected.append([marker, chrom, pos, allele, "NA", beta, "NA",
                          "NA" if pv is None else pv, score, model])
 
+    return positions, selected, n_below
+
+
+def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
+    no_qtn = audit.get("result_status") == "NO_QTN"
+    if no_qtn:
+        if not math.isfinite(args.min_lod) or args.min_lod <= 0:
+            raise ValueError("min_lod must be positive")
+        positions, selected, n_below = {}, [], 0
+    else:
+        positions, selected, n_below = read_lod_hits(args, model, rows)
     n_panel, _ = check_panel(args.bim, positions)
     # Retain raw estimates and the full diagnostic scan. Only eligible hits reach Stage08.
     audit["n_withheld_lod"] = 0 if eligible else len(selected)
@@ -141,10 +171,11 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
         p = column(header, *aliases)
         is_log = "log10" in header[p].lower()
         g.write("SNP\tCHR\tBP\tP\n")
-        for row in reader:
+        records = (row for row, _ in aligned_scan(reader, header, args.bim)) if model == "fast3_qtn" else reader
+        for row in records:
             if not row:
                 continue
-            x = number(row[p], optional=True)
+            x = number(row[p], optional=not no_qtn)
             if x is None:
                 continue
             if x < 0 or (not is_log and x > 1):
@@ -153,6 +184,8 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
             chrom, pos = coordinate(row[ch], row[bp])
             g.write(f"{row[sid]}\t{chrom}\t{pos}\t{max(pv, 1e-300):.10e}\n")
             n_mid += 1
+    if model == "fast3_qtn" and (not n_mid or (no_qtn and n_mid != n_panel)):
+        raise ValueError("Incomplete Fast3 intermediate statistics")
     tmp_m.replace(args.out_manht)
     tmp_s.replace(args.out_sig)
     audit.update(model=model, n_sig=len(selected), min_lod=args.min_lod, n_below_lod=n_below,

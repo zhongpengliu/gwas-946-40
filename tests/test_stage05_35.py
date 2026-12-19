@@ -68,7 +68,7 @@ class MultiLocusAdapters(unittest.TestCase):
         ws.append(["x", 1, 100, 0.1, 0.999])
         ws.append(["y", 1, 200, 4, 0.00001])
         wb.save(self.work / "result.xlsx")
-        (self.work / "midresult.csv").write_text("MarkerID,CHR,POS,pval\nx,1,100,0.999\n")
+        (self.work / "midresult.csv").write_text("MarkerID,CHR,POS,pval\nx,1,100,0.999\ny,1,200,0.00001\n")
         return self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", reject=reject)
 
     def test_fast3_qtn_ignores_translation_but_preserves_missing_and_order(self):
@@ -97,6 +97,39 @@ class MultiLocusAdapters(unittest.TestCase):
             series.append(rows)
         self.assertEqual(series[0], series[1])
         self.assertEqual(table.read_text(), original)
+
+    def test_fast3_blank_sheet_needs_confirmed_no_hit_and_all_snps(self):
+        wb = Workbook()
+        wb.active.title = "result.Q"
+        wb.save(self.work / "Height_result.xlsx")
+        log = self.work / "fit.log"
+        csv_path = self.work / "Height_midresult.csv"
+        data = "MarkerID,CHR,POS,pval\nx,1,100,0.5\ny,1,200,0.02\n"
+        csv_path.write_text(data)
+        completed = "No QTN is detected in Height trait!\nFAST3_QTN_DONE\n"
+        args = ["--outdir", ".", "--min-lod", "3", "--fit-log", log]
+        for status in ("FAST3_QTN_DONE\n", completed.splitlines()[0], completed.replace("Height", "Other"),
+                       "FAST3_QTN_DONE\n" + completed.splitlines()[0] + "\n", completed + completed):
+            log.write_text(status)
+            self.adapter("fast3_qtn", *args, reject=True)
+        log.write_text(completed)
+        self.adapter("fast3_qtn", *args, "--trait", "Other", reject=True)
+        for bad in (data.split("y,")[0], data.replace("y,1,200", "x,1,100"),
+                    data.replace("200", "201"), data.replace("0.02", "NA")):
+            csv_path.write_text(bad)
+            self.adapter("fast3_qtn", *args, reject=True)
+        self.assertFalse((self.work / "sig").exists())
+        csv_path.write_text(data)
+        rows, audit = self.adapter("fast3_qtn", *args)
+        self.assertEqual(rows, [])
+        self.assertEqual(audit["result_status"], "NO_QTN")
+        self.assertEqual(audit["n_midresult"], 2)
+        self.assertEqual(len((self.work / "manht").read_text().splitlines()), 3)
+
+    def test_fast3_rejects_hits_with_no_hit_log(self):
+        self.fast3()
+        (self.work / "fit").write_text("No QTN is detected in Height trait!\nFAST3_QTN_DONE\n")
+        self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit", reject=True)
 
     def test_fast3_exact_p_and_lod(self):
         rows, audit = self.fast3()
@@ -153,6 +186,12 @@ class MultiLocusAdapters(unittest.TestCase):
         rows, audit = self.fit_fast3_log("The final Grammar-gamma is  0.007  -Inf 0 0.1 0 0")
         self.assertEqual(audit["fit_notes"], ["GAMMA_NONFINITE"])
         self.assertEqual((rows, audit["n_withheld_lod"]), ([], 1))
+
+    def test_fast3_extreme_finite_gamma_is_reported_without_reclassifying_the_fit(self):
+        for gamma in ("-6.861205e+12", "5.118349e+12"):
+            rows, audit = self.fit_fast3_log("The final Grammar-gamma is  0.016 0 " + gamma + " 0")
+            self.assertIn("GAMMA_EXTREME", audit["fit_notes"])
+            self.assertEqual([row["SNP"] for row in rows], ["y"])
 
     def test_fast3_notice_is_not_triggered_by_trait_names(self):
         rows, audit = self.fit_fast3_log(
@@ -288,19 +327,32 @@ class MultiLocusAdapters(unittest.TestCase):
         (self.work / "GAPIT.Association.GWAS_Results.BLINK.Mass(NYC).csv").write_text(primary.read_text())
         self.adapter("blink", *options, reject=True)
 
+    def test_farmcpu_audits_every_row_including_nonsignificant_and_unestimable(self):
+        path = self.work / "T.FarmCPU.csv"
+        header = "SNP,CHROM,POS,REF,ALT,Effect,SE,T.FarmCPU\n"
+        x = "x,1,100,T,A,1,0.2,0.9\n"
+        y = "y,1,200,A,G,NA,NA,NA\n"
+        for data in (x, x+x, x+y+x, x+y.replace("y,", "outside,"), x+y.replace("200","199"),
+                     x+y.replace("A,G","G,C"), x+y.rstrip()[:-3]+"\n"):
+            path.write_text(header+data)
+            self.adapter("farmcpu", reject=True)
+        path.write_text(header+x+y)
+        rows, audit = self.adapter("farmcpu")
+        self.assertEqual((rows, audit["n_valid"], audit["n_tested"]), ([], 1, 2))
+
     def test_farmcpu_negative_p_and_conflicting_coordinates(self):
         path = self.work / "T.FarmCPU.csv"
         header = "SNP,CHROM,POS,Effect,SE,T.FarmCPU\n"
         for record in ("x,1,100,1,0.2,-0.2", "x,2,200,1,0.2,0.01"):
             path.write_text(header + record + "\n")
             self.adapter("farmcpu", reject=True)
-        path.write_text(header + "x,1,100,1,0.2,0.01\n")
+        path.write_text(header + "x,1,100,1,0.2,0.01\ny,1,200,1,0.2,0.9\n")
         rows, _ = self.adapter("farmcpu")
         self.assertEqual((rows[0]["A1"], rows[0]["A2"]), ("A", "T"))
 
     def test_farmcpu_reversed_alleles(self):
         path = self.work / "T.FarmCPU.csv"
-        path.write_text("SNP,CHROM,POS,REF,ALT,Effect,SE,T.FarmCPU\nx,1,100,A,T,1,0.2,0.01\n")
+        path.write_text("SNP,CHROM,POS,REF,ALT,Effect,SE,T.FarmCPU\nx,1,100,A,T,1,0.2,0.01\ny,1,200,A,G,1,0.2,0.9\n")
         rows, audit = self.adapter("farmcpu")
         self.assertEqual((rows[0]["A1"], float(rows[0]["BETA"])), ("A", -1))
         self.assertEqual(audit["n_flipped"], 1)

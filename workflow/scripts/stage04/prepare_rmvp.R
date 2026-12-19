@@ -3,6 +3,8 @@ suppressPackageStartupMessages({
   library(data.table)
   library(rMVP)
 })
+script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])
+source(file.path(dirname(normalizePath(script)), "..", "rmvp_traits.R"))
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) != 7) {
   stop("Usage: prepare_rmvp.R <vcf> <traits.clean.tsv> <q_rmvp.tsv> <traits_comma> <out_dir> <seed> <threads>")
@@ -26,29 +28,13 @@ if (length(Sys.glob("mvp.geno.*")) || file.exists("mvp.phe")) {
   stop("rMVP output already exists. Use a new batch.")
 }
 
-# Build rMVP phenotype input aligned strictly to traits.clean.tsv
-phe_raw <- fread(phe_file, header = TRUE, colClasses = c(Taxa = "character"))
-phe_in_path <- file.path(out_dir, "rmvp_pheno_input.tsv")
-fwrite(phe_raw[, c("Taxa", traits_req), with = FALSE], file = phe_in_path, sep = "\t", quote = FALSE, na = "NA")
-
+# Import genotypes only. The Stage 03 covariate matrix is in FAM order.
 cat(sprintf("[Stage04] rMVP %s, SNP.impute default = %s\n", as.character(packageVersion("rMVP")),
             paste(deparse(formals(MVP.Data)$SNP.impute), collapse = " ")))
-MVP.Data(fileVCF = vcf_file, filePhe = phe_in_path, fileKin = FALSE, filePC = FALSE, out = "mvp", ncpus = ncpus)
-genotype  <- attach.big.matrix("mvp.geno.desc")
-phenotype <- read.table("mvp.phe", header = TRUE, stringsAsFactors = FALSE,
-                        check.names = FALSE, colClasses = c(Taxa = "character"))
+MVP.Data(fileVCF = vcf_file, fileKin = FALSE, filePC = FALSE, out = "mvp", ncpus = ncpus)
+genotype <- attach.big.matrix("mvp.geno.desc")
 ind_vec <- trimws(readLines("mvp.geno.ind"))
-if (anyDuplicated(ind_vec) || !identical(ind_vec, as.character(phenotype[[1]])) || !identical(ind_vec, as.character(phe_raw$Taxa))) {
-  stop("Sample order mismatch between mvp.geno.ind, mvp.phe, and traits.clean.tsv/q_rmvp!")
-}
-
-# Reject accidental missing-value recoding or a stale rMVP phenotype cache.
-for (tr in traits_req) {
-  if (!tr %in% names(phenotype) ||
-      !isTRUE(all.equal(as.numeric(phenotype[[tr]]), as.numeric(phe_raw[[tr]])))) {
-    stop("rMVP phenotype differs from Stage 02 for ", tr)
-  }
-}
+phenotype <- read_rmvp_traits(phe_file, traits_req, ind_vec, require_order = TRUE)
 K <- MVP.K.VanRaden(genotype, cpu = ncpus)
 # Use unified Stage 03 PCA matrix (no internal PCA recomputation)
 CV_mat <- as.matrix(fread(q_file, header = TRUE))

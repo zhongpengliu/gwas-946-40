@@ -97,6 +97,21 @@ class PhenotypeTests(unittest.TestCase):
         values = (self.out / "traits_by_name/gemma.B.txt").read_text().splitlines()
         self.assertEqual(values, ["1.0", "-9.0", *[f"{i}.0" for i in range(3, 16)], "NA"])
 
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
+    def test_mlm_and_farmcpu_use_exact_stage02_values_and_ids(self):
+        self.table.write_text("Taxa\tNear\tSigned\n0001\t1\t-9\nB\t1.000000000000001\tNA\nC\t1\t3\n")
+        script = R_SCRIPT.parents[1] / "rmvp_traits.R"
+        check = '''a <- commandArgs(TRUE)
+source(a[1])
+x <- read_rmvp_traits(a[2], c("Near", "Signed"), c("C", "B", "0001"))
+stopifnot(identical(x$Taxa, c("C","B","0001")), identical(x$Signed, c(3,NA,-9)),
+          identical(x$Near, c(1,1.000000000000001,1)), sd(x$Near) > 0)
+for (ids in list(c("C","B"), c("C","B","B"), c("C","B","NA"))) {
+  stopifnot(inherits(try(read_rmvp_traits(a[2], "Near", ids), silent=TRUE), "try-error"))
+}
+'''
+        subprocess.run(["Rscript", "-e", check, script, self.table], check=True)
+
     def test_extra_samples_reported_by_trait(self):
         self.table.write_text(self.table.read_text() + "S16\tNA\t-9\t2\n")
         info = self.stage02()

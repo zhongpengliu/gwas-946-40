@@ -37,4 +37,5 @@ Thumbs.db
 *~
 
 /runs/
+/studies/
 /config/site.local.yaml

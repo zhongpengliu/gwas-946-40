@@ -37,6 +37,8 @@ def validate_traits(traits):
     r_keywords = {"if", "else", "repeat", "while", "function", "for", "in", "next", "break",
                   "NA_integer_", "NA_real_", "NA_complex_", "NA_character_"}
     for name in traits:
+        if len(name) > 100:
+            raise ValueError("Use at most 100 characters per trait name for model output filenames")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name.upper() in reserved or name in r_keywords:
             raise ValueError(f"Invalid trait name {name!r}. Use a letter followed by letters, digits or _ "
                              "and avoid Taxa and R reserved names such as NA, TRUE, if or NA_real_.")
@@ -77,12 +79,15 @@ def read_unique(path, delimiter, key, required):
         hdr = rd.fieldnames or []
         if not hdr or any(not c.strip() for c in hdr) or len(set(hdr)) != len(hdr):
             raise SystemExit(f"Empty or duplicate header in {path}")
+        samples = key is None
         key = key or hdr[0]
         missing = {key, *required} - set(hdr)
         if missing:
             raise SystemExit(f"Missing columns in {path}: {sorted(missing)}")
         for row in rd:
             sid = (row[key] or "").strip()
+            if samples and sid == "NA":
+                raise ValueError(f"Ambiguous sample ID NA in {path} line {rd.line_num}")
             if not sid or sid in records or None in row or None in row.values():
                 raise SystemExit(f"Malformed, empty or duplicate record in {path} line {rd.line_num}: {sid!r}")
             records[sid] = row
@@ -169,6 +174,8 @@ def main():
             if len(parts) < 2:
                 raise SystemExit(f"Invalid FAM record: {line!r}")
             taxa.append(parts[1])
+    if "NA" in taxa:
+        raise SystemExit("Ambiguous sample ID NA in FAM")
     if not taxa or len(set(taxa)) != len(taxa):
         raise SystemExit("Missing or duplicate sample ID in FAM")
 

@@ -6,7 +6,7 @@ import math
 import sys
 from pathlib import Path
 
-from stage05_io import check_panel, column, coordinate, marker_columns, number, write_audit
+from stage05_io import aligned_scan, column, coordinate, marker_columns, number, write_audit
 
 
 def main():
@@ -19,7 +19,6 @@ def main():
         raise ValueError("Invalid FarmCPU Bonferroni cutoff")
 
     n_total = n_valid = n_flipped = 0
-    positions = {}
     selected = []
     with open(raw_csv, newline="", encoding="utf-8-sig") as fh:
         reader = csv.reader(fh)
@@ -38,10 +37,12 @@ def main():
         i_ref = column(header, ref, required=has_pair)
         beta = column(header, "Effect", required=False)
         se = column(header, "SE", required=False)
-        for row in reader:
-            if not row:
-                continue
+        for row, alleles in aligned_scan(reader, header, bim_p):
             n_total += 1
+            marker = row[sid].strip()
+            pair = (row[i_alt].strip(), row[i_ref].strip()) if has_pair else None
+            if pair is not None and pair not in (alleles, alleles[::-1]):
+                raise ValueError(f"FarmCPU allele mismatch for {marker}")
             pv = number(row[p], optional=True)
             if pv is None:
                 continue
@@ -50,15 +51,11 @@ def main():
             n_valid += 1
             if pv >= bonf:
                 continue
-            marker = row[sid].strip()
-            if not marker or marker in positions:
-                raise ValueError(f"Missing or duplicate FarmCPU marker: {marker!r}")
-            positions[marker] = coordinate(row[ch], row[bp])
-            pair = (row[i_alt].strip(), row[i_ref].strip()) if has_pair else None
-            selected.append((marker, pair, row[beta] if beta is not None else "NA",
+            selected.append((marker, coordinate(row[ch], row[bp]), alleles, pair,
+                             row[beta] if beta is not None else "NA",
                              row[se] if se is not None else "NA", pv))
-    n_panel, refs = check_panel(bim_p, positions)
-    if not n_valid or n_total > n_panel or n_panel != int(qc["n_snps_M"]):
+    n_panel = int(qc["n_snps_M"])
+    if not n_valid or n_total != n_panel:
         raise ValueError(f"FarmCPU coverage: rows={n_total}, valid={n_valid}, panel={n_panel}")
     if not math.isclose(bonf, float(qc["bonf_alpha"]) / n_panel):
         raise ValueError("FarmCPU cutoff inconsistent with panel size")
@@ -66,9 +63,7 @@ def main():
     tmp.parent.mkdir(parents=True, exist_ok=True)
     with tmp.open("w", encoding="utf-8") as out:
         out.write("SNP\tCHR\tBP\tA1\tA2\tBETA\tSE\tP\tSTAT\tMODEL\n")
-        for snp, pair, eff, err, pv in selected:
-            chrom, pos = positions[snp]
-            a1, a2 = refs[snp]
+        for snp, (chrom, pos), (a1, a2), pair, eff, err, pv in selected:
             if pair is None:
                 # Retain the association, without attributing a sign to an unknown allele.
                 eff = "NA"
@@ -76,8 +71,6 @@ def main():
                 value = number(eff, optional=True)
                 eff = -value if value is not None else "NA"
                 n_flipped += 1
-            elif pair != (a1, a2):
-                raise ValueError(f"FarmCPU allele mismatch for {snp}")
             out.write(f"{snp}\t{chrom}\t{pos}\t{a1}\t{a2}\t{eff}\t{err}\t{pv:.16g}\tNA\trmvp_farmcpu\n")
     tmp.replace(out_p)
     write_audit(audit_p, {"model": "rmvp_farmcpu", "n_tested": n_total, "n_valid": n_valid,

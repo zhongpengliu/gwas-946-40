@@ -2,29 +2,23 @@
 # Stage 12: Per-{trait} Final Delivery + All-trait Cross-Trait Summary
 # ============================================================================
 
-import hashlib
-import json
+from workflow.scripts.stage12.delivery import effective_digest
 
-# The controller attaches an immutable Stage 00 snapshot. Direct runs do not
-# inherit a previous controller's environment. Ignore its path in the run hash.
 ENV_VER_OPT = config.get("env_versions_file")
-S12_EFFECTIVE_CONFIG = dict(config, downstream_tag=DOWNSTREAM_TAG, use_bpea=USE_BPEA)
-S12_EFFECTIVE_CONFIG.pop("env_versions_file", None)
-S12_EFFECTIVE_CONFIG.pop("step", None)
-S12_CONFIG_SHA = hashlib.sha256(
-    json.dumps(S12_EFFECTIVE_CONFIG, sort_keys=True, separators=(",", ":")).encode()
-).hexdigest()
+S12_CONFIG_SHA = effective_digest(config)
 
 
 rule s12_backfill_and_manifest:
     input:
         impl = f"{SCRIPTS}/stage12/finalize_master_and_manifest.py",
         fit_contract = f"{PROJ}/workflow/fast3.py",
+        delivery = f"{SCRIPTS}/stage12/delivery.py",
         config_file = "config/config.yaml",
         env_json = [ENV_VER_OPT] if ENV_VER_OPT else [],
         master_qtl = f"{T_S08}/Master_QTL_Consensus.tsv",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
+        ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
         qc_json = f"{S01_OUT}/qc_metrics.json",
         pheno_json = f"{S02_OUT}/phenotype_audit.json",
         remmax_audit = f"{T_S06}/remmax/remmax_audit.json" if M_SW["remmax"] else [],
@@ -61,7 +55,7 @@ rule s12_backfill_and_manifest:
             --top-genes {input.top_genes} --strat-haps {input.strat_haps} \
             --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
             --remmax-audit "{input.remmax_audit}" --fast3-audit "{input.fast3_audit}" \
-            --blup-audit "{input.blup_audit}" \
+            --blup-audit "{input.blup_audit}" --ricepilaf-ties {input.ties:q} \
             --lambda-qc {input.lambda_qc} --env-json {input.env_json:q} \
             --trait {wildcards.trait:q} --downstream-tag {params.downstream_tag:q} \
             --use-bpea {params.use_bpea} --effective-config-sha256 {params.effective_sha} \
@@ -149,6 +143,8 @@ rule s12_write_report:
 rule s12_all_traits_summary:
     input:
         impl = f"{SCRIPTS}/stage12/aggregate_all_traits.py",
+        delivery = f"{SCRIPTS}/stage12/delivery.py",
+        config_file = "config/config.yaml",
         manifests = expand(f"{T_S12}/run_manifest.json", trait=GWAS_TRAITS),
         masters = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Master_QTL_Consensus_with_Genes.tsv", trait=GWAS_TRAITS),
         top_genes = expand(f"{OUT}/traits/{{trait}}/{DOWNSTREAM_TAG}/Stage12_Final_Delivery/Top_Candidate_Genes_Per_QTL.tsv", trait=GWAS_TRAITS),
@@ -175,7 +171,7 @@ rule s12_all_traits_summary:
         set -euo pipefail
         mkdir -p $(dirname {log})
         {HOST_PY} {input.impl:q} --workers {threads} \
-            --traits-dir {params.traits_dir} \
+            --config {input.config_file:q} --traits-dir {params.traits_dir} \
             --traits-csv "{params.traits_csv}" \
             --downstream-tag "{DOWNSTREAM_TAG}" \
             --out-qtl {output.qtl_summary} \

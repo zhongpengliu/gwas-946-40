@@ -75,7 +75,7 @@ elif STEP == "s12":
 
 elif STEP == "s13":
     include: "rules/stage13_candidates.smk"
-    targets = [f"{OUT}/Stage13_Candidates/Candidates.tsv"]
+    targets = [f"{OUT}/Stage13_Candidates/Candidates.tsv", f"{OUT}/Stage13_Candidates/Trait_Coverage.tsv"]
 
 elif STEP == "s14":
     include: "rules/stage14_robustness.smk"

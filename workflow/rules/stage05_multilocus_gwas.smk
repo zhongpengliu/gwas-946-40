@@ -9,6 +9,7 @@ if M_SW.get("rmvp_farmcpu", True):
     rule s05_rmvp_farmcpu:
         input:
             fit = f"{SCRIPTS}/stage05/run_rmvp_farmcpu.R",
+            trait_reader = f"{SCRIPTS}/rmvp_traits.R",
             standardize = f"{SCRIPTS}/stage05/standardize_farmcpu.py",
             validation = f"{SCRIPTS}/stage05/stage05_io.py",
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
@@ -105,7 +106,7 @@ if M_SW.get("fast3_qtn", True):
                 {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv "$raw" \
                 {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} >> {log} 2>&1
             {HOST_PY} {input.standardize:q} \
-                --outdir "$raw" --bim {input.bim} --min-lod {params.svmlod} \
+                --outdir "$raw" --bim {input.bim} --min-lod {params.svmlod} --trait {wildcards.trait:q} \
                 --fit-log {log:q} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "FAST3_QTN_OK" > {output.done}

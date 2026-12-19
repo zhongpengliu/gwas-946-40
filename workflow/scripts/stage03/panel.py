@@ -20,6 +20,8 @@ def sample_order(path):
     if not records or any(len(row) != width for row in records):
         raise ValueError(f"Expected {width} columns for every sample: {path}")
     order = [row[:2] for row in records]
+    if any(iid == "NA" for _, iid in order):
+        raise ValueError(f"Ambiguous sample ID NA: {path}")
     if len({iid for _, iid in order}) != len(order):
         raise ValueError(f"Duplicate IID: {path}")
     return order

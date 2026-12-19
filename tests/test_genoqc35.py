@@ -23,6 +23,23 @@ class TestPanelQC(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.w = Path(tmp.name)
 
+    def test_ld_shards_are_validated_before_aggregation(self):
+        from workflow.scripts.stage03.run_poplddecay_parallel import read_stat
+        path = self.w / "Chr3.stat.gz"
+        header = "#Dist\tMean_r^2\tMean_D'\tSum_r^2\tSum_D'\tNumberPairs\n"
+        row = "1\t0.5982\tNA\t120.8319\tNA\t202\n"
+        def parse(text):
+            with gzip.open(path, "wt") as stream:
+                stream.write(text)
+            return list(read_stat(path, 500))
+        self.assertEqual(parse(header + row), [(1, 120.8319, 202)])
+        for text in (header, row, header + row * 2, header + row[:-5] + "\n",
+                     header + row.replace("120.8319", "nan"), header + row.replace("202", "0"),
+                     header + row.replace("0.5982", "0.33"), header + row.replace("NA", "bad"),
+                     header + row.replace("1\t0.", "500001\t0.")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse(text)
+
     def invoke(self, *args, success=True):
         result = subprocess.run(args, cwd=self.w, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, timeout=120)

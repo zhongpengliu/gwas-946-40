@@ -193,24 +193,21 @@ def main():
         win_to_qtl[w["name"]] = w["QTL_ID"]
 
     # Independent evidence sources converge here, before ranking within each QTL.
+    tasks = [
+        (read_functional, args.ann_vcf, args.gwas_mlm),
+        (interval_genes, args.gff3, qtl_intervals),
+        (read_magma, args.magma_fdr),
+        (read_susie, args.susie_pips, win_to_qtl),
+        (read_ricepilaf, args.ricepilaf_dir, win_to_qtl),
+    ]
     if args.workers == 1:
-        func_snps_by_gene, mlm_p_map = read_functional(args.ann_vcf, args.gwas_mlm)
-        target_genes = interval_genes(args.gff3, qtl_intervals)
-        magma_p, magma_fdr = read_magma(args.magma_fdr)
-        win_conv_map, pips_by_qtl, pos_index = read_susie(args.susie_pips, win_to_qtl)
-        rp_best = read_ricepilaf(args.ricepilaf_dir, win_to_qtl)
+        results = [fn(*inputs) for fn, *inputs in tasks]
     else:
-        with ProcessPoolExecutor(max_workers=min(5, args.workers)) as pool:
-            functional = pool.submit(read_functional, args.ann_vcf, args.gwas_mlm)
-            genes = pool.submit(interval_genes, args.gff3, qtl_intervals)
-            magma = pool.submit(read_magma, args.magma_fdr)
-            susie = pool.submit(read_susie, args.susie_pips, win_to_qtl)
-            ricepilaf = pool.submit(read_ricepilaf, args.ricepilaf_dir, win_to_qtl)
-            target_genes = genes.result()
-            magma_p, magma_fdr = magma.result()
-            win_conv_map, pips_by_qtl, pos_index = susie.result()
-            rp_best = ricepilaf.result()
-            func_snps_by_gene, mlm_p_map = functional.result()
+        with ProcessPoolExecutor(max_workers=min(len(tasks), args.workers)) as pool:
+            futures = [pool.submit(fn, *inputs) for fn, *inputs in tasks]
+            results = [job.result() for job in futures]
+    (func_snps_by_gene, mlm_p_map), target_genes, (magma_p, magma_fdr), susie, rp_best = results
+    win_conv_map, pips_by_qtl, pos_index = susie
 
     all_rows = []
     for (qid, gid), (g, wname) in target_genes.items():

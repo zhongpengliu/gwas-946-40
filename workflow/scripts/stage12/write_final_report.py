@@ -29,6 +29,8 @@ def fit_summary(manifest):
     if "DISABLED" not in manifest["fast3_fit_notes"]:
         messages.append("- Fast3 QTN 输入已减去该性状在有测值材料中的均值，保留原单位和缺失位置。\n")
         messages.append("- Fast3 的初筛 P 值用于筛选。最终 LOD 命中仍需独立证据，尤其要复核去掉该模型后等级下降的区间。\n")
+    if manifest["fast3_result"] == "NO_QTN":
+        messages.append("- Fast3 扫描完整，软件明确报告未检出 QTN（NO_QTN）。\n")
     for note in manifest["fast3_fit_notes"]:
         if note != "DISABLED":
             messages.append(f"- Fast3 提示（{note}）。{NOTICES[note]}\n")
@@ -95,12 +97,35 @@ def main():
                   f"其中本性状有测值的为 {info['excluded_observed']} 行。\n")
     if status in ("LEGACY_UNVERIFIED", "EXTERNAL_UNVERIFIED", "EXTERNAL_REVIEW", "MISSING_BLUP_H2"):
         md.append("- 请核对上游环境重叠、拟合收敛及奇异性记录。现有信息不足以确认跨环境稳定性。\n")
+    plan = mf["candidate_plan"]
+    if plan:
+        md.append(f"- Stage13 候选校正计划为 {plan['name']}，共 {len(plan['traits'])} 个性状。"
+                  "仅在完整覆盖该计划后解释 BH_Planned。\n")
+    elif len(mf["batch_traits"]) < total:
+        md.append("- 未提供 Stage13 跨批次名单，只报告本批 BH_Batch。\n")
     md.extend(fit_summary(mf))
     md.append(f"- 一级区间 {tiers.get('Tier 1', 0)} 个，二级区间 {tiers.get('Tier 2', 0)} 个，"
               f"附表保留三级区间 {tiers.get('Tier 3', 0)} 个。\n")
     md.append(f"- 相对区域规则变级 {changed} 个。完整病例复核状态为 {counts(args.complete_case, 'CompleteCase_Status')}。\n")
     md.append(f"- 条件模型状态为 {counts(args.cond_lmm, 'Status')}。单倍型检验状态为 {counts(args.hap_contrasts, 'Hap_Test_Status')}。失败或不可估计的检验不可用作阴性证据。\n")
     md.append("- **声称边界**：Stage 08 仅界定哪些共识区间进入正文汇报（不直接等同于独立因果基因个数）；Stage 09 条件 LMM 仅作遗传敏感性诊断；Stage 11 仅给出区间内候选基因跟进优先级（`0–4 ★`）与分层效应参考，不替代基因功能敲除/转基因因果证明；低覆盖或过量缺失归为 `Untyped`。启用深度阈值时，已分型位置深度不完整归为 `Depth_Missing`。两者均不能证明基因缺失。\n\n")
+
+    md.append("### 单位点模型质控\n\n| 模型 | 有效 SNP | 原始行数 | 无效行数 | 计数 | λGC | λ 检查 |\n"
+              "|---|---:|---:|---:|---|---:|---|\n")
+    for model, scan in mf["single_locus_qc"].items():
+        md.append(f"| {model} | {scan['N_SNPs_Tested']} | {scan['N_Raw']} | {scan['N_Invalid']} | "
+                  f"{scan['Count_Match']} | {scan['Lambda_GC']} | {scan['Lambda_Gate']} |\n")
+    md.append("\nWARN_COUNT 表示有效行数与原始或预期行数不一致。WARN_LAMBDA 表示 λGC 超出 0.85 至 1.15。"
+              "请核查模型与样本结构，流程保留这些模型的证据。\n\n")
+
+    if mf["ricepilaf_boundary_ties"]:
+        md.append("### RicePilaf 截断位置同分\n\n同分时按基因 ID 升序取固定名额。"
+                  "该顺序仅用于复现，解读时请同时考虑落在名额外的同分基因。\n\n"
+                  "| 区间 | 基因 | 总分 | 排名 | 截断名次 | 在该名额内 |\n|---|---|---:|---:|---:|---|\n")
+        for row in mf["ricepilaf_boundary_ties"]:
+            md.append(f"| {row['interval']} | {row['Gene']} | {row['combined_score']} | {row['rank']} | "
+                      f"{row['Cutoff']} | {row['Selected']} |\n")
+        md.append("\n")
 
     if t12:
         md.append("### 正文 `Tier 1 / Tier 2` 共识区间摘要\n\n| QTL_ID | CHR | Start-End | Rep_SNP | Min_P | 有表型人数 | 有表型且分型人数 | 较少纯合子人数 | Miss_Note | Regional CampA/B | Tier | Top Genes |\n|---|---:|---|---|---:|---:|---:|---:|---|---|---|---|")

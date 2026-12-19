@@ -2,6 +2,7 @@
 """Create one independent rice GWAS run, or execute just one numbered step."""
 import argparse
 import csv
+import fcntl
 import hashlib
 import math
 import os
@@ -13,7 +14,9 @@ from pathlib import Path
 
 import yaml
 
+from workflow.models import VERSION, analysis_tag
 from workflow.site import load_site
+from workflow.scripts.stage13.combine import combine
 from workflow.scripts.stage02.align_curated_phenotypes import (
     excluded_observed, number, read_heritability, read_unique, trait_values, validate_traits,
 )
@@ -22,7 +25,27 @@ from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 ROOT = Path(__file__).resolve().parent
 STEPS = [f"{i:02}" for i in range(15)]
-NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+
+
+def read_plan(path, selected):
+    """Freeze one ordered Stage 13 family even when this batch covers only part."""
+    if path is None:
+        return None
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream, delimiter="\t")
+        if next(reader, []) != ["Study", "Trait"]:
+            raise ValueError("Expected Study and Trait columns in the plan TSV")
+        records = list(reader)
+    if not records or any(len(row) != 2 for row in records):
+        raise ValueError("Missing or malformed plan rows")
+    names, traits = zip(*records)
+    if len(set(names)) != 1 or not NAME.fullmatch(names[0]):
+        raise ValueError("Use one safe study name in every row")
+    validate_traits(traits)
+    if not set(selected) <= set(traits):
+        raise ValueError("Selected traits missing from the study plan")
+    return {"name": names[0], "traits": list(traits)}
 
 
 def select_traits(table, selected, missing_codes=()):
@@ -60,10 +83,15 @@ def initialize(args, run):
         raise FileExistsError(f"Run already exists: {run}. Choose another name.")
     codes = getattr(args, "missing_code", [])
     traits, rows = select_traits(args.table, args.traits, codes)
-    total = len(traits) if args.study_size is None else args.study_size
-    if total < len(traits):
-        raise ValueError("Study size cannot be smaller than the number of selected traits")
+    plan = read_plan(getattr(args, "study_plan", None), traits)
+    size = len(plan["traits"] if plan else traits)
+    total = size if args.study_size is None else args.study_size
+    if total < size:
+        raise ValueError("Study size cannot be smaller than the number of planned traits")
     cfg = load_site(args)
+    analysis_tag(cfg)
+    cfg["pipeline_version"] = VERSION
+    cfg["candidate_plan"] = plan
     cfg["traits"].update(primary_trait=traits[0], gwas_traits=traits)
     cfg["consensus"]["study_wide_n_traits"] = total
     cfg.update(project_dir=str(ROOT), output_dir=str(run / "output"), log_dir=str(run / "log"),
@@ -109,7 +137,18 @@ def initialize(args, run):
 
 def execute(args, run):
     config = run / "config/config.yaml"
-    cfg = yaml.safe_load(config.read_text())
+    # Hold the same file lock for all steps in this run, including dry runs.
+    with config.open("r+") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Another controller is using this run") from exc
+        run_step(args, run, config, yaml.safe_load(stream))
+
+
+def run_step(args, run, config, cfg):
+    if cfg.get("pipeline_version") != VERSION:
+        raise ValueError("Run version differs from this pipeline. Initialize a new run.")
     if cfg["output_dir"] != str(run / "output") or cfg["project_dir"] != str(ROOT):
         raise ValueError("Run paths changed. Initialize a new run.")
     step = args.step
@@ -173,7 +212,8 @@ def main():
     init.add_argument("--traits", nargs="+", help="Use only these columns, in order")
     init.add_argument("--missing-code", type=float, action="append", default=[],
                       help="Numeric value to convert to NA in all selected columns. Repeat for more codes.")
-    init.add_argument("--study-size", type=int, help="Total planned traits if running a subset")
+    init.add_argument("--study-size", type=int, help="Number of traits for Stage 08 Bonferroni correction")
+    init.add_argument("--study-plan", type=Path, help="Stage 13 family TSV (Study, Trait) for all batches")
     init.add_argument("--panel", type=Path, help="Override the site panel containing Stage01 and Stage03")
     init.add_argument("--vcf", type=Path, help="Build a new panel using this indexed VCF")
     init.add_argument("--keep-samples", type=Path, help="Genotype sample list for --vcf")
@@ -190,15 +230,21 @@ def main():
     stage.add_argument("step", choices=STEPS)
     stage.add_argument("--dry-run", action="store_true")
     stage.add_argument("--local", type=int, metavar="CORES", help="Run on this node without Slurm")
+    study = commands.add_parser("combine", help="Recompute Stage 13 across a complete predeclared study")
+    study.add_argument("name", help="Study name from the plan TSV")
+    study.add_argument("batches", nargs="+", help="Explicit run names, in any order")
+    study.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
     if args.command == "step" and args.local is not None and args.local < 1:
         parser.error("--local requires a positive number of CPU cores")
-    if not NAME.fullmatch(args.name):
+    if not all(NAME.fullmatch(n) for n in [args.name, *getattr(args, "batches", [])]):
         parser.error("Unsafe run name")
     run = ROOT / "runs" / args.name
     try:
         if args.command == "init":
             initialize(args, run)
+        elif args.command == "combine":
+            combine(ROOT, args.name, args.batches, args.workers)
         else:
             execute(args, run)
     except (ValueError, OSError, csv.Error, yaml.YAMLError) as error:

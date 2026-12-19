@@ -464,7 +464,7 @@ def phenotype_summary(audit, trait, meta_h2):
 def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
     """Require all traits to share one Stage 12 mode and effective configuration."""
     version = manifest.get("pipeline_version")
-    if manifest.get("config_sha256") != config_hash or version != "4.3.0":
+    if manifest.get("config_sha256") != config_hash or version != "4.4.0":
         raise ValueError(f"Outdated Stage 12 run for {trait}. Check config and recompute using this version.")
     if manifest.get("trait") != trait or manifest.get("downstream_tag") != tag:
         raise ValueError(f"Stage 12 trait/tag mismatch for {trait} in {tag}")
@@ -1030,7 +1030,7 @@ def main():
         ),
         f"- {len(trait_order)} 个性状包含 {len(tier12_qtls)} 个 Tier 1/2 区间，与参考库基因匹配 {len(qtl_known_hits)} 条，其中 {len(matched_hits)} 条性状类别相符。",
         f"- {len(annotated_top_rows)} 条候选记录中有 {len(top_known_exact)} 条精确匹配参考库基因 ID。",
-        f"- 在 {len(global_fdr)} 个可估计的单倍型检验中统一进行 BH 校正。检验对象已按同一批数据筛选，校正值只用于候选排序。",
+        f"- QK_FDR_Global 覆盖本批 {len(global_fdr)} 个可估计的单倍型检验，含锚点。跨批次候选校正请查看 Stage13 的 BH_Planned。检验对象已按同一批数据筛选，校正值只用于候选排序。",
         f"- 参考库未匹配的 A 级候选共 {len(tier_a_all)} 条，其中 {len(tier_a_pure)} 条所在区间也未匹配到参考库基因。A 级要求全局 QK 校正值 < 0.05、至少两个证据维度及 HIGH/MODERATE 变异。",
         f"- B 级探索性候选共 {len(tier_b_all)} 条，满足名义 QK P < 0.05 或同时具有至少两个证据维度和 HIGH/MODERATE 变异。未收录无法证明首次报道。",
         f"- {len(hotspots)} 个区域由多个性状标签共享。性状家族按本次提供的映射合并，未列出的标签各自计数。共享区域可能包含多个连锁信号。",

@@ -79,6 +79,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--outdir", required=True, type=Path)
     p.add_argument("--fit-log", type=Path)
+    p.add_argument("--trait", help="Expected phenotype in the Fast3 filenames")
     p.add_argument("--bim", required=True)
     p.add_argument("--min-lod", required=True, type=float)
     p.add_argument("--out-sig", required=True)
@@ -92,7 +93,21 @@ def main():
     sheets = read_xlsx_sheets(xlsx)
     qsheet = pick_q_sheet(list(sheets))
     notes = fit_notes(args.fit_log)
-    write_lod_results(args, "fast3_qtn", iter(sheets[qsheet]), mid, {
+    # Fast3 3.0 writes a completely blank sheet only for some no-QTN fits.
+    # The workflow checks the R exit code before invoking this parser.
+    rows = sheets[qsheet]
+    empty = not rows or not any(any(cell.strip() for cell in row) for row in rows)
+    trait = args.trait or xlsx.stem.removesuffix("_result")
+    if (args.trait or empty) and (xlsx.name != f"{trait}_result.xlsx" or mid.name != f"{trait}_midresult.csv"):
+        raise ValueError("Fast3 workbook and scan must match the selected trait")
+    log = args.fit_log.read_text(encoding="utf-8", errors="replace") if args.fit_log else ""
+    calls = re.findall(r"(?m)^\s*No QTN is detected in\s+(\S+)\s+trait!\s*$", log)
+    if empty or calls:
+        if (calls != [trait] or log.find("No QTN is detected in") > log.find("FAST3_QTN_DONE")
+                or any(any(cell.strip() for cell in row) for row in rows[1:])):
+            raise ValueError("Fast3 workbook and no-QTN completion do not agree")
+    write_lod_results(args, "fast3_qtn", iter(rows), mid, {
+        "result_status": "NO_QTN" if empty else "TABLE",
         "fit_notes": notes,
         "xlsx": str(xlsx),
         "sheets": {k: max(0, len(v) - 1) for k, v in sheets.items()},

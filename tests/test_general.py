@@ -27,7 +27,7 @@ class GeneralTests(unittest.TestCase):
         self.table.write_text("ID\tRootLength\tMass_BLUP\nS1\t1.2\t2\nS2\tNA\t4\nS3\t3\tNA\n"
                               + "".join(f"S{i}\t{i}\t{i*2}\n" for i in range(4, 17)))
 
-    def create(self, name, selected=None, total=None, panel=None, models=None, bpea=None, prefix="rice946"):
+    def create(self, name, selected=None, total=None, panel=None, models=None, bpea=None, prefix="rice946", plan=None):
         run = self.root / name
         site = self.root / "site.yaml"
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
@@ -36,12 +36,54 @@ class GeneralTests(unittest.TestCase):
         cfg["runtime"]["host_python"] = sys.executable
         cfg["runtime"]["snakemake_bin"] = shutil.which("snakemake") or "snakemake"
         site.write_text(yaml.safe_dump(cfg))
-        args = argparse.Namespace(site=site, table=self.table, traits=selected, study_size=total,
+        args = argparse.Namespace(site=site, table=self.table, traits=selected, study_size=total, study_plan=plan,
                                   panel=panel, bpea=bpea, heritability=None,
                                   vcf=None if panel else self.root / "raw.vcf.gz",
                                   keep_samples=None if panel else self.root / "keep.txt")
         initialize(args, run)
         return run
+
+    def test_plan_is_frozen_separately_from_genome_wide_study_size(self):
+        plan = self.root / "plan.tsv"
+        plan.write_text("Study\tTrait\nGrowth\tMass_BLUP\nGrowth\tRootLength\n")
+        first = self.create("first", ["RootLength"], 40, plan=plan)
+        other = self.create("other", ["Mass_BLUP"], plan=plan)
+        expected = {"name": "Growth", "traits": ["Mass_BLUP", "RootLength"]}
+        for run, count in ((first, 40), (other, 2)):
+            cfg = yaml.safe_load((run / "config/config.yaml").read_text())
+            self.assertEqual(cfg["candidate_plan"], expected)
+            self.assertEqual(cfg["consensus"]["study_wide_n_traits"], count)
+        with self.assertRaises(ValueError):
+            self.create("small", ["Mass_BLUP"], 1, plan=plan)
+        for invalid in ["", "Growth\tRootLength\n", "Growth\tMass_BLUP\nGrowth\tMass_BLUP\n",
+                        "bad/name\tMass_BLUP\n", "One\tMass_BLUP\nTwo\tRootLength\n"]:
+            plan.write_text("Study\tTrait\n" + invalid)
+            with self.assertRaises(ValueError):
+                self.create("bad", ["Mass_BLUP"], plan=plan)
+            self.assertFalse((self.root / "bad").exists())
+
+    def test_input_names_and_ambiguous_sample_id(self):
+        original = self.table.read_text()
+        for text, message in [(original.replace("Mass_BLUP", "X" * 250), "100"),
+                              (original.replace("S2\t", "NA\t"), "sample ID")]:
+            self.table.write_text(text)
+            with self.assertRaisesRegex(ValueError, message):
+                self.create("invalid")
+            self.assertFalse((self.root / "invalid").exists())
+        self.table.write_text(original.replace("S2\t", "0002\t"))
+        run = self.create("short")
+        self.assertIn("\n0002\t", (run / "input/traits.tsv").read_text())
+
+    def test_same_run_cannot_start_a_second_stage_controller(self):
+        import fcntl
+        from unittest.mock import patch
+        run = self.create("race")
+        args = argparse.Namespace(step="04", dry_run=True, local=None)
+        with (run / "config/config.yaml").open("r+") as stream, patch("gwas.subprocess.run") as start:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "controller"):
+                execute(args, run)
+            start.assert_not_called()
 
     def test_isolated_batches(self):
         a = self.create("a")

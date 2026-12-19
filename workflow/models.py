@@ -1,12 +1,27 @@
 """One model contract for batch creation and the step-by-step workflow."""
 import json
+import re
 from pathlib import Path
 
+VERSION = "4.4.0"
 SINGLE_LOCUS = ("rmvp_mlm", "gemma_lmm", "emmax", "emmax_cov")
 MULTI_LOCUS = ("rmvp_farmcpu", "fast3_qtn", "blink", "blupmrllm")
 REQUIRED = {"gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff", "ricepilaf"}
 SUPPORTED = REQUIRED.union(SINGLE_LOCUS, MULTI_LOCUS,
                            {"bpea", "remmax", "fast3_qei", "conditional_lmm", "ldblockshow"})
+
+
+def analysis_tag(cfg):
+    bpea = cfg["models"]["bpea"]
+    tag = str(cfg.get("downstream_tag", "auto")).strip()
+    if tag in ("", "auto"):
+        return "with_bpea" if bpea else "no_bpea"
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", tag):
+        raise ValueError("Invalid downstream_tag")
+    wrong_mode = "no_bpea" if bpea else "with_bpea"
+    if re.search(rf"(^|[_.-]){wrong_mode}($|[_.-])", tag, re.I):
+        raise ValueError("downstream_tag conflicts with use_bpea")
+    return tag
 
 
 def remmax_fit(path):

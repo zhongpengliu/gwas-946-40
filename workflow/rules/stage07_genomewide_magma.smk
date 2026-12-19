@@ -16,9 +16,9 @@ if M_SW.get("magma", True):
             up_kb = int(config["gene_prioritization"]["gene_up_bp"]) // 1000,
             down_kb = int(config["gene_prioritization"]["gene_down_bp"]) // 1000,
         log:
-            f"{LOG_DIR}/stage07/s07_magma_annotate_shared.log",
+            f"{LOG_DIR}/stage07/shared/magma_annotation.log",
         benchmark:
-            f"{BENCH_DIR}/stage07/s07_magma_annotate_shared.tsv",
+            f"{BENCH_DIR}/stage07/shared/magma_annotation.tsv",
         threads: 2
         resources:
             mem_mb = 8000,

@@ -101,6 +101,7 @@ rule s10_ricepilaf_score:
         windows = f"{T_S08}/tier12_windows.tsv",
     output:
         top_genes = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",
+        ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
         done = f"{T_S10}/ricepilaf/ricepilaf.done",
     wildcard_constraints:
         trait = TRAIT_REGEX,
@@ -111,6 +112,7 @@ rule s10_ricepilaf_score:
         alg = config["ricepilaf"]["coexpression_algorithm"],
         msize = config["ricepilaf"]["coexpression_module_size"],
         top_n = config["ricepilaf"]["top_n"],
+        evidence_top_n = config["gene_prioritization"]["dim4_ricepilaf_top_n"],
         outdir = f"{T_S10}/ricepilaf",
     log:
         f"{LOG_DIR}/stage10/s10_ricepilaf_{DOWNSTREAM_TAG}_{{trait}}.log",
@@ -132,6 +134,6 @@ rule s10_ricepilaf_score:
         python {input.impl:q} --workers {threads} \
             --install-dir {params.install_dir} --windows-tsv {input.windows} \
             --network {params.net} --algorithm {params.alg} \
-            --module-size {params.msize} --top-n {params.top_n} \
+            --module-size {params.msize} --top-n {params.top_n} --evidence-top-n {params.evidence_top_n} \
             --out-dir {params.outdir} > {log} 2>&1
         """

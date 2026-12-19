@@ -29,6 +29,55 @@ class CompleteCaseTest(unittest.TestCase):
         return audit.complete_case([], self.tmp, self.kin, self.cov, self.q,
                                    "Chr1__100", "A", "T", x, y)
 
+    def test_verified_bed_lead_in_same_position_and_malformed_windows(self):
+        panel = self.tmp / "panel"
+        ids = [f"S{i}" for i in range(5)]
+        fam = "".join(f"f {sid} 0 0 0 -9\n" for sid in ids)
+        bim = "1 a 0 101 A C\n1 b 0 101 G C\n"
+        # First SNP has A1/A1, missing, heterozygote, A2/A2, A1/A1.
+        bed = bytes((108, 27, 1, 228, 0, 255, 3))
+        def extract(markers=bim, calls=bed, people=fam):
+            panel.with_suffix(".bim").write_text(markers)
+            panel.with_suffix(".bed").write_bytes(calls)
+            panel.with_suffix(".fam").write_text(people)
+            return cond.read_leads(panel, {"a": ("1", 101)}, ids)["a"]
+        lead = extract()
+        self.assertEqual(lead[:2], ("A", "C"))
+        self.assertEqual(lead[2], (2, None, 1, 0, 2))
+        for altered in (bim.replace("1 b", "1 a"), bim.replace("1 a", "1 c"),
+                        bim.replace("101 A", "102 A"), bim.replace(" A C", " A A")):
+            with self.assertRaises(ValueError):
+                extract(markers=altered)
+        for altered in (bed[:-1], b"bad" + bed[3:]):
+            with self.assertRaises(ValueError):
+                extract(calls=altered)
+        with self.assertRaises(ValueError):
+            extract(people=fam.replace("S1", "S2"))
+        with self.assertRaises(ValueError):
+            cond.window_dosage(panel, "a", ("1", 101), ids, lead)
+        extract(markers=bim.replace(" A C", " C A"))
+        with self.assertRaises(ValueError):
+            cond.window_dosage(panel, "a", ("1", 101), ids, lead)
+        extract(calls=bed[:3] + bytes([0]) + bed[4:])
+        with self.assertRaises(ValueError):
+            cond.window_dosage(panel, "a", ("1", 101), ids, lead)
+        extract()
+        self.assertEqual(cond.window_dosage(panel, "a", ("1", 101), ids, lead), lead[2])
+
+    def test_conditional_zero_p_is_preserved_and_invalid_p_rejected(self):
+        path = self.tmp / "assoc"
+        records = "rs\tps\tp_wald\nlead\t10\t-nan\nstrong\t20\t0\nweak\t30\t0.8\n"
+        path.write_text(records)
+        self.assertEqual(cond.parse_gemma_assoc(path, "lead", 1, 50),
+                         (2, 2, 2, "strong", 1e-300, "strong", 1e-300))
+        for bad in ("1.5", "-0.4", "not-a-number", "inf"):
+            path.write_text(records.replace("0.8", bad))
+            with self.assertRaises(ValueError):
+                cond.parse_gemma_assoc(path, "lead", 1, 50)
+        qtls = [dict(CHR="1", QTL_ID="q", Start=1, End=50)]
+        path.write_text("SNP\tCHR\tBP\tP\tMODEL\nx\t1\t10\t0\tgemma_lmm\ny\t1\t20\t0.8\tgemma_lmm\n")
+        self.assertEqual(cond.load_gemma_baseline(path, qtls, 0)["q"], ("x", 1e-300))
+
     def test_conditional_baseline_is_always_gemma(self):
         path = self.tmp / "baseline.tsv"
         qtls = [dict(CHR="1", QTL_ID="q", Start=1, End=50)]

@@ -162,6 +162,7 @@ rule s04_gemma_trait:
 rule s04_rmvp_prepare:
     input:
         impl = f"{SCRIPTS}/stage04/prepare_rmvp.R",
+        trait_reader = f"{SCRIPTS}/rmvp_traits.R",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
         phe = f"{S02_OUT}/traits.clean.tsv",
         q_rmvp = f"{S03_OUT}/covariates/q_rmvp.tsv",

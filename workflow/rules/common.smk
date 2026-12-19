@@ -4,7 +4,7 @@ import re
 import sys
 
 sys.path.insert(0, config["project_dir"])
-from workflow.models import SINGLE_LOCUS, MULTI_LOCUS
+from workflow.models import SINGLE_LOCUS, MULTI_LOCUS, analysis_tag
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 
 PROJ = config["project_dir"]
@@ -41,14 +41,7 @@ S10_SNPEFF_DB = f"{OUT}/Stage10_SnpEff_DB"
 M_SW = config["models"]
 USE_BPEA = M_SW["bpea"]
 
-_raw_tag = str(config.get("downstream_tag", "auto")).strip()
-DOWNSTREAM_TAG = ("with_bpea" if USE_BPEA else "no_bpea") if _raw_tag in ("", "auto") else _raw_tag
-
-if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", DOWNSTREAM_TAG):
-    raise ValueError("Invalid downstream_tag")
-_wrong_mode = "no_bpea" if USE_BPEA else "with_bpea"
-if re.search(rf"(^|[_.-]){_wrong_mode}($|[_.-])", DOWNSTREAM_TAG, re.I):
-    raise ValueError("downstream_tag conflicts with use_bpea")
+DOWNSTREAM_TAG = analysis_tag(config)
 
 # Per-trait output directories (Stages 05-07 shared; Stages 08-12 isolated by DOWNSTREAM_TAG)
 T_BASE = f"{OUT}/traits/{{trait}}"

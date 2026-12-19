@@ -52,43 +52,54 @@ def fmt_p(v):
     return f"{v:.4e}" if v is not None else "NA"
 
 
-def extract_snp_dosage_plink(bfile: str, snp: str, fam_iids: list[str], tmpd: Path, sif: str, bind: str):
-    """Extract clean genotype dosage (0/1/2) & missing indicator from PLINK bfile (guaranteed SNP ID alignment)."""
-    outp = tmpd / "lead_dos"
-    cmd = [
-        "singularity", "exec", "-B", bind, sif, "plink",
-        "--threads", "1", "--bfile", bfile, "--snp", snp, "--recode", "A",
-        "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
-        "--out", str(outp),
-    ]
-    proc = subprocess.run(cmd, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    raw_p = Path(str(outp) + ".raw")
-    if proc.returncode != 0 or not raw_p.is_file():
-        return None, None
-    gt_dos, gt_miss = {}, {}
-    with raw_p.open(encoding="utf-8") as fh:
-        hdr = fh.readline().split()
-        if len(hdr) < 7:
-            return None, None
-        for line in fh:
-            ps = line.split()
-            if len(ps) < 7:
+def read_leads(prefix, positions, ids):
+    """Read A1 copies directly from SNP-major BED. A position alone never identifies a SNP."""
+    with open(f"{prefix}.fam", encoding="utf-8") as stream:
+        fam = [line.split() for line in stream]
+    if (not ids or len(set(ids)) != len(ids) or any(len(r) != 6 for r in fam)
+            or [r[1] for r in fam] != ids):
+        raise ValueError(f"Invalid or reordered FAM: {prefix}")
+    stride = (len(ids) + 3) // 4
+    bed = Path(f"{prefix}.bed")
+    found = {}
+    count = 0
+    with open(f"{prefix}.bim", encoding="utf-8") as bim, bed.open("rb") as data:
+        if data.read(3) != bytes((108, 27, 1)):
+            raise ValueError(f"Expected SNP-major PLINK BED: {bed}")
+        for count, line in enumerate(bim, 1):
+            chrom, snp, _, bp, a1, a2 = line.split()
+            if snp not in positions:
                 continue
-            iid, val = ps[1], ps[6]
-            if val == "NA":
-                gt_dos[iid], gt_miss[iid] = 0.0, 1.0
-            else:
-                try:
-                    gt_dos[iid], gt_miss[iid] = float(val), 0.0
-                except Exception:
-                    gt_dos[iid], gt_miss[iid] = 0.0, 1.0
-    if not gt_dos:
-        return None, None
-    # Fill any fam sample absent from .raw as missing
-    for iid in fam_iids:
-        if iid not in gt_dos:
-            gt_dos[iid], gt_miss[iid] = 0.0, 1.0
-    return gt_dos, gt_miss
+            coordinate = (chrom.lower().removeprefix("chr"), int(bp))
+            if snp in found or positions[snp] != coordinate or a1 == a2 or not {a1, a2} <= set("ACGT"):
+                raise ValueError(f"Ambiguous or inconsistent lead: {snp} in {prefix}")
+            data.seek(3 + (count - 1) * stride)
+            block = data.read(stride)
+            if len(block) != stride:
+                raise ValueError(f"Truncated BED: {bed}")
+            # PLINK codes 00=A1/A1, 01=missing, 10=heterozygous, 11=A2/A2.
+            dosage = tuple((2, None, 1, 0)[(block[i // 4] >> (2 * (i % 4))) & 3] for i in range(len(ids)))
+            found[snp] = (a1, a2, dosage)
+    if bed.stat().st_size != 3 + stride * count or found.keys() != positions.keys():
+        raise ValueError(f"Invalid BED dimensions or missing lead: {prefix}")
+    return found
+
+
+def window_dosage(prefix, snp, coordinate, ids, reference):
+    record = read_leads(prefix, {snp: coordinate}, ids)[snp]
+    if record != reference:
+        raise ValueError(f"Window and full panel alleles or calls disagree for {snp}")
+    return record[2]
+
+
+def gemma_p(value):
+    """Apply the same floor as Stage 04, excluding GEMMA's non-estimable rows."""
+    if value.lower() in ("na", "nan", "-nan", "+nan"):
+        return None
+    p = float(value)
+    if not 0 <= p <= 1:
+        raise ValueError(f"Invalid GEMMA P: {value}")
+    return max(p, 1e-300)
 
 
 def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int) -> dict[str, tuple[str, float | None]]:
@@ -113,11 +124,12 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
             ch = str(row.get("CHR", "")).replace("Chr", "").replace("chr", "")
             if ch not in by_chr:
                 continue
-            bp = safe_float(row.get("BP"))
-            pv = safe_float(row.get("P"))
-            if bp is None or pv is None or pv <= 0:
+            if None in row or None in row.values():
+                raise ValueError(f"Malformed GEMMA baseline at line {rd.line_num}")
+            pv = gemma_p(row["P"])
+            if pv is None:
                 continue
-            bp_i = int(bp)
+            bp_i = int(row["BP"])
             snp = row.get("SNP", "NA")
             for qid, st, en in by_chr[ch]:
                 if st <= bp_i <= en:
@@ -140,11 +152,15 @@ def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: in
     loc_top, loc_p = "NA", None
     chr_top, chr_p = "NA", None
     with assoc.open(encoding="utf-8") as af:
-        for row in csv.DictReader(af, delimiter="\t"):
-            rs = row.get("rs", "")
-            pv = safe_float(row.get("p_wald"))
-            ps = safe_float(row.get("ps"))
-            if pv is None or pv <= 0:
+        reader = csv.DictReader(af, delimiter="\t")
+        if not {"rs", "ps", "p_wald"} <= set(reader.fieldnames or []):
+            raise ValueError(f"Incomplete conditional GEMMA header: {assoc}")
+        for row in reader:
+            if None in row or None in row.values() or not row["rs"].strip():
+                raise ValueError(f"Malformed GEMMA result at line {reader.line_num}")
+            rs, ps = row["rs"], int(row["ps"])
+            pv = gemma_p(row["p_wald"])
+            if pv is None:
                 continue
             n_total += 1
             if rs == exclude_snp:
@@ -152,12 +168,10 @@ def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: in
             n_other += 1
             if chr_p is None or pv < chr_p:
                 chr_p, chr_top = pv, rs
-            if ps is not None:
-                bp_i = int(ps)
-                if local_lo <= bp_i <= local_hi:
-                    n_local += 1
-                    if loc_p is None or pv < loc_p:
-                        loc_p, loc_top = pv, rs
+            if local_lo <= ps <= local_hi:
+                n_local += 1
+                if loc_p is None or pv < loc_p:
+                    loc_p, loc_top = pv, rs
     return n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p
 
 
@@ -233,6 +247,10 @@ def main():
     if any(safe_float(values[i]) is None for i in pheno_ok_idx):
         raise ValueError("Expected finite GEMMA measurements or NA")
 
+    positions = {q["Rep_SNP"]: (q["CHR"].lower().removeprefix("chr"), int(q["Rep_BP"])) for q in targets}
+    if len(positions) != len(targets) or len({q["QTL_ID"] for q in targets}) != len(targets):
+        raise ValueError("Duplicate conditional QTL or lead")
+    panel = read_leads(args.bfile, positions, fam_iids)
     gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad)
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
     has_dp = has_format_dp(prefix, args.raw_vcf) if anchors else False
@@ -270,36 +288,10 @@ def main():
                     f"{fmt_p(base_gemma_p)}\t0\tNA\tNA\tNA\tNA\tFAILED_PLINK_WIN\tConditional_Failed_DoNotInterpret\n"
                 )
                 return checks, n_ok, n_fail
-            # Keep the window FAM intact. The response, kinship and PCs are positional.
-            window_fam = c_bfile.with_suffix(".fam").read_text().splitlines()
-            if [line.split()[1] for line in window_fam] != fam_iids:
-                raise ValueError(f"{qid}: PLINK window sample order differs from the full FAM")
-
-            # Extract clean genotype dosage from local window PLINK bfile (fallback to full bfile / raw VCF)
-            gt_dos, gt_miss = extract_snp_dosage_plink(str(c_bfile), snp, fam_iids, tmpd, args.sif, args.bind)
-            if gt_dos is None:
-                gt_dos, gt_miss = extract_snp_dosage_plink(args.bfile, snp, fam_iids, tmpd, args.sif, args.bind)
-            if gt_dos is None:
-                s_csv = ",".join(fam_iids)
-                res = subprocess.run(
-                    ["singularity", "exec", "-B", args.bind, args.sif, "bcftools", "query",
-                     "-s", s_csv, "-r", f"Chr{ch}:{q['Rep_BP']}-{q['Rep_BP']}", "-f", "[%SAMPLE\t%GT\n]", args.raw_vcf],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
-                )
-                gt_dos, gt_miss = {}, {}
-                for line in res.stdout.splitlines():
-                    ps = line.split("\t")
-                    if len(ps) < 2:
-                        continue
-                    gt = ps[1]
-                    if gt in ("0/0", "0|0"): gt_dos[ps[0]], gt_miss[ps[0]] = 0.0, 0.0
-                    elif gt in ("0/1", "1/0", "0|1", "1|0"): gt_dos[ps[0]], gt_miss[ps[0]] = 1.0, 0.0
-                    elif gt in ("1/1", "1|1"): gt_dos[ps[0]], gt_miss[ps[0]] = 2.0, 0.0
-                    else: gt_dos[ps[0]], gt_miss[ps[0]] = 0.0, 1.0
-
-            dos_pheno = [gt_dos.get(fam_iids[i], 0.0) for i in pheno_ok_idx]
-            miss_pheno = [gt_miss.get(fam_iids[i], 1.0) for i in pheno_ok_idx]
-            if len(set(dos_pheno)) < 2:
+            # The window, K, covariates and response must refer to the same ordered samples.
+            dosage = window_dosage(c_bfile, snp, positions[snp], fam_iids, panel[snp])
+            called = {dosage[i] for i in pheno_ok_idx if dosage[i] is not None}
+            if len(called) < 2:
                 n_fail += 1
                 checks.append(
                     f"Lead_SNP_Conditional\t{qid}\t{tier}\tChr{ch}\t{snp}\t{q['Min_P']}\t"
@@ -307,17 +299,15 @@ def main():
                 )
                 return checks, n_ok, n_fail
 
-            # CRITICAL: only include missingness indicator when strictly polymorphic among phenotyped samples!
-            # Including an all-0 missingness column for 0%-missing lead SNPs makes GEMMA's covariate matrix singular!
-            include_miss_col = len(set(miss_pheno)) >= 2
-
+            # A constant missingness column would make the covariate matrix singular.
+            include_missing = any(dosage[i] is None for i in pheno_ok_idx)
             cov_p = tmpd / "cov_cond.txt"
             with cov_p.open("w", encoding="utf-8") as cf:
-                for i, iid in enumerate(fam_iids):
-                    extra = [str(gt_dos.get(iid, 0.0))]
-                    if include_miss_col:
-                        extra.append(str(gt_miss.get(iid, 1.0)))
-                    cf.write("\t".join(base_cov[i] + extra) + "\n")
+                for covariates, value in zip(base_cov, dosage):
+                    extra = [str(float(value or 0))]
+                    if include_missing:
+                        extra.append(str(float(value is None)))
+                    cf.write("\t".join(covariates + extra) + "\n")
 
             g_proc = run_gemma(c_bfile, args, cov_p, gemma_miss, len(pheno_ok_idx), "cond")
             assoc = tmpd / "cond.assoc.txt"

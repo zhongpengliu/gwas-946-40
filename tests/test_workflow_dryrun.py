@@ -17,6 +17,8 @@ class TestWorkflowDryRun(unittest.TestCase):
 
         config = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
         config["traits"].update(gwas_traits=[f"Trait_{i}" for i in range(n)], primary_trait="Trait_0")
+        if n > 4:
+            config["traits"]["gwas_traits"][1] = "annotate_shared"
         if n >= 4:
             config["traits"]["gwas_traits"][-3:] = ["X", "cov_X", "prep"]
         config["input"]["traits_table"] = "traits.tsv"
@@ -115,6 +117,14 @@ class TestWorkflowDryRun(unittest.TestCase):
                             for suffix in ("log", "tsv"):
                                 self.assertIn(f"s04_{stem}.{suffix}", plan.stdout + plan.stderr)
                                 self.assertIn(f"s04_plot_{stem}.{suffix}", plan.stdout + plan.stderr)
+                if index == 7 and n > 4:
+                    plan = subprocess.run([SNAKEMAKE, "-s", str(ROOT / "workflow/step.smk"), "selected_step",
+                                           "--dry-run", "--cores", "2", "--config", "step=s07"],
+                                          cwd=directory, text=True, capture_output=True, timeout=60)
+                    self.assertEqual(plan.returncode, 0, plan.stderr)
+                    for suffix in ("log", "tsv"):
+                        self.assertIn(f"stage07/s07_magma_annotate_shared.{suffix}", plan.stdout + plan.stderr)
+                        self.assertIn(f"stage07/shared/magma_annotation.{suffix}", plan.stdout + plan.stderr)
                 if index == 6:
                     self.assertEqual(sum(p.endswith("/bpea/qtl.intervals.tsv") for p in files), n if bpea else 0)
                 if index in (7, 8, 9, 10, 11, 12):

@@ -35,6 +35,8 @@ def main():
     with open(args.keep_samples, encoding="utf-8") as fh:
         for line in fh:
             sid = line.strip().split()[0] if line.strip() else ""
+            if sid == "NA":
+                raise SystemExit("Ambiguous sample ID NA in keep list")
             if sid in seen:
                 raise SystemExit(f"Duplicate keep-list sample: {sid!r}")
             if sid:

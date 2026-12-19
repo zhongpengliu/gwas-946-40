@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import gzip
+import math
 import shutil
 import subprocess
 import tempfile
@@ -38,13 +39,48 @@ def run_one_chrom(spec):
     if subpop:
         cmd.extend(["-SubPop", subpop])
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f"[PopLDdecay] {chrom} finished", flush=True)
     chr_vcf.unlink(missing_ok=True)
     return Path(f"{out_pre}.stat.gz")
 
 
+HEADER = "#Dist\tMean_r^2\tMean_D'\tSum_r^2\tSum_D'\tNumberPairs"
+
+
+def read_stat(path, max_kb):
+    """PopLDdecay prints means and sums to four decimal places."""
+    previous = 0
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        if stream.readline().split() != HEADER.split():
+            raise ValueError(f"Invalid PopLDdecay header: {path}")
+        for line_no, line in enumerate(stream, 2):
+            fields = line.split()
+            try:
+                distance, mean, d_mean, total, d_total, count = fields
+                distance, count = int(distance), int(count)
+                if not previous < distance <= max_kb * 1000 or count <= 0:
+                    raise ValueError("Invalid distance or pair count")
+                pairs = [(mean, total)]
+                if (d_mean, d_total) != ("NA", "NA"):
+                    pairs.append((d_mean, d_total))
+                for avg, summed in pairs:
+                    avg, summed = float(avg), float(summed)
+                    if not (0 <= avg <= 1 and 0 <= summed <= count and
+                            math.isclose(avg, summed / count, abs_tol=.00010001)):
+                        raise ValueError("Inconsistent LD mean, sum or count")
+            except ValueError as exc:
+                raise ValueError(f"Invalid LD data in {path} line {line_no}: {line.strip()}") from exc
+            previous = distance
+            yield distance, float(total), count
+    if not previous:
+        raise ValueError(f"No LD pairs in {path}")
+
+
 def main():
     args = parse_args()
+    if args.threads < 1 or args.max_dist < 1 or len(set(args.chroms)) != len(args.chroms):
+        raise ValueError("Expected unique chromosomes, positive threads and distance")
+    if Path(args.out_stat_gz).exists():
+        raise FileExistsError(args.out_stat_gz)
     Path(args.tmpdir).mkdir(parents=True, exist_ok=True)
     work_dir = tempfile.mkdtemp(prefix="popld_", dir=args.tmpdir)
     try:
@@ -55,22 +91,16 @@ def main():
             stat_files = list(pool.map(run_one_chrom, specs))
         sum_r2 = defaultdict(float)
         num_pairs = defaultdict(int)
-        for sf in stat_files:
-            with gzip.open(sf, "rt", encoding="utf-8") as fh:
-                for line in fh:
-                    if not line or line.startswith("#"):
-                        continue
-                    parts = line.split()
-                    if len(parts) < 6:
-                        continue
-                    d = int(parts[0])
-                    sum_r2[d] += float(parts[3])
-                    num_pairs[d] += int(parts[5])
+        for chrom, sf in zip(args.chroms, stat_files):
+            for distance, total, count in read_stat(sf, args.max_dist):
+                sum_r2[distance] += total
+                num_pairs[distance] += count
+            print(f"[PopLDdecay] {chrom} validated", flush=True)
         out_path = Path(args.out_stat_gz)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_out = Path(str(out_path) + ".tmp.gz")
         with gzip.open(tmp_out, "wt", encoding="utf-8") as out:
-            out.write("#Dist\tMean_r^2\tMean_D'\tSum_r^2\tSum_D'\tNumberPairs\n")
+            out.write(HEADER + "\n")
             for d in sorted(num_pairs):
                 cnt = num_pairs[d]
                 if cnt > 0:

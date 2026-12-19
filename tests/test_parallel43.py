@@ -29,7 +29,11 @@ class BatchModes(unittest.TestCase):
                 cfg = yaml.safe_load((root/label/"config/config.yaml").read_text())
                 self.assertEqual(cfg["magma"]["mode"], mode)
                 self.assertEqual(cfg["slurm"]["max_threads"], 12)
-                self.assertNotIn("_v420", str(cfg["runtime"]))
+                self.assertEqual(cfg["pipeline_version"], "4.4.0")
+                for section in ("input", "runtime"):
+                    for path in cfg[section].values():
+                        if "rice_gwas_resources_" in path:
+                            self.assertIn("/rice_gwas_resources_v440/", path)
             args.magma_mode = "unknown"
             with self.assertRaisesRegex(ValueError, "magma.mode"):
                 initialize(args, root/"invalid")
@@ -234,7 +238,7 @@ class RicePilafTests(unittest.TestCase):
                 "    assert not Path('static/temp').is_symlink()\n"
                 "    Path('static/temp').mkdir(exist_ok=True)\n"
                 "    Path('static/temp/private').touch()\n"
-                "    return pd.DataFrame({'Gene':['ref',genes[0]],'score':[1,3]})\n")
+                "    return pd.DataFrame({'Gene':['ref',genes[0],'zzz'],'score':[3,3,1]})\n")
             table = root / "windows"
             table.write_text("name\tQTL_ID\tchrom\tstart\tend\n"
                              "z\tq2\t12\t20\t40\na\tq1\t2\t30\t31\n")
@@ -243,11 +247,17 @@ class RicePilafTests(unittest.TestCase):
             for workers in ("1", "2"):
                 subprocess.run(command + ["--workers", workers, "--out-dir", root / workers],
                                check=True, cwd=root, capture_output=True, timeout=90)
-            for path in ("by_interval/z.tsv", "by_interval/a.tsv", "ricepilaf_top_genes.tsv"):
+            for path in ("by_interval/z.tsv", "by_interval/a.tsv", "ricepilaf_top_genes.tsv", "ricepilaf_boundary_ties.tsv"):
                 self.assertEqual((root / "1" / path).read_bytes(), (root / "2" / path).read_bytes())
             lines = (root / "2/ricepilaf_top_genes.tsv").read_text().splitlines()
             self.assertTrue(lines[1].startswith("z\tq2\tChr12:20-40\t1\tChr12:20-40\t3"))
             self.assertTrue(lines[2].startswith("a\tq1\tChr02:30-31"))
+            with (root / "2/ricepilaf_boundary_ties.tsv").open() as stream:
+                ties = list(csv.DictReader(stream, delimiter="\t"))
+            self.assertEqual([(row["Gene"], row["Selected"]) for row in ties],
+                             [("Chr12:20-40", "Yes"), ("ref", "No"), ("Chr02:30-31", "Yes"), ("ref", "No")])
+            again = subprocess.run(command + ["--out-dir", root / "2"], cwd=root, capture_output=True)
+            self.assertNotEqual(again.returncode, 0)
             self.assertFalse((install / "static/temp").exists())
             for defect in ("a\tq1\t1\t70\t80", "bad\tq3\t13\t80\t81"):
                 target = root / defect.split("\t")[0]

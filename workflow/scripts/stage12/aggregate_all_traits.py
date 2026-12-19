@@ -6,12 +6,18 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, table
+from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--traits-dir", required=True)
+    p.add_argument("--config", type=Path)
     p.add_argument("--traits-csv", required=True)
     p.add_argument("--downstream-tag", default="")
     p.add_argument("--out-qtl", required=True)
@@ -28,47 +34,51 @@ def main():
     traits = [t.strip() for t in args.traits_csv.split(",") if t.strip()]
     if not traits or len(set(traits)) != len(traits):
         raise ValueError("Expected a nonempty list of unique traits")
-    tdir = Path(args.traits_dir)
+    tdir = Path(args.traits_dir).resolve()
+    cfg, identity = batch_settings(args.config or tdir.parent.parent / "config/config.yaml")
+    if (traits != identity["batch_traits"] or args.downstream_tag != identity["downstream_tag"]
+            or Path(cfg.get("output_dir", tdir.parent)).resolve() != tdir.parent):
+        raise ValueError("Stage 12 paths, traits or tag do not match the selected batch")
+    preflight = read_preflight(cfg.get("env_versions_file"), identity["config_sha256"], identity["use_bpea"])
+    panel = Path(cfg["panel_dir"]) if "output_dir" in cfg and "panel_dir" in cfg else tdir.parent
+    qc = json.loads((panel / "Stage01_GenotypeQC/qc_metrics.json").read_text())
+    scans = read_single_locus(tdir.parent / "Stage04_SingleLocus_LMM/gwas_lambda_qc.tsv", cfg, qc["n_snps_M"])
+    identity.update(qc_metrics=qc, env_versions=preflight)
+    if "output_dir" in cfg:
+        identity["phenotype_audit"] = json.loads((tdir.parent / "Stage02_Phenotype/phenotype_audit.json").read_text())
 
     all_qtl_rows = []
     qtl_hdr = None
     summary_rows = []
 
     def read_trait(tr):
-        rows = []
         s12 = tdir / tr / args.downstream_tag / "Stage12_Final_Delivery"
         m_file = s12 / "Master_QTL_Consensus_with_Genes.tsv"
         g_file = s12 / "Top_Candidate_Genes_Per_QTL.tsv"
         r_file = s12 / "Final_Integrated_GWAS_Report.md"
         manifest = json.loads((s12 / "run_manifest.json").read_text(encoding="utf-8"))
-        if manifest["trait"] != tr or manifest["downstream_tag"] != args.downstream_tag:
-            raise ValueError(f"Trait or analysis tag mismatch: {s12}")
-
-        for required in (m_file, g_file, r_file):
-            if not required.is_file():
-                raise FileNotFoundError(required)
-        t1 = t2 = t3 = 0
-        with m_file.open(newline="", encoding="utf-8") as fh:
-            rd = csv.DictReader(fh, delimiter="\t")
-            if not {"Regional_Tier", "Model_Lead_r2", "Evidence_Tier", "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"}.issubset(rd.fieldnames or []):
-                raise ValueError(f"Outdated QTL summary: {m_file}")
-            header = ["Trait", *rd.fieldnames]
-            for row in rd:
-                tier = row.get("Evidence_Tier", "")
-                if tier == "Tier 1":
-                    t1 += 1
-                elif tier == "Tier 2":
-                    t2 += 1
-                elif tier == "Tier 3":
-                    t3 += 1
-                else:
-                    raise ValueError(f"Unknown QTL tier {tier!r} in {m_file}")
-                row_out = {"Trait": tr}
-                row_out.update(row)
-                rows.append(row_out)
-
-        with g_file.open(newline="", encoding="utf-8") as fh:
-            n_top_genes = sum(1 for _ in csv.DictReader(fh, delimiter="\t"))
+        if not r_file.is_file() or r_file.stat().st_size == 0:
+            raise ValueError(f"Missing or empty report: {r_file}")
+        fields, master = table(m_file, ["QTL_ID", "Regional_Tier", "Model_Lead_r2", "Evidence_Tier",
+                                        "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"])
+        if "Trait" in fields:
+            raise ValueError(f"Unexpected pre-merged master: {m_file}")
+        _, genes = table(g_file, ["QTL_ID", "Gene_ID"])
+        counts = delivery_counts(master, genes)
+        expected = dict(identity, trait=tr, single_locus_qc=scans[tr], **counts)
+        for key, value in expected.items():
+            if key not in manifest or manifest[key] != value:
+                raise ValueError(f"Stage 12 {key} mismatch: {s12}")
+        t1, t2, t3 = counts["qtl_tier_counts"].values()
+        header = ["Trait", *fields]
+        rows = [{"Trait": tr, **row} for row in master]
+        warnings, model_values = [], {}
+        for model, record in scans[tr].items():
+            flags = [record[key] for key in ("Count_Match", "Lambda_Gate") if record[key] != "PASS"]
+            if flags:
+                warnings.append(f"{model} {','.join(flags)}")
+            for key in ("N_SNPs_Tested", "N_Invalid", "Lambda_GC", "Count_Match", "Lambda_Gate"):
+                model_values[f"{model}_{key}"] = record[key]
 
         summary = {
             "Trait": tr,
@@ -76,7 +86,11 @@ def main():
             "Tier2_QTLs": t2,
             "Tier3_QTLs": t3,
             "Total_QTLs": t1 + t2 + t3,
-            "Top_Candidate_Genes": n_top_genes,
+            "Top_Candidate_Genes": len(genes),
+            "Single_Locus_Warnings": " | ".join(warnings) or "NONE",
+            **model_values,
+            "Fast3_Result": manifest["fast3_result"],
+            "RicePilaf_Tied_Windows": len({r["name"] for r in manifest["ricepilaf_boundary_ties"]}),
             "REMMAX_Fit": manifest["remmax_variance_fit"],
             "BLUPmrMLM_Fit": manifest["blup_variance_fit"],
             "Fast3_Notes": ",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",

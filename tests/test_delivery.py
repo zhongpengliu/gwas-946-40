@@ -122,7 +122,7 @@ class TestDelivery(unittest.TestCase):
         p = self.d / "fast3.json"
         args = Namespace(fast3_audit=p, blup_audit="", remmax_audit="")
         for reason in ("H2_DEFAULTED", "GAMMA_NONFINITE"):
-            record = dict(model="fast3_qtn", fit_notes=[reason], n_sig=1)
+            record = dict(model="fast3_qtn", fit_notes=[reason], n_sig=1, result_status="TABLE")
             p.write_text(json.dumps(record))
             with self.assertRaisesRegex(ValueError, "diagnostic-only"):
                 model_diagnostics(args, switches)
@@ -151,7 +151,8 @@ class TestDelivery(unittest.TestCase):
                                   "SIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\tVARIANCE_FIT\n")
         (d / "remmax.json").write_text(json.dumps(dict(model="remmax_aa", variance_fit="NOT_CONVERGED",
                                                        n_prefiltered_pairs=0)))
-        (d / "fast3.json").write_text(json.dumps(dict(model="fast3_qtn", fit_notes=["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])))
+        (d / "fast3.json").write_text(json.dumps(dict(model="fast3_qtn", result_status="NO_QTN", n_sig=0,
+                                                       fit_notes=["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])))
         (d / "blup.json").write_text(json.dumps(dict(model="blupmrllm", variance_fit="CONVERGED")))
         self.call("stage08/build_qtl_consensus.py", "--config", self.cfg, "--qc-json", qc,
                   "--remmax", "pairs", "--remmax-audit", "remmax.json",
@@ -164,8 +165,13 @@ class TestDelivery(unittest.TestCase):
             "heritability_by_trait": {t: 0.6 for t in self.traits},
             "phenotype_qc_by_trait": {t: {"n_valid": 100, "H2_status": "LEGACY_UNVERIFIED"}
                                       for t in self.traits}}))
-        (d / "lambda").write_text("Trait\tModel\tCount_Match\tLambda_Gate(0.85-1.15)\n" +
-                                 "".join(f"{t}\tgemma_lmm\tPASS\tPASS\n" for t in self.traits))
+        (d / "lambda").write_text(
+            "Trait\tModel\tCount_Match\tLambda_Gate(0.85-1.15)\tLambda_GC\tN_SNPs_Tested\t"
+            "Expected_M\tExpected_Tested_M\tN_Raw\tN_Invalid\n" +
+            "".join(f"{t}\t{model}\tPASS\tPASS\t1.01\t1000000\t1000000\t1000000\t1000000\t0\n"
+                    for t in self.traits for model in ("rmvp_mlm", "emmax", "emmax_cov")) +
+            "".join(f"{t}\tgemma_lmm\tWARN_COUNT\tWARN_LAMBDA\t1.34\t999985\t1000000\t999990\t999990\t5\n"
+                    for t in self.traits))
         (out / "Stage04_SingleLocus_LMM").mkdir()
         shutil.copy(d / "lambda", out / "Stage04_SingleLocus_LMM/gwas_lambda_qc.tsv")
         (d / "strat").write_text("QTL_ID\tGene_ID\tSubpop_Stratum\n")
@@ -173,6 +179,9 @@ class TestDelivery(unittest.TestCase):
         (d / "cond").write_text("Status\nFAILED_GEMMA\n")
         (d / "genes").write_text("QTL_ID\tGene_ID\tKnown_Symbol\tEvidence_Dimensions_Met\tMax_PIP\tN_High_Mod\tCHR\tStart\tEnd\tIn_CS\tCS_Coverage\n"
                                  f"{qid}\tG\t-\t2\t0.5\t1\t1\t190000\t210000\tYes\t0.9\n")
+        (d / "ties.tsv").write_text("name\tQTL_ID\tinterval\trank\tGene\tcombined_score\tCutoff\tSelected\n"
+                                    f"w\t{qid}\tChr01:1-400000\t3\tG3\t7\t3\tYes\n"
+                                    f"w\t{qid}\tChr01:1-400000\t4\tG4\t7\t3\tNo\n")
         for t in self.traits:
             base = out / "traits" / t / "no_bpea"
             s12 = base / "Stage12_Final_Delivery"
@@ -187,7 +196,8 @@ class TestDelivery(unittest.TestCase):
                       "--blup-audit", "blup.json",
                       "--trait", t, "--downstream-tag", "no_bpea", "--use-bpea", "false", "--master-qtl",
                       "master", "--top-genes", "genes", "--strat-haps", "strat", "--qc-json", qc,
-                      "--pheno-json", "ph", "--lambda-qc", "lambda", "--out-master", master,
+                      "--pheno-json", "ph", "--lambda-qc", "lambda", "--ricepilaf-ties", "ties.tsv",
+                      "--out-master", master,
                       "--out-top", s12 / "Top_Candidate_Genes_Per_QTL.tsv", "--out-strat",
                       s12 / "Top_Gene_Haplotypes_Stratified.tsv", "--out-manifest", s12 / "run_manifest.json")
             report = s12 / "Final_Integrated_GWAS_Report.md"
@@ -199,11 +209,18 @@ class TestDelivery(unittest.TestCase):
             self.assertIn("GAMMA_ITERATION_LIMIT", report.read_text())
             self.assertIn("GAMMA_CV_NONFINITE", report.read_text())
             self.assertIn("初筛 P 值", report.read_text())
+            self.assertIn("G3", report.read_text())
+            self.assertIn("G4", report.read_text())
             mf = json.loads((s12 / "run_manifest.json").read_text())
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
             self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])
-            self.assertEqual(mf["pipeline_version"], "4.3.0")
+            self.assertEqual(mf["pipeline_version"], "4.4.0")
+            self.assertEqual(mf["fast3_result"], "NO_QTN")
+            self.assertEqual(mf["single_locus_qc"]["gemma_lmm"]["N_Invalid"], 5)
+            self.assertEqual(mf["n_top_genes"], 1)
+            for value in ("WARN_COUNT", "WARN_LAMBDA", "999985", "1.34", "NO_QTN"):
+                self.assertIn(value, report.read_text())
             self.assertEqual(mf["magma_source_model"], "gemma_lmm")
             self.assertEqual(mf["susie_source_model"], "rmvp_mlm")
             self.assertEqual(mf["susie_coverage"], .9)
@@ -211,7 +228,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
             for value in ("90%", "MAGMA 使用 gemma_lmm", "批次随机种子为 `77`", "面板随机种子为 `2026`"):
                 self.assertIn(value, report.read_text())
-            self.assertIn("v4.3.0", report.read_text())
+            self.assertIn("v4.4.0", report.read_text())
             self.assertIn("计划性状数为 2", report.read_text())
             self.assertNotIn("MAF >= 0.05", report.read_text())
             self.assertNotIn("bpea", mf["enabled_models"])
@@ -230,6 +247,25 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(summary["REMMAX_Fit"], "NOT_CONVERGED")
             self.assertEqual(summary["BLUPmrMLM_Fit"], "CONVERGED")
             self.assertEqual(summary["Fast3_Notes"], "GAMMA_ITERATION_LIMIT,GAMMA_CV_NONFINITE")
+            self.assertEqual(summary["RicePilaf_Tied_Windows"], "1")
+            self.assertEqual(summary["gemma_lmm_N_Invalid"], "5")
+            self.assertEqual(summary["gemma_lmm_Lambda_GC"], "1.34")
+            self.assertIn("WARN_LAMBDA", summary["Single_Locus_Warnings"])
+        # Mixing files from two batches or dropping an entire QTL must fail before writing.
+        mf_path = s12 / "run_manifest.json"
+        original = json.loads(mf_path.read_text())
+        for field, bad in [("config_path", "/different"), ("study_wide_n_traits", 40),
+                           ("config_sha256", "3" * 64), ("effective_config_sha256", "8" * 64),
+                           ("qtl_tier_counts", {"Tier 1": 5, "Tier 2": 0, "Tier 3": 0}),
+                           ("n_top_genes", 0), ("enabled_models", []), ("single_locus_qc", {})]:
+            mf_path.write_text(json.dumps(dict(original, **{field: bad})))
+            result = subprocess.run([sys.executable, SCRIPTS / "stage12/aggregate_all_traits.py",
+                "--traits-dir", out / "traits", "--traits-csv", ",".join(self.traits),
+                "--downstream-tag", "no_bpea", "--out-qtl", out / "bad.tsv", "--out-summary", out / "bad2.tsv"],
+                cwd=d, capture_output=True)
+            self.assertNotEqual(result.returncode, 0, field)
+            self.assertFalse((out / "bad.tsv").exists())
+        mf_path.write_text(json.dumps(original))
         robust = out / "AllTraits_Tier_Robustness.no_bpea.tsv"
         self.call("stage14/audit_robustness.py", "--master-qtl", master, "--lambda-qc", "lambda",
                   "--out-tsv", robust)

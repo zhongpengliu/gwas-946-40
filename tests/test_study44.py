@@ -1,0 +1,148 @@
+"""Exercise actual Stage 13 files and the public study command with tiny runs."""
+import csv
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+from gwas import ROOT
+from workflow.scripts.stage13.candidate_review import FIELDS
+
+
+def read_rows(path):
+    with path.open() as stream:
+        return list(csv.DictReader(stream, delimiter="\t"))
+
+
+def write_rows(path, fields, rows):
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, delimiter="\t")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+class StudyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.plan = {"name": "Trial", "traits": ["Width", "Mass", "Zero", "Length"]}
+        self.values = {"Width": ["0.03", "NA"], "Mass": ["0.005"], "Zero": [], "Length": ["0.03"]}
+
+    def batch(self, name, traits, explicit=True, size=40, seed=2026, panel="panel", plan=None):
+        run = self.root / "runs" / name
+        config = run / "config/config.yaml"
+        config.parent.mkdir(parents=True)
+        cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
+        cfg.update(pipeline_version="4.4.0", project_dir=str(self.root), output_dir=str(run / "output"),
+                   random_seed=seed, panel_dir=str(self.root / panel), env_versions_file=str(run / "Stage00/check.json"),
+                   candidate_plan=(plan or self.plan) if explicit else None)
+        cfg["traits"].update(primary_trait=traits[0], gwas_traits=traits)
+        cfg["consensus"]["study_wide_n_traits"] = size
+        cfg["input"]["traits_table"] = str(run / "input/traits.tsv")
+        config.write_text(yaml.safe_dump(cfg))
+        (run / "Stage00").mkdir()
+        Path(cfg["env_versions_file"]).write_text(json.dumps(dict(status="PASS", use_bpea=False,
+            config_sha256=hashlib.sha256(config.read_bytes()).hexdigest())))
+        for trait in traits:
+            base = run / "output/traits" / trait / "no_bpea"
+            s8 = base / "Stage08_Consensus"
+            s11 = base / "Stage11_Gene_Haplotype_Valid"
+            s8.mkdir(parents=True)
+            s11.mkdir()
+            ps = self.values[trait]
+            (s8 / "Master_QTL_Consensus.tsv").write_text("QTL_ID\tN_Pheno\n" + ("q\t30\n" if ps else ""))
+            genes, tests = [], []
+            for i, p in enumerate(ps):
+                gene = dict.fromkeys(FIELDS, "NA")
+                gene.update(QTL_ID="q", Gene_ID=f"g{i}", N_Pheno=30, Is_TE="No")
+                genes.append(gene)
+                tests.append(dict(QTL_ID="q", Gene_ID=f"g{i}", N_Typed_Pheno=20,
+                                  Hap_Test_Status="NOT_ESTIMABLE" if p == "NA" else "OK", QK_Net_Contrast_P=p))
+            tests.append(dict(QTL_ID="Anchor_other", Gene_ID="anchor", N_Typed_Pheno=23,
+                              Hap_Test_Status="OK", QK_Net_Contrast_P="0.0001"))
+            write_rows(s11 / "Top_Candidate_Genes_Per_QTL.tsv", [*FIELDS, "Is_TE"], genes)
+            write_rows(s11 / "Top_Gene_Haplotype_Contrasts.tsv", tests[0].keys(), tests)
+
+        dest = run / "output/Stage13_Candidates"
+        result = subprocess.run([sys.executable, ROOT / "workflow/scripts/stage13/candidate_review.py",
+            "--config", config, "--traits", *traits, "--root", run / "output/traits", "--tag", "no_bpea",
+            "--workers", "2", "--out", dest / "Candidates.tsv", "--coverage", dest / "Trait_Coverage.tsv"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dest
+
+    def test_batch_adjustment_and_explicit_scope(self):
+        first = self.batch("a", ["Width", "Zero"])
+        rows = read_rows(first / "Candidates.tsv")
+        self.assertEqual([r["BH_Batch"] for r in rows], ["0.06", "NA"])
+        self.assertTrue(all(r["BH_Planned"] == "NA" and r["Correction_Scope"] == "PENDING" for r in rows))
+        coverage = read_rows(first / "Trait_Coverage.tsv")
+        self.assertEqual([(r["Trait"], r["N_Candidates"]) for r in coverage], [("Width", "2"), ("Zero", "0")])
+        self.assertEqual(coverage[0]["Stage08_N_Traits"], "40")
+        self.assertEqual(coverage[0]["Planned_Traits"], "4")
+        for size, scope, bh in [(40, "BATCH_ONLY", "NA"), (1, "COMPLETE", "0.005")]:
+            dest = self.batch(f"b{size}", ["Mass"], explicit=False, size=size)
+            rec = read_rows(dest / "Candidates.tsv")[0]
+            self.assertEqual((rec["Correction_Scope"], rec["BH_Planned"]), (scope, bh))
+
+    def combine(self, *batches, workers=2, error=None):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        import gwas
+        cmd = ["gwas.py", "combine", "Trial", *batches, "--workers", str(workers)]
+        dest = self.root / "studies/Trial/Stage13_Candidates"
+        with patch("gwas.ROOT", self.root), patch.object(sys, "argv", cmd):
+            if error is None:
+                gwas.main()
+                return dest
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log), self.assertRaises(SystemExit):
+                gwas.main()
+            self.assertIn(error, log.getvalue())
+            if error != "exists":
+                self.assertFalse(dest.parent.exists())
+
+    def test_joint_and_split_recompute_raw_p_once_in_plan_order(self):
+        joint = self.batch("joint", self.plan["traits"])
+        self.batch("a", ["Length", "Zero", "Width"])
+        self.batch("b", ["Mass"])
+        merged = self.combine("b", "a")
+        keys = ("Trait", "Gene_ID", "QK_Net_Contrast_P", "BH_Planned", "M_Planned")
+        def results(folder):
+            return [tuple(row[k] for k in keys) for row in read_rows(folder / "Candidates.tsv")]
+        self.assertEqual(results(joint), results(merged))
+        self.assertEqual([r[3] for r in results(merged)], ["0.04", "NA", "0.02", "0.04"])
+        self.assertEqual([r["Trait"] for r in read_rows(merged / "Trait_Coverage.tsv")], self.plan["traits"])
+        self.assertEqual(read_rows(merged / "Candidates.tsv")[2]["BH_Batch"], "0.005")
+        self.combine("b", "a", error="exists")
+
+    def test_reject_incomplete_duplicate_mismatched_and_changed_inputs(self):
+        first = self.batch("a", ["Width"])
+        self.batch("zero", ["Zero"])
+        self.batch("b", ["Length", "Mass"])
+        self.batch("c", ["Width", "Zero"])
+        self.batch("seed", ["Zero"], seed=42)
+        self.batch("other", ["Zero"], panel="different")
+        self.batch("unrelated", ["Zero"], plan=dict(self.plan, name="Unrelated"))
+        self.batch("less", ["Zero"], plan=dict(self.plan, traits=["Zero", "Mass"]))
+        self.combine("a", "b", error="missing")
+        self.combine("a", "b", "a", error="Duplicate")
+        self.combine("a", "b", "c", error="Duplicate")
+        for invalid in ("other", "seed", "unrelated", "less"):
+            self.combine("a", "b", invalid, error="mismatch")
+        for table in ("Candidates.tsv", "Trait_Coverage.tsv"):
+            path = first / table
+            saved = path.read_text()
+            path.write_text(saved.splitlines()[0] + "\n")
+            self.combine("a", "b", "zero", error="differs")
+            path.write_text(saved)
+        config = self.root / "runs/zero/config/config.yaml"
+        config.write_text(config.read_text() + "\n")
+        self.combine("a", "b", "zero", error="Preflight")

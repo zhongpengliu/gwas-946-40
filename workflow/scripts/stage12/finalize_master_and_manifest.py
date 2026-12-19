@@ -4,20 +4,17 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
-import re
 import sys
 import time
 from collections import defaultdict
 from pathlib import Path
 
-import yaml
-
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import NOTICES, usable
-from workflow.models import validate_models, remmax_fit
+from workflow.models import remmax_fit
+from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, table
 
 
 def read_preflight(path, cfg_sha, use_bpea):
@@ -43,6 +40,7 @@ def model_diagnostics(args, models):
         blup = audit["variance_fit"]
         if audit["model"] != "blupmrllm" or blup not in ("CONVERGED", "NOT_CONVERGED", "UNVERIFIED"):
             raise ValueError("Invalid BLUPmrMLM fit audit")
+    result = "DISABLED"
     if args.fast3_audit:
         audit = json.loads(Path(args.fast3_audit).read_text())
         notes = audit["fit_notes"]
@@ -50,7 +48,10 @@ def model_diagnostics(args, models):
             raise ValueError("Invalid Fast3 fit audit")
         if not usable(notes) and audit.get("n_sig") != 0:
             raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")
-    return {"remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
+        result = audit["result_status"]
+        if result not in ("NO_QTN", "TABLE") or (result == "NO_QTN" and audit["n_sig"] != 0):
+            raise ValueError("Inconsistent Fast3 result status")
+    return {"fast3_result": result, "remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
             "blup_variance_fit": blup, "fast3_fit_notes": notes}
 
 
@@ -66,6 +67,7 @@ def main():
     p.add_argument("--fast3-audit", default="")
     p.add_argument("--blup-audit", default="")
     p.add_argument("--lambda-qc", required=True)
+    p.add_argument("--ricepilaf-ties", required=True)
     p.add_argument("--env-json", nargs="?", const="", default="")
     p.add_argument("--trait", required=True)
     p.add_argument("--downstream-tag", required=True)
@@ -76,66 +78,48 @@ def main():
     p.add_argument("--out-strat", required=True)
     p.add_argument("--out-manifest", required=True)
     args = p.parse_args()
-    cfg_sha = hashlib.sha256(Path(args.config).read_bytes()).hexdigest()
-    cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
-    validate_models(cfg)
-    use_bpea = args.use_bpea == "true"
-    effective_sha = args.effective_config_sha256
-    if effective_sha is None:
-        # Standalone invocation with the base YAML and explicit mode/tag.
-        cfg.update(downstream_tag=args.downstream_tag, use_bpea=use_bpea)
-        cfg.pop("env_versions_file", None)
-        effective_sha = hashlib.sha256(json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if not re.fullmatch(r"[0-9a-f]{64}", effective_sha):
-        raise ValueError("Malformed effective configuration SHA256")
-    preflight = read_preflight(args.env_json, cfg_sha, use_bpea)
+    cfg, identity = batch_settings(args.config)
+    if (args.trait not in identity["batch_traits"] or args.downstream_tag != identity["downstream_tag"]
+            or (args.use_bpea == "true") != identity["use_bpea"]
+            or (args.effective_config_sha256 and args.effective_config_sha256 != identity["effective_config_sha256"])):
+        raise ValueError("Stage 12 inputs do not match this batch configuration")
+    if cfg.get("env_versions_file") and args.env_json != cfg["env_versions_file"]:
+        raise ValueError("Stage 00 record does not belong to this batch")
+    preflight = read_preflight(args.env_json, identity["config_sha256"], identity["use_bpea"])
     fits = model_diagnostics(args, cfg["models"])
-
+    qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
+    ph = json.loads(Path(args.pheno_json).read_text(encoding="utf-8"))
+    if set(ph["phenotype_qc_by_trait"]) != set(identity["batch_traits"]):
+        raise ValueError("Stage 02 and delivery traits differ")
+    scans = read_single_locus(args.lambda_qc, cfg, qc["n_snps_M"])
+    _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Known_Symbol", "Evidence_Dimensions_Met", "Max_PIP"])
+    hdr, rows = table(args.master_qtl, ["QTL_ID", "Evidence_Tier", "REMMAX_Fit"])
+    counts = delivery_counts(rows, genes)
+    _, ties = table(args.ricepilaf_ties, ["name", "QTL_ID", "interval", "rank", "Gene",
+                                         "combined_score", "Cutoff", "Selected"])
+    if {r["QTL_ID"] for r in ties} - {r["QTL_ID"] for r in rows}:
+        raise ValueError("Unmatched RicePilaf boundary tie")
     by_qtl = defaultdict(list)
-    if Path(args.top_genes).is_file():
-        with open(args.top_genes, newline="", encoding="utf-8") as fh:
-            for r in csv.DictReader(fh, delimiter="\t"):
-                sym = f" ({r['Known_Symbol']})" if r["Known_Symbol"] != "-" else ""
-                by_qtl[r["QTL_ID"]].append(f"{r['Gene_ID']}{sym} [{r['Evidence_Dimensions_Met']}*/PIP={r['Max_PIP']}]")
-
-    rows = []
-    hdr = []
-    with open(args.master_qtl, newline="", encoding="utf-8") as fh:
-        rd = csv.DictReader(fh, delimiter="\t")
-        hdr = list(rd.fieldnames or []) + ["Top_Prioritized_Genes"]
-        for r in rd:
-            if r["REMMAX_Fit"] != fits["remmax_variance_fit"]:
-                raise ValueError("Stage08 and Stage06 REMMAX fit states disagree")
-            r["Top_Prioritized_Genes"] = "; ".join(by_qtl.get(r["QTL_ID"], [])) or (
-                "Tier3_NotFinemapped" if r["Evidence_Tier"] == "Tier 3" else "No_Prioritized_Gene"
-            )
-            rows.append(r)
-
+    for gene in genes:
+        sym = f" ({gene['Known_Symbol']})" if gene["Known_Symbol"] != "-" else ""
+        by_qtl[gene["QTL_ID"]].append(
+            f"{gene['Gene_ID']}{sym} [{gene['Evidence_Dimensions_Met']}*/PIP={gene['Max_PIP']}]")
+    hdr.append("Top_Prioritized_Genes")
+    for row in rows:
+        if row["REMMAX_Fit"] != fits["remmax_variance_fit"]:
+            raise ValueError("Stage08 and Stage06 REMMAX fit states disagree")
+        row["Top_Prioritized_Genes"] = "; ".join(by_qtl[row["QTL_ID"]]) or (
+            "Tier3_NotFinemapped" if row["Evidence_Tier"] == "Tier 3" else "No_Prioritized_Gene"
+        )
     manifest = {
-        **fits,
-        "pipeline_version": "4.3.0",
-        "magma_mode": cfg["magma"]["mode"],
-        "gemma_mode": cfg["gemma"]["mode"],
-        "magma_source_model": cfg["magma"]["source_model"],
-        "random_seed": cfg["random_seed"],
-        "susie_coverage": cfg["finemapping"]["coverage"],
-        "enabled_models": sorted(name for name, enabled in dict(cfg["models"], bpea=use_bpea).items()
-                                 if enabled),
-        "susie_source_model": cfg["finemapping"]["susie_source_model"],
-        "study_wide_n_traits": cfg["consensus"].get("study_wide_n_traits", len(cfg["traits"]["gwas_traits"])),
-        "study_wide_primary_model": cfg["consensus"]["study_wide_primary_model"],
-        "tier1_min_lead_r2": cfg["consensus"]["tier1_min_lead_r2"],
+        **identity, **fits, **counts,
         "trait": args.trait,
-        "downstream_tag": args.downstream_tag,
-        "use_bpea": use_bpea,
-        "effective_config_sha256": effective_sha,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "config_path": str(Path(args.config).resolve()),
-        "config_sha256": cfg_sha,
-        "qc_metrics": json.loads(Path(args.qc_json).read_text(encoding="utf-8")),
-        "phenotype_audit": json.loads(Path(args.pheno_json).read_text(encoding="utf-8")),
+        "qc_metrics": qc,
+        "single_locus_qc": scans[args.trait],
+        "ricepilaf_boundary_ties": ties,
+        "phenotype_audit": ph,
         "env_versions": preflight,
-        "qtl_tier_counts": {t: sum(1 for r in rows if r.get("Evidence_Tier") == t) for t in ("Tier 1", "Tier 2", "Tier 3")},
     }
 
     tmp_m = Path(args.out_master + ".tmp")
