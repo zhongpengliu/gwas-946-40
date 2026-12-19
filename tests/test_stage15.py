@@ -342,11 +342,13 @@ class Stage15(unittest.TestCase):
         from workflow.scripts.stage15.report import scope_text
         rows = [dict(Trait="First", Stage08_N_Traits=12, Planned_Traits=3, Included_Traits=3,
                      M_Planned=45, M_Batch=45, Correction_Scope="COMPLETE", SuSiE_Input="matched")]
-        text = scope_text(rows)
-        self.assertIn("45", text)
-        self.assertIn("12", text)
+        text = scope_text(rows, 1)
+        self.assertIn("本次选用 1 列", text)
+        self.assertIn("Stage08 校正范围 12 个性状", text)
+        self.assertIn("3/3", text)
+        self.assertIn("M_Planned=45", text)
         rows[0].update(M_Planned="NA", Correction_Scope="BATCH_ONLY")
-        self.assertIn("BATCH_ONLY", scope_text(rows))
+        self.assertIn("BATCH_ONLY", scope_text(rows, 1))
 
 
     def test_optional_metadata_belongs_to_the_current_fixed_panel(self):
@@ -488,17 +490,36 @@ class Stage15(unittest.TestCase):
         self.assertEqual(len(plans(opts)), 2)
 
     def test_matrix_with_trait_named_trait_has_unambiguous_header(self):
+        import warnings
         import pandas as pd
         from types import SimpleNamespace
         from workflow.scripts.stage15.options import choices
         from workflow.scripts.stage15.population import phenotype_matrix
         frame = pd.DataFrame({"Trait":[1,2,3], "Trait_ID":[5,6,8]})
         options = choices(dict(formats="png", dpi=80), frame.columns.tolist(), ["gemma_lmm"])
-        phenotype_matrix(SimpleNamespace(values=frame), options, self.out)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", PendingDeprecationWarning)
+            phenotype_matrix(SimpleNamespace(values=frame), options, self.out)
         for file in self.out.glob("*.tsv"):
             fields = file.read_text().splitlines()[0].split("\t")
             self.assertEqual(len(fields), len(set(fields)))
             self.assertEqual(fields[1:], list(frame))
+
+    def test_conditional_figure_handles_unavailable_tests(self):
+        import warnings
+        from types import SimpleNamespace
+        from workflow.scripts.stage15.audit import conditional
+        from workflow.scripts.stage15.options import choices
+        opts = choices(dict(formats="svg", dpi=80), ["Stem"], ["gemma_lmm"])
+        pair = dict(QTL_ID="QTL_One", Gene_ID="GeneAlpha", Other="GeneBeta",
+                    Model="shared", P="NA", Status="INSUFFICIENT_DATA")
+        evidence = SimpleNamespace(trait="Stem", pairs=[pair], pair_fields=list(pair))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", PendingDeprecationWarning)
+            conditional(evidence, {"QTL_One"}, opts, self.out)
+        image = (self.out/"Conditional_01.svg").read_text()
+        self.assertIn("GeneAlpha", image)
+        self.assertIn("unavailable", image)
 
     def test_integration_workbook_keeps_full_and_ranked_lists_separate(self):
         from types import SimpleNamespace

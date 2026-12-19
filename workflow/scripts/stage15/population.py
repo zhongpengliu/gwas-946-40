@@ -105,8 +105,7 @@ def heatmap(frame, stem, opts, heading, label, limit, marks=None):
             part = frame.iloc[i:i+36, j:j+36]
             h, w = part.shape
             fig, ax = plt.subplots(figsize=(max(6.1, w*.34+3), max(3, h*.33+1.6)))
-            cmap = plt.get_cmap("RdBu_r").copy()
-            cmap.set_bad("#e5e9ec")
+            cmap = plt.get_cmap("RdBu_r").with_extremes(bad="#e5e9ec")
             im = ax.imshow(part.to_numpy(), cmap=cmap, vmin=-limit, vmax=limit, aspect="auto",
                            interpolation="nearest")
             ax.set_xticks(np.arange(w), part.columns, rotation=52 if w <= 10 else 90, ha="right", fontsize=8)

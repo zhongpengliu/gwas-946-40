@@ -84,8 +84,7 @@ def conditional(ev, ids, opts, folder):
     for start in range(0, len(frame), 24):
         part = frame.iloc[start:start+24]
         fig, ax = plt.subplots(figsize=(9.3, max(2.5, len(part)*.276)))
-        cmap = plt.get_cmap("YlGnBu").copy()
-        cmap.set_bad("#e2e8ee")
+        cmap = plt.get_cmap("YlGnBu").with_extremes(bad="#e2e8ee")
         img = ax.imshow(part.to_numpy(), aspect="auto", interpolation="nearest", vmin=0, vmax=6, cmap=cmap)
         ax.set_xticks(range(len(names)), part.columns, rotation=23, ha="right", fontsize=8)
         ax.set_yticks(range(len(part)), part.index, fontsize=7.6)

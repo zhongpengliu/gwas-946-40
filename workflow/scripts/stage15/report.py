@@ -45,10 +45,10 @@ def selection_book(dest, qc_rows, contents):
               ("02_Plotted_Tier_QTL_Peaks", PEAK_FIELDS, peaks)])
 
 
-def scope_text(coverage):
+def scope_text(coverage, selected):
     row = coverage[0]
-    return (f"Stage08 n={row['Stage08_N_Traits']} · Stage13 {row['Correction_Scope']} · "
-            f"traits {row['Included_Traits']}/{row['Planned_Traits']} · "
+    return (f"本次选用 {selected} 列 · Stage08 校正范围 {row['Stage08_N_Traits']} 个性状 · "
+            f"Stage13 {row['Correction_Scope']} · 已纳入 {row['Included_Traits']}/{row['Planned_Traits']} 个计划性状 · "
             f"M_Batch={row['M_Batch']} · M_Planned={row['M_Planned']}")
 
 
@@ -87,7 +87,7 @@ def methods(batch, atlas, qc_rows):
     samples = ", ".join(f"{r['Trait']} (n={r['Observed']})" for r in qc_rows)
     model = MODEL[opts.model]
     settings = ", ".join(batch.identity["enabled_models"])
-    scope = scope_text(batch.coverage)
+    scope = scope_text(batch.coverage, len(qc_rows))
     pc = batch.cfg["structure"]["pca_num_pcs"]
     fine_cn = ("精细定位在同一 GEMMA 零模型下调整表型和基因型，使用配套的 z 统计量和 LD。"
                if batch.mode == "matched" else "此对照批次使用 Wald z 和未调整的 LD，精细定位对输入方式可能敏感。")
@@ -147,7 +147,7 @@ def locus_warnings(dest):
 
 def index(batch, atlas, qc_rows, dest):
     opts = atlas.opts
-    scope = scope_text(batch.coverage)
+    scope = scope_text(batch.coverage, len(qc_rows))
     warnings = locus_warnings(dest)
     if not atlas.has_subspecies:
         warnings.append("没有亚种注释，籼粳分化无法估计。ADMIXTURE 分组单独显示。")

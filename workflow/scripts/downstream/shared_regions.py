@@ -1,6 +1,5 @@
 """Compare aligned effect signs at shared regions and plot pairwise correlations."""
 from collections import defaultdict
-from copy import copy
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import csv
@@ -225,8 +224,7 @@ def build_pleiotropy_synergy_and_corr(pipe, hotspots, tier12_qtls, overview_rows
                 mat[i, j] = np.clip(stats[3], -12.0, 12.0)
 
     fig, ax = plt.subplots(figsize=(13.5, 8.2), dpi=300)
-    cmap = copy(plt.get_cmap("RdBu_r"))
-    cmap.set_bad("#BDBDBD")
+    cmap = plt.get_cmap("RdBu_r").with_extremes(bad="#BDBDBD")
     im = ax.imshow(mat, cmap=cmap, vmin=-12, vmax=12, aspect="auto")
     if not top_hs_rows:
         ax.text(0.5, 0.5, "No shared regions", transform=ax.transAxes, ha="center")
