@@ -8,13 +8,14 @@
 
 - **单批与拆批使用同一套检验定义。** 可在初始化时提供 `--study-plan`。Stage13 将 Stage11 的候选原始 P 值按预先指定的性状集合做 BH 校正。单批和跨批的操作见 [README](../README.md#4-stage13-分批校正)。Stage08 的性状数量没有提供候选检验数，不能据此补造未分析的候选。
 - **同一批次只能有一个阶段主控。** 主控持有批次配置文件的排他锁，退出时由系统释放，无需创建锁标志。不同批次的作业可以并发。已有结果时保留全部文件，使用新批次名。
+- **有效人数。** 完整流程必需的 MAGMA v1.10 要求 `--pval N=` 至少为 50，串行和按染色体拆分使用相同人数。初始化按缺失码转换后的表格检查，复用面板时再按面板 ID 检查。新建面板须等 Stage01 确定最终保留的材料，Stage02 会对每个性状再次核对。人数不足时停止并指出性状和有效人数。不得用面板总人数代替观测人数。其他独立模块保留各自的样本量和可估计性要求。
 - **性状替换。** 单批同面板继续只换定量表和批次名。列名和批次名最长 100 个字符，材料 ID 避免字面值 `NA`。MLM 与 FarmCPU 直接读取 Stage02 的往返精度数值，保留前导零、缺失格和带符号的观测值。微小的数值变化即使能无损读入，也可能导致病态拟合，须结合量纲和测量精度判断。
 
 ## 一次性站点准备
 
 ```bash
-git clone --branch v4.4.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v440_release
-cd rice_gwas_v440_release
+git clone --branch v4.4.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v440_stable
+cd rice_gwas_v440_stable
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_resources_v440/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。

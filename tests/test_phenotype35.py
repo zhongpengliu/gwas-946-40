@@ -32,9 +32,9 @@ class PhenotypeTests(unittest.TestCase):
         self.fam = self.root / "clean.fam"
         self.table = self.root / "input.tsv"
         self.herit = self.root / "herit.csv"
-        self.fam.write_text("f S2\nf S1\n" + "".join(f"f S{i}\n" for i in range(3, 16)))
+        self.fam.write_text("f S2\nf S1\n" + "".join(f"f S{i}\n" for i in range(3, 51)))
         self.table.write_text("Taxa\tA_BLUP\tB\tEnv\nS1\t1.00000001\t3\t4\nS2\t1.00000002\t1\t5\n"
-                              + "".join(f"S{i}\t{i}\t{i}\t{i}\n" for i in range(3, 16)))
+                              + "".join(f"S{i}\t{i}\t{i}\t{i}\n" for i in range(3, 51)))
         self.herit.write_text("output_col,H2\nA_BLUP,0.7111111\n")
 
     def stage02(self, traits="A_BLUP,B", extra=""):
@@ -83,19 +83,19 @@ class PhenotypeTests(unittest.TestCase):
         self.assertEqual(qc["B"]["H2_status"], "SINGLE_ENV_NA")
         self.assertEqual(qc["Env"]["scope"], "QEI_ONLY")
         rows = read(self.out / "traits.clean.tsv", "\t")
-        self.assertEqual([r["Taxa"] for r in rows], ["S2", "S1"] + [f"S{i}" for i in range(3, 16)])
+        self.assertEqual([r["Taxa"] for r in rows], ["S2", "S1"] + [f"S{i}" for i in range(3, 51)])
         self.assertEqual([float(r["A_BLUP"]) for r in rows[:2]], [1.00000002, 1.00000001])
         self.assertEqual((self.out / "traits_by_name/trait.Env.txt").read_text(),
-                         "S2\t5.0\nS1\t4.0\n" + "".join(f"S{i}\t{i}.0\n" for i in range(3, 16)))
+                         "S2\t5.0\nS1\t4.0\n" + "".join(f"S{i}\t{i}.0\n" for i in range(3, 51)))
 
     def test_gemma_values_keep_minus_nine_in_fam_order(self):
-        self.fam.write_text(self.fam.read_text() + "f S16\n")
+        self.fam.write_text(self.fam.read_text() + "f S51\n")
         self.table.write_text(self.table.read_text().replace("\t3\t4\n", "\t-9\t4\n")
-                              + "S16\tNA\tNA\t7\n")
+                              + "S51\tNA\tNA\t7\n")
         audit = self.stage02()
-        self.assertEqual(audit["phenotype_qc_by_trait"]["B"]["n_valid"], 15)
+        self.assertEqual(audit["phenotype_qc_by_trait"]["B"]["n_valid"], 50)
         values = (self.out / "traits_by_name/gemma.B.txt").read_text().splitlines()
-        self.assertEqual(values, ["1.0", "-9.0", *[f"{i}.0" for i in range(3, 16)], "NA"])
+        self.assertEqual(values, ["1.0", "-9.0", *[f"{i}.0" for i in range(3, 51)], "NA"])
 
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript unavailable")
     def test_mlm_and_farmcpu_use_exact_stage02_values_and_ids(self):
@@ -113,15 +113,15 @@ for (ids in list(c("C","B"), c("C","B","B"), c("C","B","NA"))) {
         subprocess.run(["Rscript", "-e", check, script, self.table], check=True)
 
     def test_extra_samples_reported_by_trait(self):
-        self.table.write_text(self.table.read_text() + "S16\tNA\t-9\t2\n")
+        self.table.write_text(self.table.read_text() + "S51\tNA\t-9\t2\n")
         info = self.stage02()
-        self.assertEqual((info["input_rows"], info["n_samples"], info["excluded_rows"]), (16, 15, 1))
+        self.assertEqual((info["input_rows"], info["n_samples"], info["excluded_rows"]), (51, 50, 1))
         self.assertEqual(info["phenotype_qc_by_trait"]["B"]["excluded_observed"], 1)
         self.assertEqual(info["phenotype_qc_by_trait"]["A_BLUP"]["excluded_observed"], 0)
 
     def test_low_post_qc_coverage(self):
-        self.fam.write_text("".join(f"f S{i}\n" for i in range(1,15)))
-        with self.assertRaisesRegex(SystemExit, "A_BLUP.*14.*15"):
+        self.fam.write_text("".join(f"f S{i}\n" for i in range(1,50)))
+        with self.assertRaisesRegex(SystemExit, "A_BLUP.*49.*MAGMA.*50"):
             self.stage02()
         self.assertFalse(self.out.exists())
 
@@ -152,7 +152,7 @@ for (ids in list(c("C","B"), c("C","B","B"), c("C","B","NA"))) {
             self.skipTest("lme4 unavailable")
         rules = self.root / "rules.csv"
         meta = self.root / "meta.tsv"
-        meta.write_text("Taxa\t亚种\n" + "".join(f"S{i}\tG{i%2}\n" for i in range(1, 16)))
+        meta.write_text("Taxa\t亚种\n" + "".join(f"S{i}\tG{i%2}\n" for i in range(1, 51)))
         summary = self.root / "summary.csv"
         summary.write_text("trait,prefix,missing_rate_clean,n_uniq,R2_subpop\nEnv,Env,0,21,0\n")
         for output in ("Taxa", "if", "NA_real_"):

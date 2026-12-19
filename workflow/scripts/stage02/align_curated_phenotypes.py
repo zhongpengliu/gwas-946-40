@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import csv
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -11,6 +12,9 @@ import re
 import shutil
 import statistics
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import MAGMA_MIN_N
 
 
 def parse_args():
@@ -63,8 +67,8 @@ def trait_values(rows, taxa, trait, discovery=True):
     observed = [v for v in values if v is not None]
     if len(set(observed)) < 2:
         raise ValueError(f"Missing or constant trait: {trait}")
-    if discovery and len(observed) < 15:
-        raise ValueError(f"{trait}: {len(observed)} observed, MAGMA and SuSiE require at least 15")
+    if discovery and len(observed) < MAGMA_MIN_N:
+        raise ValueError(f"{trait}: {len(observed)} observed, MAGMA --pval requires at least {MAGMA_MIN_N}")
     return values, observed
 
 

@@ -18,7 +18,7 @@ class BatchModes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             table = root / "new.tsv"
-            table.write_text("ID\tHeight\n" + "".join(f"s{i}\t{i}\n" for i in range(16)))
+            table.write_text("ID\tHeight\n" + "".join(f"s{i}\t{i}\n" for i in range(50)))
             args = argparse.Namespace(site=ROOT/"config/config.yaml", panel=None, table=table,
                                       traits=None, bpea=None, vcf=root/"vcf.gz", keep_samples=root/"keep",
                                       heritability=None, study_size=None)
@@ -54,7 +54,7 @@ import sys
 
 args = sys.argv[1:]
 out = args[args.index('--out') + 1]
-rows = ['a 1 16 0.01', 'b 1 16 0.02', 'c 2 16 0.5']
+rows = ['a 1 50 0.01', 'b 1 50 0.02', 'c 2 50 0.5']
 if '--batch' in args:
     chrom = args[args.index('--batch') + 1]
     assert args[args.index('--batch') + 2] == 'chr'
@@ -70,15 +70,21 @@ elif '--merge' in args:
     if Path('badmerge').exists():
         rows[0] = rows[0].replace('0.01', '0.1')
 else:
-    assert 'N=16' in args
+    assert 'N=50' in args
 for ext,header in [('out','GENE CHR N P'), ('raw','# VERSION = 110')]:
     Path(out + '.genes.' + ext).write_text('\n'.join([header, *rows]) + '\n')
 """)
         self.script = ROOT/"workflow/scripts/stage07/score_genes.py"
 
-    def scan(self, mode):
+    def test_low_n_refused_before_serial_or_chromosome_scans(self):
+        for mode in ("serial", "chromosome"):
+            result = self.scan(mode, 49)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("N >= 50", result.stderr)
+
+    def scan(self, mode, n=50):
         return subprocess.run([sys.executable, str(self.script), "--mode", mode, "--workers", "2",
-                               "--bfile", "panel", "--gene-annot", "genes", "--pval", "assoc", "--n", "16",
+                               "--bfile", "panel", "--gene-annot", "genes", "--pval", "assoc", "--n", str(n),
                                "--out", mode, "--command", sys.executable, "cmd.py"],
                               cwd=self.work, text=True, capture_output=True, timeout=30)
 
@@ -169,10 +175,10 @@ class ParallelPhenotypes(unittest.TestCase):
         script = ROOT/"workflow/scripts/stage02/align_curated_phenotypes.py"
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            (base/"fam").write_text("".join(f"0 {i:03} 0 0 0 0\n" for i in range(21)))
+            (base/"fam").write_text("".join(f"0 {i:03} 0 0 0 0\n" for i in range(65)))
             table = base/"input.tsv"
             table.write_text("ID\tA\tA_BLUP\n" + "".join(
-                f"{i:03}\t{i-9}\t{('NA' if i%5==0 else repr(i/8))}\n" for i in reversed(range(21))))
+                f"{i:03}\t{i-9}\t{('NA' if i%5==0 else repr(i/8))}\n" for i in reversed(range(65))))
             cmd = [sys.executable, str(script), "--traits-table", "input.tsv", "--clean-fam", "fam",
                    "--traits-csv", "A,A_BLUP"]
             def run(n, dst):

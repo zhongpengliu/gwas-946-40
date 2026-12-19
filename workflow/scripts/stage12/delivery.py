@@ -7,7 +7,7 @@ from pathlib import Path
 import yaml
 
 from workflow.tables import table
-from workflow.models import SINGLE_LOCUS, VERSION, analysis_tag, validate_models
+from workflow.models import MAGMA_MIN_N, SINGLE_LOCUS, VERSION, analysis_tag, validate_models
 
 GATE = "Lambda_Gate(0.85-1.15)"
 TIERS = ("Tier 1", "Tier 2", "Tier 3")
@@ -87,7 +87,7 @@ def read_single_locus(path, cfg, panel_m):
 def validate_counts(qc, phenotype, trait, qtls, scans):
     panel_n = qc["n_samples"]
     observed = phenotype["phenotype_qc_by_trait"][trait]["n_valid"]
-    if (type(observed) is not int or not 15 <= observed <= panel_n or
+    if (type(observed) is not int or not MAGMA_MIN_N <= observed <= panel_n or
             phenotype.get("n_samples", panel_n) != panel_n):
         raise ValueError(f"Stage 01 and Stage 02 sample counts disagree: {trait}")
     for model, scan in scans.items():

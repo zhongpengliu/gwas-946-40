@@ -3,6 +3,8 @@
 # Shared annotation (once) + per-{trait} gene scoring
 # ============================================================================
 
+from workflow.models import MAGMA_MIN_N
+
 if M_SW.get("magma", True):
     rule s07_magma_annotate_shared:
         input:
@@ -53,6 +55,7 @@ if M_SW.get("magma", True):
         params:
             outdir = T_S07,
             mode = config["magma"]["mode"],
+            min_n = MAGMA_MIN_N,
         log:
             f"{LOG_DIR}/stage07/s07_magma_{{trait}}.log",
         benchmark:
@@ -74,9 +77,9 @@ if M_SW.get("magma", True):
                     if ($2 !~ /^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$/) exit 1
                     valid++
                 }}
-                END {{if (n != rows || valid < 15) exit 1; print valid}}
+                END {{if (n != rows || valid < {params.min_n}) exit 1; print valid}}
             ' "{input.fam}" "{input.trait_file}") || {{
-                echo "Invalid or insufficient phenotype panel for {wildcards.trait}" >&2
+                echo "Invalid panel or fewer than {params.min_n} valid MAGMA observations for {wildcards.trait}" >&2
                 exit 1
             }}
             awk 'BEGIN{{OFS="\t"; print "SNP","P"}} NR>1 && $8!="NA" {{print $1, $8}}' {input.gwas} > {params.outdir}/magma_pval.tsv

@@ -25,7 +25,7 @@ class GeneralTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.table = self.root / "traits.tsv"
         self.table.write_text("ID\tRootLength\tMass_BLUP\nS1\t1.2\t2\nS2\tNA\t4\nS3\t3\tNA\n"
-                              + "".join(f"S{i}\t{i}\t{i*2}\n" for i in range(4, 17)))
+                              + "".join(f"S{i}\t{i}\t{i*2}\n" for i in range(4, 52)))
 
     def create(self, name, selected=None, total=None, panel=None, models=None, bpea=None, prefix="rice946", plan=None):
         run = self.root / name
@@ -134,10 +134,10 @@ class GeneralTests(unittest.TestCase):
 
     def test_names_shared_by_python_and_r(self):
         for name in ("2018", "NA", "NaN", "Inf", "TRUE", "false", "Taxa", "NULL", "2nd", "A B"):
-            self.table.write_text("ID\t" + name + "\n" + "".join(f"S{i}\t{i}\n" for i in range(16)))
+            self.table.write_text("ID\t" + name + "\n" + "".join(f"S{i}\t{i}\n" for i in range(50)))
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "trait name"):
                 select_traits(self.table, None)
-        self.table.write_text("ID\tT1\tY2018_BLUP\n" + "".join(f"S{i}\t{i}\t{i+1}\n" for i in range(16)))
+        self.table.write_text("ID\tT1\tY2018_BLUP\n" + "".join(f"S{i}\t{i}\t{i+1}\n" for i in range(50)))
         self.assertEqual(select_traits(self.table, None)[0], ["T1", "Y2018_BLUP"])
 
     def test_rmvp_renamed_headers_stop_before_creating_a_batch(self):
@@ -145,12 +145,12 @@ class GeneralTests(unittest.TestCase):
         names = ("if", "else", "repeat", "while", "function", "for", "in", "next", "break",
                  "NA_integer_", "NA_real_", "NA_complex_", "NA_character_")
         for name in names:
-            self.table.write_text(f"ID\t{name}\n" + "".join(f"S{i}\t{i}\n" for i in range(16)))
+            self.table.write_text(f"ID\t{name}\n" + "".join(f"S{i}\t{i}\n" for i in range(50)))
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "trait name"):
                 self.create("renamed_" + name)
             self.assertFalse((self.root / ("renamed_" + name)).exists())
         for name in ("IF", "In", "Next", "NA_logical_", "Height_StdErr"):
-            self.table.write_text(f"ID\t{name}\n" + "".join(f"S{i}\t{i}\n" for i in range(16)))
+            self.table.write_text(f"ID\t{name}\n" + "".join(f"S{i}\t{i}\n" for i in range(50)))
             self.assertEqual(select_traits(self.table, None)[0], [name])
 
     def test_bad_tables(self):
@@ -192,11 +192,17 @@ class GeneralTests(unittest.TestCase):
                 self.create("invalid_prefix", prefix=prefix)
             self.assertFalse((self.root / "invalid_prefix").exists())
 
-    def test_underpowered_trait_stops_before_run_creation(self):
-        self.table.write_text("ID\tMass\n" + "".join(f"S{i}\t{i}\n" for i in range(14)))
-        with self.assertRaisesRegex(ValueError, "Mass.*15"):
-            self.create("too_small")
-        self.assertFalse((self.root / "too_small").exists())
+    def test_magma_minimum_is_checked_before_batch_creation(self):
+        for n in (14, 15, 49):
+            self.table.write_text("ID\tMass\n" + "".join(f"S{i}\t{i}\n" for i in range(n)))
+            with self.subTest(n=n), self.assertRaisesRegex(ValueError, f"Mass.*{n}.*MAGMA.*50"):
+                self.create("too_small")
+            self.assertFalse((self.root / "too_small").exists())
+        self.table.write_text("ID\tMass\n" + "".join(f"S{i}\t{i}\n" for i in range(50)))
+        self.assertTrue((self.create("boundary") / "input/traits.tsv").is_file())
+
+    def test_distributed_example_has_enough_observations_for_both_traits(self):
+        self.assertEqual(select_traits(ROOT / "examples/traits.tsv", None)[0], ["Height", "GrainWeight"])
 
     @unittest.skipUnless(shutil.which("snakemake"), "needs Snakemake")
     def test_stage02_is_standalone(self):
@@ -210,7 +216,7 @@ class GeneralTests(unittest.TestCase):
         self.assertFalse((run / "output/Stage01_GenotypeQC").exists())
         fam = run / "output/Stage01_GenotypeQC/rice946.final_clean.fam"
         fam.parent.mkdir(parents=True)
-        fam.write_text("F S3\nF S2\nF S1\n" + "".join(f"F S{i}\n" for i in range(4, 17)))
+        fam.write_text("F S3\nF S2\nF S1\n" + "".join(f"F S{i}\n" for i in range(4, 52)))
         result = invoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         clean = run / "output/Stage02_Phenotype/traits.clean.tsv"

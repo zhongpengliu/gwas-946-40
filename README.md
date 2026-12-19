@@ -11,7 +11,7 @@
 - 面板内材料都要有行，未测的格子写 `NA`。面板外材料只计入排除统计。若需分析面板外材料，先复核基因型和样本质控，另建面板。
 - 性状名最多 100 个字符，用英文字母开头，其余只用英文字母、数字、下划线，例如 `Height_2026` 和 `GrainWidth_BLUP`。列名不可重复，避开首列名及 `Taxa`、`NA`、`NaN`、`Inf`、`Infinity`、`TRUE`、`FALSE`、`NULL`，这些名称不区分大小写。
 - R 会改写 `if`、`else`、`repeat`、`while`、`function`、`for`、`in`、`next`、`break`、`NA_integer_`、`NA_real_`、`NA_complex_`、`NA_character_` 这些列名。请换成有实际含义的名称，例如用 `NextYear` 代替 `next`。
-- 每个性状至少 15 份面板内材料有测值，且数值有变异。这是程序下限。统计功效还取决于样本量、等位基因频率、群体结构和缺失模式。
+- 每个性状在质控后的面板内至少需要 50 份有效观测，且数值有变异。这是必需模型 MAGMA v1.10 的 `--pval N=` 下限。面板外观测不能补足人数。统计功效还取决于样本量、等位基因频率、群体结构和缺失模式。
 - 负数默认作为测值。使用数字标记缺测时需明确指定代码。若不同列采用不同编码，请先整理为 `NA`。
 
 ## 2. 创建批次
@@ -19,7 +19,7 @@
 在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.4.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v440_release
+cd ~/population_snp/rice_gwas_v440_stable
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 

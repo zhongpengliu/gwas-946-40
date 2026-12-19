@@ -134,7 +134,7 @@ class TestDelivery(unittest.TestCase):
 
     def test_phenotype_and_interval_counts_match_panel_even_for_empty_delivery(self):
         from workflow.scripts.stage12.delivery import validate_counts
-        for n, rows in [(999, []), (99, [{"N_Pheno": "100"}]), (100, [{"N_Pheno": "100", "N_Called_Pheno": "101"}])]:
+        for n, rows in [(49, []), (999, []), (99, [{"N_Pheno": "100"}]), (100, [{"N_Pheno": "100", "N_Called_Pheno": "101"}])]:
             ph = {"phenotype_qc_by_trait": {"Height": {"n_valid": n}}}
             with self.assertRaises(ValueError):
                 validate_counts({"n_samples": 100}, ph, "Height", rows, {})

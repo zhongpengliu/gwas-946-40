@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 
 VERSION = "4.4.0"
+# MAGMA v1.10 requires this many observed samples for --pval N= in either mode.
+MAGMA_MIN_N = 50
 SINGLE_LOCUS = ("rmvp_mlm", "gemma_lmm", "emmax", "emmax_cov")
 MULTI_LOCUS = ("rmvp_farmcpu", "fast3_qtn", "blink", "blupmrllm")
 REQUIRED = {"gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff", "ricepilaf"}

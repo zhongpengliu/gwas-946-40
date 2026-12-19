@@ -23,7 +23,7 @@ class PanelTests(unittest.TestCase):
         self.pc = self.structure / "covariates"
         self.kin = self.structure / "kinship"
         self.kin.mkdir(parents=True)
-        ids = [f"{i:03}" for i in range(16)]
+        ids = [f"{i:03}" for i in range(51)]
         self.ids = ids
         for folder, file in ((self.geno, "03.variant_qc/variant_qc_stats.tsv"),
                              (self.structure, "ld_decay/ld_decay.summary.tsv"),
@@ -33,14 +33,14 @@ class PanelTests(unittest.TestCase):
             path.write_text("data\n")
         (self.geno / "03.variant_qc/variant_qc_stats.tsv").write_text(
             "SNP\tN_HOM_MINOR\tF_MISS\n" "snp\t3\t0\n")
-        qc = dict(n_samples=16, n_snps_M=1, panel30k_snps=1, random_seed=2026,
+        qc = dict(n_samples=len(ids), n_snps_M=1, panel30k_snps=1, random_seed=2026,
                   m_eff=1, bonf_alpha=.05, sugg_alpha=1.0, bonf_p=.05, sugg_p=1.0,
                   p_eff=.05, variant_max_missing_geno=.25)
         (self.geno / "qc_metrics.json").write_text(json.dumps(qc))
         for stem in ("final_clean", "ldprune_30k"):
             (self.geno / f"rice946.{stem}.fam").write_text("".join(f"F {i} 0 0 0 -9\n" for i in ids))
             (self.geno / f"rice946.{stem}.bim").write_text("1 snp 0 1 A T\n")
-            (self.geno / f"rice946.{stem}.bed").write_bytes(b"\x6c\x1b\x01" + bytes(4))
+            (self.geno / f"rice946.{stem}.bed").write_bytes(b"\x6c\x1b\x01" + bytes((len(ids)+3)//4))
         self.vcf("final_clean", ids)
         self.vcf("keep", ids + ["extra"])
         (self.structure / "admixture").mkdir()
@@ -178,9 +178,9 @@ class PanelTests(unittest.TestCase):
         cfg = yaml.safe_load((self.root / "ok/config/config.yaml").read_text())
         self.assertNotIn("vcf", cfg["input"])
         self.assertNotIn("keep_samples_list", cfg["input"])
-        self.table.write_text("ID\tHeight\n" + "".join(f"{i}\t{int(i)}\n" for i in self.ids[:14])
-                              + "014\tNA\n015\tNA\nextra\t3\n")
-        with self.assertRaisesRegex(ValueError, "Height.*14.*15"):
+        self.table.write_text("ID\tHeight\n" + "".join(f"{i}\t{int(i)}\n" for i in self.ids[:49])
+                              + "049\tNA\n050\tNA\nextra\t3\n")
+        with self.assertRaisesRegex(ValueError, "Height.*49.*MAGMA.*50"):
             initialize(self.args, self.root / "bad")
 
     def test_inclusion_counts_and_explicit_missing_code(self):
@@ -192,13 +192,13 @@ class PanelTests(unittest.TestCase):
         log = io.StringIO()
         with contextlib.redirect_stdout(log):
             initialize(self.args, run)
-        self.assertIn("input_rows=18 panel_samples=16 excluded_rows=2", log.getvalue())
-        self.assertIn("Height n_valid=16 excluded_observed=1", log.getvalue())
+        self.assertIn("input_rows=53 panel_samples=51 excluded_rows=2", log.getvalue())
+        self.assertIn("Height n_valid=51 excluded_observed=1", log.getvalue())
         self.assertIn("000\t-9\n", (run / "input/traits.tsv").read_text())
         self.args.missing_code = [-9.0]
         with contextlib.redirect_stdout(log):
             initialize(self.args, self.root / "coded")
-        self.assertIn("Height n_valid=15 excluded_observed=1", log.getvalue())
+        self.assertIn("Height n_valid=50 excluded_observed=1", log.getvalue())
         self.assertIn("000\tNA\n", (self.root / "coded/input/traits.tsv").read_text())
 
     def test_reject_incomplete_records_and_wrong_metrics_shape(self):

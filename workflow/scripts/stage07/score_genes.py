@@ -1,8 +1,12 @@
 """Stage 07. Score the same panel and trait in each MAGMA process, then verify one genome-wide merge."""
 import argparse
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import MAGMA_MIN_N
 
 
 def expected_genes(annot, pval):
@@ -74,8 +78,8 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--command", nargs=argparse.REMAINDER, required=True)
     args = p.parse_args()
-    if args.workers < 1 or args.n < 15 or not args.command:
-        p.error("Need a MAGMA command, CPUs > 0 and N >= 15")
+    if args.workers < 1 or args.n < MAGMA_MIN_N or not args.command:
+        p.error(f"Need a MAGMA command, CPUs > 0 and N >= {MAGMA_MIN_N}")
     batches = Path(f"{args.out}.batches")
     for suffix in ("genes.out", "genes.raw", "log"):
         if Path(f"{args.out}.{suffix}").exists():
