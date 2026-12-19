@@ -92,8 +92,10 @@ def read_scan(path, model, panel):
     top = None
     fields = {k: str for k in ("SNP", "MODEL", "A1", "A2")}
     fields.update(CHR=int, BP=int, BETA=float, SE=float, P=float)
+    # pandas 3.1 provides round-trip parsing by default and deprecates the old option.
+    precision = {} if np.lib.NumpyVersion(pd.__version__) >= "3.1.0" else {"float_precision": "round_trip"}
     with pd.read_csv(path, sep="\t", keep_default_na=False, na_values={"SE": ["NA"]},
-                     dtype=fields, chunksize=200_000, float_precision="round_trip") as reader:
+                     dtype=fields, chunksize=200_000, **precision) as reader:
         for rows in reader:
             if rows.columns.tolist() != STD_HDR or not len(rows):
                 raise ValueError(f"Invalid scan header or empty scan: {path}")

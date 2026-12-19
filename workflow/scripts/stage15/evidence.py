@@ -24,6 +24,20 @@ def mutation_label(changes):
     return " / ".join(labels[:5])+(f" (+{len(labels)-5} more)" if len(labels) > 5 else "") or "-"
 
 
+def candidate_haplotypes(rows, candidates, cfg):
+    """Stage11 also reports configured reference genes outside the Stage13 testing family."""
+    controls = {(f"Anchor_{r['name']}", r["gene_id"])
+                for r in cfg["finemapping"].get("conditional_anchors") or []}
+    selected = []
+    for row in rows:
+        key = row["QTL_ID"], row["Gene_ID"]
+        if key in candidates:
+            selected.append(row)
+        elif key not in controls:
+            raise ValueError(f"Unknown Stage11 haplotype target: {key}")
+    return selected
+
+
 class Evidence:
     def __init__(self, batch, t, atlas, qtls):
         self.trait = t
@@ -44,9 +58,10 @@ class Evidence:
                                               ["QTL_ID", "Gene_ID", "Other", "Model", "P", "Status"], {"Trait": t})
         selected = [r for r in batch.candidates if r["Trait"] == t]
         by_id = unique(selected, ["QTL_ID", "Gene_ID"])
-        for r in self.pairs + self.haps:
+        self.haps = candidate_haplotypes(self.haps, by_id, batch.cfg)
+        for r in self.pairs:
             if ((r["QTL_ID"], r["Gene_ID"]) not in by_id
-                    or ("Other" in r and (r["QTL_ID"], r["Other"]) not in by_id)):
+                    or (r["QTL_ID"], r["Other"]) not in by_id):
                 raise ValueError(f"Unknown gene in Stage11 comparison: {t} {r['Gene_ID']}")
         self.known = []
         symbols = defaultdict(list)
@@ -92,12 +107,16 @@ class Evidence:
             row["Coding_Changes"] = mutation_label(variants.get(row["Gene_ID"], []))
 
 
-def describe_regions(regions, qtls, known, candidates):
+def describe_regions(regions, qtls, known, candidates, atlas):
     for h in regions:
         ids = {(q["Trait"], q["QTL_ID"]) for q in qtls if int(q["CHR"]) == h["CHR"]
                and int(q["Start"]) <= h["End"] and int(q["End"]) >= h["Start"]}
         symbols = [short_symbol(r) for r in known if (r["Trait"], r["QTL_ID"]) in ids]
         tier_a = [r["Gene_ID"] for r in candidates if (r["Trait"], r["QTL_ID"]) in ids
                   and r["Priority_Class"] == "Novel_Star_TierA"]
-        h.update(Known_Genes_In_Hotspot="; ".join(dict.fromkeys(symbols)) or "-",
+        categories = {atlas.meta.get(t, {}).get("Category") for t, qid in ids} - {None, ""}
+        tier1 = sum((q["Trait"], q["QTL_ID"]) in ids and q["Evidence_Tier"] == "Tier 1" for q in qtls)
+        h.update(Span_kb=(h["End"]-h["Start"]+1)/1000, N_Tier1_QTLs=tier1,
+                 Categories="; ".join(sorted(categories)) or "-", N_Categories=len(categories),
+                 Known_Genes_In_Hotspot="; ".join(dict.fromkeys(symbols)) or "-",
                  Novel_Star_TierA_In_Hotspot="; ".join(dict.fromkeys(tier_a)) or "-")

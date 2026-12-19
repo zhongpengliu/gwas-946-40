@@ -47,14 +47,16 @@ def chosen(peaks, opts, count):
         priority = KEYS.index(r["Plot_Tier_Key"])
         score = r["Model_Peak_mlogP"]
         symbols = [x for x in r["All_Known_Genes_50kb"].split("; ") if x]
-        pinned = [s for s in symbols if s.lower() in pins]
+        tier_a = [] if opts.no_candidate_labels else [g for g in r.get("TierA_Genes", "").split("; ") if g]
+        pinned = [s for s in symbols if s.lower() in pins] + ["A · "+g for g in tier_a if g.lower() in pins]
         if pins:
-            if not pinned and not any(p in r["QTL_ID"].lower() for p in pins):
+            if not pinned and r["QTL_ID"].lower() not in pins:
                 continue
         elif score < opts.mins[priority]:
             continue
-        gene = pinned[0] if pinned else r["Matched_Known_Gene"].split("; ")[0]
-        selected.append((priority, -score, int(r["Model_Peak_GX"]), gene, r))
+        known = r["Matched_Known_Gene"].split("; ")[0]
+        lines = pinned or ([known] if known else []) + ["A · "+g for g in tier_a]
+        selected.append((priority, -score, int(r["Model_Peak_GX"]), "\n".join(lines[:3]), r))
     return sorted(selected, key=lambda x: x[:3])[:min(opts.max_labels, count)]
 
 
@@ -78,7 +80,7 @@ def place_labels(ax, tr, scale, opts, bonf, eff, count, small):
     for _, neg, gx, gene, r in selected:
         number = len(rows)+1
         loc = f"Chr{r['CHR']}·{r['Model_Peak_BP']/1e6:.2f} Mb"
-        label = (gene[:18]+"\n" if gene else "")+loc
+        label = "\n".join([line[:23] for line in gene.splitlines()]+[loc])
         text = str(number) if opts.label_style == "number" else label
         lines = text.splitlines()
         box_w = max(renderer.get_text_width_height_descent(line, font, False)[0] for line in lines)*72/fig.dpi + 10
@@ -125,6 +127,8 @@ def panel(ax, tr, opts, bonf, eff, *, small=False, count=10, peak=None):
     if not opts.no_labels and opts.max_labels:
         height = ax.get_window_extent().height*72/ax.figure.dpi
         margin = 32 if opts.label_style == "number" else 43
+        if not opts.no_candidate_labels and any(r.get("TierA_Genes") for r in tr.peaks):
+            margin += 20
         scale.limit = max(scale.limit, scale(max(highest, bonf))/(1-min(.41, margin/height)))
     y = scale(tr.y)
     ax.set(xlim=(-.005*SPAN, 1.005*SPAN), ylim=(0, scale.limit), ylabel="−log₁₀(P)")
@@ -188,6 +192,8 @@ def single(tr, qc, atlas, dest):
     info = f"{tr.n:,} markers     λGC = {tr.lam:.3f}    {tr.gate}"
     if split:
         info += f"     //   Scale changes above {split:g}"
+    if not opts.no_candidate_labels and any(r.get("TierA_Genes") for r in tr.peaks):
+        info += "     A · catalog-unmatched candidate in this region"
     title(fig, f"{atlas.title(tr.trait)}    |    {MODEL[tr.model]}", info)
     fig.legend(handles=legend(opts, b, e, tr.peaks), loc="upper left", bbox_to_anchor=(.047, .89),
                ncol=6, columnspacing=1.6, fontsize=8.7)

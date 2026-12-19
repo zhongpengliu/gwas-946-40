@@ -7,6 +7,7 @@ import csv
 import math
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 import matplotlib
 matplotlib.use("Agg")
@@ -142,6 +143,15 @@ def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, sn
         "Differentiation_Class", "Known_Gene_In_QTL", "Novel_TierA_Gene"
     ]
     return cols_diff, diff_rows, ind_ids, jap_ids
+
+
+class ScorePanel(NamedTuple):
+    observations: pd.DataFrame
+    slope: float
+    intercept: float
+    correlation: float
+    cv_r2: float
+    n_loci: int
 
 
 def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targets, seed, workers, trait_order=None):
@@ -307,7 +317,7 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
             "CV5_RMSE": "{:.4f}".format(cv_rmse) if not math.isnan(cv_rmse) else "NA",
         })
 
-        panels[t] = df_p, slope, intercept, r_val, cv_r2, n_used_loci
+        panels[t] = ScorePanel(df_p, slope, intercept, r_val, cv_r2, n_used_loci)
 
         # Top 20 elite accessions for this trait (excluding accessions with <70% called loci)
         df_top = pd.DataFrame({

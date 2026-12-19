@@ -9,9 +9,21 @@ from .genome import SPAN
 
 PEAK_FIELDS = """Trait Model QTL_ID Evidence_Tier Plot_Tier_Key QC_Flag CHR Start End Rep_SNP Rep_BP
 Status Model_Peak_SNP Model_Peak_BP Model_Peak_GX Model_Peak_P Model_Peak_mlogP n_SNPs_1e5
-Master_Min_P N_CampA N_CampB Matched_Known_Gene All_Known_Genes_50kb Top_Prioritized_Genes""".split()
+Master_Min_P N_CampA N_CampB Matched_Known_Gene All_Known_Genes_50kb TierA_Genes Top_Prioritized_Genes""".split()
 WARN = "Tier 3_InterChrLD"
 KEYS = ("Tier 1", "Tier 2", "Tier 3", WARN)
+
+
+def add_candidates(peaks, candidates):
+    """Annotate only the same trait and QTL. Do not infer gene scores from proximity."""
+    by_region = {}
+    for row in candidates:
+        if row["Priority_Class"] == "Novel_Star_TierA":
+            key = row["Trait"], row["QTL_ID"]
+            by_region.setdefault(key, []).append(row["Gene_ID"])
+    for peak in peaks:
+        key = peak["Trait"], peak["QTL_ID"]
+        peak["TierA_Genes"] = "; ".join(by_region.get(key, []))
 
 
 def tier_key(q):

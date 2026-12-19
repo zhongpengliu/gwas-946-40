@@ -31,7 +31,8 @@ def add_options(parser):
         option(key, type=int)
     for key in ("known-genes", "sample-info", "trait-meta", "marker-plan"):
         option(key, type=Path)
-    for key in ("hide-interchr-ld", "no-known-genes", "no-labels", "all-known-genes", "all-loci"):
+    for key in ("hide-interchr-ld", "no-known-genes", "no-labels", "all-known-genes", "all-loci",
+                "no-candidate-labels"):
         option(key, action="store_true")
     option("label-min-mlogp", type=float)
     option("locus-anchor", choices=("local", "model"),
@@ -106,6 +107,10 @@ def publish(root, args):
     if raw.pop("version", version) != version:
         raise ValueError("Requested BPEA mode differs from the source")
     workers = cpu_limit(args.local, raw)
+    # Limit inner math libraries before parsing coordinates or importing NumPy.
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+                 "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"):
+        os.environ[name] = "1"
     enabled = [m for m in SINGLE_LOCUS if cfg["models"][m]]
     names = cfg["traits"]["gwas_traits"]
     opts = choices({**panel_defaults(cfg), **raw}, names, enabled)
@@ -115,7 +120,5 @@ def publish(root, args):
             print(i, trait, sep="\t")
         return
     print(f"[Stage 15] {source}  ->  {dest.resolve()}  workers={workers}", flush=True)
-    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-        os.environ[name] = "1"
     from .render import render
     render(source, cfg, digest, preflight, opts, dest.resolve(), workers, args.dry_run)

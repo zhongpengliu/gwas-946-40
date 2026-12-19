@@ -58,7 +58,7 @@ class Stage15(unittest.TestCase):
         self.assertEqual(chosen.tiers, [1, 3])
         self.assertEqual(chosen.loci, [("Set", 2, 12345, 75)])
         self.assertEqual(chosen.compare_models, enabled)
-        self.assertEqual(chosen.mins, (0, 2, 4, 4))
+        self.assertEqual(chosen.mins, (0, 2, 4, 7))
         self.assertEqual(chosen.formats, ["pdf"])
         for bad in [dict(xx=1), dict(loci="Set:Chr1:0"), dict(traits="Mass", loci="Set:Chr1:4"),
                     dict(model="emmax"), dict(tiers=[1, 2, 4]), dict(max_labels=-2),
@@ -137,6 +137,11 @@ class Stage15(unittest.TestCase):
         np.testing.assert_array_equal(scan.p, [0.8, np.nan, 1.23e-21])
         self.assertEqual(scan.top, 2)
         self.assertEqual(scan.beta[0], -1)
+        import warnings
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*float_precision.*deprecated.*")
+            file.write_text(header+rows.replace("1.23e-21","1.2345678901234567e-221"))
+            self.assertEqual(read_scan(file, model, panel).p[2],float("1.2345678901234567e-221"))
         for wrong in (rows.replace("1.23e-21", "0"), rows.replace("G\tT", "T\tG"),
                       rows+rows, rows.replace("271", "270"), rows.replace("rmvp_mlm", "emmax")):
             file.write_text(header+wrong)
@@ -537,3 +542,126 @@ class Stage15(unittest.TestCase):
                     dict(formats=[1]),dict(loci=[{"trait":[],"chr":2,"pos":10}])):
             with self.subTest(config=raw), self.assertRaises(ValueError):
                 choices(raw, ["One"], ["gemma_lmm"])
+
+    def test_plot_only_startup_does_not_import_panel_build_tools_or_blas(self):
+        source = ("import sys; sys.modules['pysam']=None; import gwas; "
+                  "from workflow.scripts.stage15.command import publish; assert 'numpy' not in sys.modules")
+        subprocess.run([sys.executable, "-c", source], cwd=ROOT, check=True)
+
+    def test_ols_units_preserve_significance_and_legacy_floor_is_auditable(self):
+        import numpy as np
+        from scipy.stats import linregress
+        from workflow.scripts.stage15.combinations import fit_effect
+        x = np.array([0, 2, 2, 0, 1, 0, 2.])
+        y = np.array([2, 5, 4, 1, 3, 2, 4.])
+        ref = linregress(x,y)
+        for factor in (1., 1e-8, 1e8):
+            r = fit_effect(y*factor, x, [])
+            self.assertAlmostEqual(ref.pvalue, r["P"], places=13)
+            self.assertAlmostEqual(ref.stderr, r["SE"]/factor)
+            self.assertAlmostEqual(ref.slope, r["Beta"]/factor)
+        self.assertGreater(fit_effect(y*1e-8, x, [])["Legacy_P"], .98)
+        self.assertEqual(fit_effect(x*2, x, [])["Status"], "NO_RESIDUAL_VARIATION")
+
+    def test_configured_anchors_are_separate_and_do_not_admit_unrelated_haplotypes(self):
+        from workflow.scripts.stage15.evidence import candidate_haplotypes
+        config = {"finemapping":{"conditional_anchors":[dict(name="Control", gene_id="G2")]}}
+        hap = dict(QTL_ID="R", Gene_ID="G1")
+        anchor = dict(QTL_ID="Anchor_Control", Gene_ID="G2")
+        candidates = {("R","G1"):hap}
+        self.assertEqual(candidate_haplotypes([hap,anchor], candidates, config), [hap])
+        for bad in (dict(anchor,Gene_ID="G3"), dict(anchor,QTL_ID="Anchor_other")):
+            with self.assertRaises(ValueError):
+                candidate_haplotypes([hap,bad], candidates, config)
+
+    def test_empty_sensitivity_still_requires_stage14_schema(self):
+        from workflow.scripts.stage15.source import read_audit
+        from workflow.scripts.stage14.audit_robustness import AUDIT_COLUMNS
+        path = self.root/"audit.tsv"
+        path.write_text("Trait\tQTL_ID\n")
+        with self.assertRaises(ValueError):
+            read_audit(path)
+        path.write_text("\t".join(AUDIT_COLUMNS)+"\n")
+        self.assertEqual(read_audit(path), (AUDIT_COLUMNS, []))
+
+    def test_strata_retain_admixed_in_table_and_exclude_it_from_the_best_cluster(self):
+        from workflow.scripts.stage15.locus import contrasts
+        import pandas as pd
+        data = pd.DataFrame(dict(Dosage_A1=[0,2]*10, Value=list(range(20)), Subspecies="Indica",
+                                 Subpop=["Admixed"]*12+["Subpop6"]*8))
+        rows, selected = contrasts(data)
+        self.assertIn("Admixed", [r["Group"] for r in rows])
+        self.assertEqual([r["Group"] for r,_ in selected], ["All","Indica","Subpop6"])
+
+    def test_admixture_phenotype_test_uses_three_observations_per_group(self):
+        from workflow.scripts.stage15.population import group_panels
+        from workflow.scripts.stage15.style import plt
+        from types import SimpleNamespace
+        import pandas as pd
+        atlas = SimpleNamespace(has_subspecies=False, samples=pd.DataFrame(dict(Subpop=["A"]*3+["B"]*2+["C"]*3)))
+        batch = SimpleNamespace(values=pd.DataFrame({"Height":range(8)}),cfg=dict(random_seed=0),names=["Height"])
+        fig,axes = plt.subplots(1,2)
+        self.addCleanup(plt.close,fig)
+        rows = group_panels(axes, batch, atlas, "Height")
+        self.assertEqual([r["Group"] for r in rows if r["In_Test"]=="Yes"], ["A","C"])
+
+    def test_v2_warning_threshold_and_exact_pin_selection(self):
+        from workflow.scripts.stage15.options import choices
+        from workflow.scripts.stage15.manhattan import chosen
+        select = lambda **kw: choices(kw, ["Sugar"], ["gemma_lmm"])
+        self.assertEqual(select(tier_label_mins="1,2,3").mins[-1],7.)
+        self.assertEqual(select(label_min_mlogp=4.).mins[-1],6.5)
+        rec = dict(QTL_ID="QTL_Chr1_2.58Mb", Plot_Tier_Key="Tier 1", Model_Peak_mlogP=7.,
+                   Model_Peak_GX=1, Matched_Known_Gene="", All_Known_Genes_50kb="", Status="OK")
+        self.assertFalse(chosen([rec],select(pin_labels="Chr1"),10))
+        self.assertTrue(chosen([rec],select(pin_labels="QTL_CHR1_2.58MB"),10))
+
+    def test_candidate_labels_keep_qtl_identity_and_allow_exact_pins(self):
+        from workflow.scripts.stage15.peaks import add_candidates
+        from workflow.scripts.stage15.manhattan import chosen
+        from workflow.scripts.stage15.options import choices
+        peaks = [dict(QTL_ID="q", Trait="A", Status="OK", Plot_Tier_Key="Tier 1", Model_Peak_GX=10,
+                      Matched_Known_Gene="",All_Known_Genes_50kb="", Model_Peak_mlogP=7.)]
+        a = dict(Trait="A", QTL_ID="q", Gene_ID="Gene1", Priority_Class="Novel_Star_TierA")
+        add_candidates(peaks, [a, dict(a,Gene_ID="Gene2"), dict(a,Gene_ID="Gene3",Trait="B"),
+                               dict(a,Gene_ID="Gene4", Priority_Class="Novel_Strong_TierB")])
+        self.assertEqual(peaks[0]["TierA_Genes"],"Gene1; Gene2")
+        opts = choices({}, ["A"],["gemma_lmm"])
+        self.assertIn("Gene1", chosen(peaks,opts,10)[0][3])
+        opts.pin_labels = ["Gene2"]
+        self.assertIn("Gene2", chosen(peaks,opts,10)[0][3])
+        opts.no_candidate_labels = True
+        self.assertEqual(chosen(peaks,opts,10), [])
+
+    def test_selected_traits_workbook_is_available_for_custom_plots(self):
+        from workflow.scripts.stage15.report import selection_book
+        from openpyxl import load_workbook
+        from types import SimpleNamespace
+        meta = [dict(Trait="A"),dict(Trait="B")]
+        p = dict(Trait="A", QTL_ID="q", Status="OK", Model="emmax")
+        plate = [SimpleNamespace(peaks=[p,dict(p,Model="gemma_lmm"),dict(p,Status="NO_MARKER", QTL_ID="v")])]
+        selection_book(self.out,meta,plate)
+        book = load_workbook(self.out/"00_Selected_Traits_QTL_Summary.xlsx",read_only=True)
+        self.addCleanup(book.close)
+        fields,*rows = list(book.worksheets[0].values)
+        self.assertEqual([r[fields.index("N_Model_Peaks")] for r in rows],[2,0])
+        self.assertEqual([r[fields.index("N_Regions_With_Peak")] for r in rows],[1,0])
+        self.assertEqual(book["02_Plotted_Tier_QTL_Peaks"].max_row,3)
+
+    def test_landscape_labels_shared_regions_and_custom_categories(self):
+        from workflow.scripts.stage15.population import landscape, shared_regions
+        from workflow.scripts.stage15.annotations import Atlas
+        from workflow.scripts.stage15.options import choices
+        meta = self.root/"meta.tsv"
+        meta.write_text("Trait\tCategory\nA\tCategoryAlpha\nB\tCategoryBeta\n")
+        opts = choices(dict(formats="svg",trait_meta=meta), ["A","B"], ["gemma_lmm"])
+        atlas = Atlas(opts,["s"],{"s":"G1"})
+        q = dict(Trait="A", QTL_ID="Q", CHR=3, Start=10, End=20, Rep_BP=15, Rep_SNP="X",
+                 Min_P=1e-7, Evidence_Tier="Tier 1")
+        qtls = [q,dict(q,Trait="B")]
+        regions = shared_regions(qtls,atlas.family)
+        regions[0]["Known_Genes_In_Hotspot"] = "Example"
+        landscape(regions,qtls,atlas,self.out)
+        plate = next(self.out.glob("*.svg")).read_text()
+        for name in ("CategoryAlpha","CategoryBeta","H01","Example"):
+            self.assertIn(name,plate)

@@ -1,6 +1,6 @@
 # v4.5.0 的 Slurm 提交方式
 
-从仓库根目录逐阶段运行 [slurm/stage.sbatch](../../slurm/stage.sbatch)。00 执行环境检查，其他阶段由 Snakemake 仅读取所选阶段的规则。只想查看任务时，直接执行 `~/miniconda3/bin/python3 gwas.py step height_01 04 --dry-run`。通过 sbatch 传入 `--dry-run` 仍会创建一个主控作业，但不提交计算子作业。
+从仓库根目录逐阶段运行 [slurm/stage.sbatch](../../slurm/stage.sbatch)。00 执行环境检查，01 至 14 由 Snakemake 仅读取所选阶段的规则。15 在主控分配内按性状并行绘图，不提交子作业。只想查看任务时，直接执行 `~/miniconda3/bin/python3 gwas.py step height_01 04 --dry-run`。通过 sbatch 传入 `--dry-run` 仍会创建一个主控作业，但不提交计算子作业。
 
 - 主控使用 Slurm 默认账号、分区和 QOS，申请 2 核，限时 12 小时。可在 sbatch 命令中显式改动主控参数。主控需要等所有子作业退出，时限应包含排队时间。
 - 子作业按本批 `config/config.yaml` 中的 slurm 选项申请。固定 partition 优先，其次按 runtime 分钟数选分区。仅 extra_rules 指定的规则可增加 extra_partition。迁移站点时核对分区表、排除节点、账号、QOS 以及 Slurm 的 PATH。

@@ -14,6 +14,7 @@ from workflow.scripts.stage12.delivery import (
 )
 from workflow.scripts.stage13.candidate_review import FIELDS, COVERAGE, read_batch, summarize
 from workflow.scripts.stage13.combine import verify_table
+from workflow.scripts.stage14.audit_robustness import AUDIT_COLUMNS
 from workflow.tables import table, source_labels, gene_labels
 
 
@@ -63,6 +64,13 @@ def verify_gene_labels(delivered, genes):
             raise ValueError(f"Stage12 prioritized genes disagree for {qtl['QTL_ID']}")
 
 
+def read_audit(path):
+    fields, rows = table(path, AUDIT_COLUMNS)
+    if fields != AUDIT_COLUMNS:
+        raise ValueError("Unexpected Stage14 columns")
+    return fields, rows
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -109,8 +117,7 @@ class Batch:
                                                     self.identity["study_wide_n_traits"], self.mode)
         verify_table(candidates/"Candidates.tsv", FIELDS, self.candidates)
         verify_table(candidates/"Trait_Coverage.tsv", COVERAGE, self.coverage)
-        self.audit_fields, self.robust = table(
-            self.out/f"AllTraits_Tier_Robustness.{self.tag}.tsv", ["Trait", "QTL_ID"])
+        self.audit_fields, self.robust = read_audit(self.out/f"AllTraits_Tier_Robustness.{self.tag}.tsv")
         verify_sensitivity(self.out, self.tag, self.robust, workers)
 
     def subpopulations(self):

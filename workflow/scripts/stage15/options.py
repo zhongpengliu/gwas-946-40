@@ -57,6 +57,7 @@ class Choices:
     all_known_genes: bool = False
     no_labels: bool = False
     no_known_genes: bool = False
+    no_candidate_labels: bool = False
     known_genes: Path = None
     sample_info: Path = None
     trait_meta: Path = None
@@ -134,7 +135,8 @@ def choices(raw, names, enabled):
         value = getattr(opts, k)
         if type(value) is not int or value < (1 if k in ("dpi", "window_kb") else 0):
             raise ValueError(f"Invalid {k}: {value}")
-    for name in ("no_labels", "no_known_genes", "all_known_genes", "hide_interchr_ld", "all_loci"):
+    for name in ("no_labels", "no_known_genes", "all_known_genes", "hide_interchr_ld", "all_loci",
+                 "no_candidate_labels"):
         if type(getattr(opts, name)) is not bool:
             raise ValueError(f"Expected boolean {name}")
     if str(opts.y_break).lower() in ("false", "off", "0"):
@@ -148,11 +150,11 @@ def choices(raw, names, enabled):
         if "tier_label_mins" in raw:
             raise ValueError("Specify one kind of label threshold")
         v = nonnegative(opts.label_min_mlogp)
-        floors = [max(0, v - 0.5), v, v + 1.2, v + 2.0]
+        floors = [max(0, v - 0.5), v, v + 1.2, v + 2.5]
     if len(floors) not in (3, 4):
         raise ValueError("Expected three or four tier label thresholds")
     if len(floors) == 3:
-        floors.append(floors[-1])
+        floors.append(7.)
     opts.mins = tuple(floors)
     opts.pin_labels = items(opts.pin_labels) if opts.pin_labels else []
     if any(not p for p in opts.pin_labels):

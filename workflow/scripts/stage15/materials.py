@@ -71,11 +71,12 @@ def plot_scores(panels, audit, atlas, folder):
                 ax.set_title(t)
                 empty(ax, result["Status"].replace("_", " ").capitalize())
                 continue
-            frame, slope, intercept, r, cv, n_loci = panels[t]
-            agg = frame.groupby("n_fav")["y"].agg(["count", "mean", "sem"])
+            score = panels[t]
+            slope, intercept = score.slope, score.intercept
+            agg = score.observations.groupby("n_fav")["y"].agg(["count", "mean", "sem"])
             agg = agg[agg["count"] >= 5]
             direction = atlas.direction(t)
-            ax.set_title(f"{t}   ·   {direction}\n{n_loci} loci     R² {r**2:.3f}     "
+            ax.set_title(f"{t}   ·   {direction}\n{score.n_loci} loci     R² {score.correlation**2:.3f}     "
                          f"5-fold R² {result['CV5_Signed_R2']}", fontsize=9)
             if agg.empty:
                 empty(ax, "No score groups with ≥5 observations")
@@ -84,9 +85,9 @@ def plot_scores(panels, audit, atlas, folder):
             ax.errorbar(x, agg["mean"], yerr=agg["sem"], capsize=4, lw=1.6, marker="o",
                         color=TEAL if direction != "lower" else RED)
             ax.plot(x, intercept+slope*x, color=SLATE, ls="--", lw=.9)
-            for score, row in agg.iterrows():
-                top = max(intercept+slope*score, row["mean"]+row["sem"])
-                ax.annotate(f"n={int(row['count'])}", xy=(score, top), xytext=(0, 6),
+            for value, row in agg.iterrows():
+                top = max(intercept+slope*value, row["mean"]+row["sem"])
+                ax.annotate(f"n={int(row['count'])}", xy=(value, top), xytext=(0, 6),
                             ha="center", textcoords="offset points", fontsize=7.5, color=INK)
             ax.margins(x=.12, y=.24)
             ax.set_xticks(x)

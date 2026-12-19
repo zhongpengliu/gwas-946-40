@@ -8,6 +8,7 @@ from workflow.tables import table
 from workflow.scripts.stage13.candidate_review import COVERAGE
 from .evidence import CANDIDATE_FIELDS, KNOWN_FIELDS
 from .population import EFFECT_COLUMNS, REGION_COLUMNS
+from .peaks import PEAK_FIELDS
 from .style import MODEL, write_tsv
 from .workbook import workbook
 
@@ -17,7 +18,8 @@ def overview(batch, atlas):
     for t in atlas.opts.traits:
         ph = batch.audit["phenotype_qc_by_trait"][t]
         coverage = next(r for r in batch.coverage if r["Trait"] == t)
-        row = dict(Trait=t, Label=atlas.title(t), Family=atlas.family(t), Direction=atlas.direction(t),
+        row = dict(Trait=t, Label=atlas.title(t), Category=atlas.meta.get(t, {}).get("Category", ""),
+                   Family=atlas.family(t), Direction=atlas.direction(t), Batch_Index=batch.names.index(t)+1,
                    Observed=ph["n_valid"], Missing=len(batch.samples)-ph["n_valid"], Source=ph["source_type"],
                    H2=batch.audit.get("heritability_by_trait", {}).get(t), H2_Status=ph.get("H2_status", "NA"),
                    **batch.summaries[t])
@@ -26,6 +28,21 @@ def overview(batch, atlas):
             row.update({model+"_"+k: v for k, v in data.items()})
         rows.append(row)
     return rows
+
+
+def selection_book(dest, qc_rows, contents):
+    """One row per selected trait. Keep separate model peaks distinct from unique regions."""
+    peaks = [r for ev in contents for r in ev.peaks if r["Status"] == "OK"]
+    per_trait = defaultdict(list)
+    for r in peaks:
+        per_trait[r["Trait"]].append(r["QTL_ID"])
+    overview_rows = []
+    for r in qc_rows:
+        ids = per_trait[r["Trait"]]
+        overview_rows.append(dict(r, N_Model_Peaks=len(ids), N_Regions_With_Peak=len(set(ids))))
+    workbook(dest/"00_Selected_Traits_QTL_Summary.xlsx",
+             [("01_Selected_Traits_Overview", list(overview_rows[0]), overview_rows),
+              ("02_Plotted_Tier_QTL_Peaks", PEAK_FIELDS, peaks)])
 
 
 def scope_text(coverage):
@@ -177,7 +194,17 @@ def index(batch, atlas, qc_rows, dest):
              'p{color:#47627a}</style><body>', '<h1>'+escape(batch.run.name)+' · Stage15</h1>',
              '<p>'+escape(scope)+'</p><a href="00_Run_Manifest.md">批次和性状信息</a>']
     lines += ["<p>"+escape(w)+"</p>" for w in warnings]
+    lines.append('<table><thead><tr><th>性状</th><th>有效样本</th><th>缺失</th>'
+                 '<th>一级</th><th>二级</th><th>三级</th></tr></thead><tbody>')
+    for row in qc_rows:
+        lines.append('<tr>'+''.join('<td style="padding:3px 14px 3px 0">'+escape(str(row[key]))+'</td>'
+                     for key in ("Label", "Observed", "Missing", "Tier 1", "Tier 2", "Tier 3"))+'</tr>')
+    lines.append('</tbody></table><p>分级计数为所选性状的原始区间数。工作簿分别统计有峰的区间和各模型的绘图峰。</p>')
     for section, files in sections.items():
+        if section == "00_Selected_Traits_QTL_Summary.xlsx":
+            records.append(f"- [所选性状与绘图峰工作簿]({section})")
+            lines.append(f'<p><a href="{section}">下载所选性状与绘图峰工作簿</a></p>')
+            continue
         records.append(f"### {section}")
         lines.append("<details><summary>"+escape(section)+f" ({len(files)})</summary><ul>")
         for name in files:

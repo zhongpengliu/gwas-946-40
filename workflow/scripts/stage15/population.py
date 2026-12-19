@@ -12,7 +12,8 @@ from .style import RED, GOLD, SLATE, TEAL, boxes, display_p, empty, plt, save, t
 
 
 REGION_COLUMNS = """Hotspot_ID CHR Start End N_QTLs N_Traits Traits_Raw N_Trait_Families Trait_Families
-Anchor_SNP Anchor_BP Best_Min_P Known_Genes_In_Hotspot Novel_Star_TierA_In_Hotspot""".split()
+Anchor_SNP Anchor_BP Best_Min_P Known_Genes_In_Hotspot Novel_Star_TierA_In_Hotspot
+Span_kb N_Tier1_QTLs N_Categories Categories""".split()
 EFFECT_COLUMNS = """Hotspot_ID CHR Anchor_SNP Effect_Allele_A1 N_Traits Pleiotropy_Pattern
 Positive_BETA_Traits Negative_BETA_Traits Known_Genes_In_Hotspot Novel_Star_TierA_In_Hotspot
 Full_Effect_Details N_Valid_Traits N_Supported_Traits N_Trait_Families Trait_Families
@@ -26,29 +27,33 @@ def group_panels(axes, batch, atlas, t):
     ax = axes[0]
     ax.hist(y, bins=28, color=SLATE, ec="white", lw=.6)
     ax.axvline(y.mean(), ls="--", lw=1.4, color=RED)
-    ax.set_title(f"Distribution     Mean {y.mean():.3g}")
+    ax.axvline(y.median(), ls=":", lw=1.6, color=TEAL)
+    ax.set_title(f"Mean {y.mean():.3g} (red)    Median {y.median():.3g} (teal)", fontsize=9)
     ax.set(xlabel="Phenotype", ylabel="Accessions")
     rows = []
     for ax, key in zip(axes[1:], keys):
         groups = atlas.samples.loc[y.index, key]
-        labels = sorted(g for g in groups.unique() if g)
+        labels = sorted((g for g in groups.unique() if g), key=lambda g: (g == "Admixed", g))
         vectors = [y[groups == g].to_numpy() for g in labels]
         test, p = "Not estimable", None
-        ok = [v for v in vectors if len(v) >= 2]
+        eligible = [g in ("Indica", "Japonica") and len(v) >= 2 if key == "Subspecies"
+                    else len(v) >= 3 for g, v in zip(labels, vectors)]
+        ok = [v for v, use in zip(vectors, eligible) if use]
         if len(ok) >= 2 and np.ptp(np.concatenate(ok)) > 0:
             if key == "Subspecies" and len(ok) == 2:
                 test, p = "Mann–Whitney", stats.mannwhitneyu(*ok, alternative="two-sided").pvalue
             else:
                 test, p = "Kruskal–Wallis", stats.kruskal(*ok).pvalue
-        if vectors:
-            boxes(ax, labels, vectors, seed)
+        shown = [(g,v) for g, v in zip(labels, vectors) if key == "Subspecies" or len(v) >= 3]
+        if shown:
+            boxes(ax, [g for g,v in shown], [v for g,v in shown], seed)
             ax.set_title(f"{'Subspecies' if key == 'Subspecies' else 'ADMIXTURE'}    {test}   P={display_p(p)}", fontsize=9)
             ax.set_ylabel("Phenotype")
         else:
             empty(ax, "Group labels unavailable for observed samples")
-        for g, v in zip(labels, vectors):
+        for g, v, use in zip(labels, vectors, eligible):
             rows.append(dict(Trait=t, Stratum=key, Group=g, N=len(v), Mean=v.mean(), Median=np.median(v),
-                             Test=test, In_Test="Yes" if len(v) >= 2 and p is not None else "No",
+                             Test=test, In_Test="Yes" if use and p is not None else "No",
                              Unadjusted_P=p if p is not None else "NA"))
     return rows
 
@@ -156,15 +161,54 @@ def shared_regions(qtls, family):
     return records
 
 
-def landscape(regions, qtls, opts, dest):
-    for page in range(0, len(opts.traits), 45):
-        group = opts.traits[page:page+45]
-        fig, ax = plt.subplots(figsize=(14, max(3.2, len(group)*.31+1.6)))
+def label_regions(ax, regions, group):
+    # Show at most fourteen labels per page. The table retains every shared interval.
+    visible = [h for h in regions if set(h["Traits_Raw"].split("; ")) & set(group)]
+    top = sorted(visible, key=lambda h: (-h["N_Traits"], float(h["Best_Min_P"])))[:14]
+    if len(visible) > 14:
+        top = [h for h in top if h["N_Traits"] >= 4]
+    for h in visible:
+        gx = OFFSET[h["CHR"]]
+        ax.axvspan(gx+h["Start"], gx+h["End"], color=TEAL, alpha=.28, zorder=1, lw=1.)
+    last = [-.15, -.15]
+    for i, h in enumerate(sorted(top, key=lambda x: (x["CHR"], x["Start"]))):
+        center = (OFFSET[h["CHR"]] + (h["Start"]+h["End"])/2)/SPAN
+        lane = i % 2
+        later = (len(top)-1-i)//2
+        x = min(max(.063, center, last[lane]+.14), .937-later*.14)
+        last[lane] = x
+        gene = h["Known_Genes_In_Hotspot"].split("; ")[0]
+        if gene in ("", "-", "NA"):
+            gene = "Chr"+str(h["CHR"])
+        label = f"{h['Hotspot_ID']} · {gene[:12]} ({h['N_Traits']})"
+        y = 1+(13+lane*18)*ax.figure.dpi/(72*ax.get_window_extent().height)
+        ax.annotate(label, (center, 1.), xycoords="axes fraction", xytext=(x, y),
+                    textcoords="axes fraction", ha="center", va="bottom", fontsize=7.4, color=TEAL,
+                    arrowprops=dict(arrowstyle="-", lw=.7, color=TEAL), annotation_clip=False)
+
+
+def landscape(regions, qtls, atlas, dest):
+    opts = atlas.opts
+    categories = {t: atlas.meta.get(t, {}).get("Category", "") for t in opts.traits}
+    category_order = list(dict.fromkeys(categories.values()))
+    names = sorted(opts.traits, key=lambda t: category_order.index(categories[t]))
+    for page in range(0, len(names), 45):
+        group = names[page:page+45]
+        height = max(3.5, len(group)*.31+2.1)
+        fig, ax = plt.subplots(figsize=(15, height))
+        fig.subplots_adjust(left=.125, right=.89, top=1-1.29/height, bottom=.48/height)
+        fig.text(.125, 1-.15/height, "Consensus loci and shared regions", va="top",
+                 weight="bold", fontsize=12)
         for i in range(0, len(group), 2):
             ax.axhspan(i-.5, i+.5, color="#f3f6f8", lw=0, zorder=0)
-        for h in regions:
-            gx = OFFSET[h["CHR"]]
-            ax.axvspan(gx+h["Start"], gx+h["End"], color=TEAL, alpha=.28, zorder=1, lw=1.)
+        label_regions(ax, regions, group)
+        for category in category_order:
+            rows = [i for i,t in enumerate(group) if categories[t] == category]
+            if rows and category:
+                if min(rows):
+                    ax.axhline(min(rows)-.5, color=SLATE, lw=.6, alpha=.55)
+                ax.text(1.01, np.mean(rows), category, transform=ax.get_yaxis_transform(),
+                        va="center", weight="bold", fontsize=8, color=SLATE)
         for q in qtls:
             if q["Trait"] not in group:
                 continue
@@ -176,11 +220,10 @@ def landscape(regions, qtls, opts, dest):
         ax.set_xticks(CENTER, [f"Chr{c}" for c in range(1, 13)], weight="bold")
         ax.set_yticks(range(len(group)), group, fontsize=8.5)
         ax.set(xlim=(0, SPAN), ylim=(len(group)-.5, -.5))
-        ax.set_title("Consensus loci and shared regions", pad=14)
-        ax.legend(handles=[Line2D([], [], color=RED, lw=0, marker="*", ms=10, label="Tier 1"),
+        fig.legend(handles=[Line2D([], [], color=RED, lw=0, marker="*", ms=10, label="Tier 1"),
                            Line2D([], [], color=GOLD, lw=0, marker="D", label="Tier 2"),
                            Line2D([], [], color=TEAL, lw=5, alpha=.45, label="Shared interval")],
-                  loc="lower right", bbox_to_anchor=(1, 1.001), ncol=3)
+                  loc="upper right", bbox_to_anchor=(.9, 1-.05/height), ncol=3)
         save(fig, dest/f"Phenome_Landscape_{page//45+1:02d}", opts)
 
 

@@ -51,10 +51,12 @@ def contrasts(geno):
                          Mean_A2A2=vals[0].mean() if n else "NA", Mean_A1A1=vals[1].mean() if m else "NA"))
         data.append(vals)
     eligible = [i for i, v in enumerate(data) if min(map(len, v)) >= 4]
-    subspecies = [i for i in eligible if rows[i]["Stratum"] == "Subspecies"]
-    subpop = [i for i in eligible if rows[i]["Stratum"] == "Subpop"]
-    ranked = lambda i: -sum(map(len, data[i]))
-    selected = [0]+sorted(subspecies, key=ranked)[:2]+sorted(subpop, key=ranked)[:1]
+    subspecies = [i for name in ("Indica", "Japonica") for i in eligible
+                  if rows[i]["Stratum"] == "Subspecies" and rows[i]["Group"] == name]
+    subpop = [i for i in eligible if rows[i]["Stratum"] == "Subpop" and rows[i]["Group"] != "Admixed"]
+    selected = [0]+subspecies
+    if subpop:
+        selected.append(max(subpop, key=lambda i: sum(map(len, data[i]))))
     for i in selected:
         rows[i]["Shown"] = "Yes"
     return rows, [(rows[i], data[i]) for i in selected]

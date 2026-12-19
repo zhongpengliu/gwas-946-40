@@ -20,7 +20,6 @@ from workflow.scripts.stage13.combine import combine
 from workflow.scripts.stage02.align_curated_phenotypes import (
     excluded_observed, number, read_heritability, read_unique, trait_values, validate_traits,
 )
-from workflow.scripts.stage03.panel import check_panel
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 ROOT = Path(__file__).resolve().parent
@@ -104,6 +103,7 @@ def initialize(args, run):
     if codes:
         cfg["traits"]["missing_codes"] = codes
     if "panel_dir" in cfg:
+        from workflow.scripts.stage03.panel import check_panel
         panel = Path(cfg["panel_dir"])
         ids = check_panel(panel, cfg["prefix"], cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
         absent = set(ids) - rows.keys()
@@ -187,6 +187,7 @@ def run_step(args, run, config, cfg):
             read_preflight(cfg["env_versions_file"], hashlib.sha256(config.read_bytes()).hexdigest(),
                            cfg["models"]["bpea"])
             if step in {"04", "05", "09", "11"}:
+                from workflow.scripts.stage03.panel import check_panel
                 check_panel(Path(cfg.get("panel_dir", out)), cfg["prefix"],
                             cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
         cmd = [cfg["runtime"]["snakemake_bin"], "-s", str(ROOT / "workflow/step.smk"),

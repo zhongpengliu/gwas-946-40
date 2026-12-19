@@ -17,7 +17,7 @@ def fit_effect(y, x, covariates):
     n = len(data)
     design = np.column_stack([np.ones(n), data[:, 1:]])
     result = dict(N=n, DF=n-design.shape[1], Status="INSUFFICIENT_DATA",
-                  Beta="NA", SE="NA", P="NA", Lower95="NA", Upper95="NA")
+                  Beta="NA", SE="NA", P="NA", Lower95="NA", Upper95="NA", Legacy_SE="NA", Legacy_P="NA")
     if result["DF"] <= 0:
         return result
     beta, _, rank, _ = np.linalg.lstsq(design, data[:, 0], rcond=None)
@@ -25,14 +25,25 @@ def fit_effect(y, x, covariates):
         result["Status"] = "ALIASED"
         return result
     residual = data[:, 0]-design@beta
-    variance = (residual@residual)/result["DF"]
-    if variance <= 0 or np.ptp(data[:, 0]) == 0:
+    error = np.linalg.norm(residual)
+    # A perfect fit has no estimable standard error. Test this relative to the response scale.
+    tolerance = np.finfo(float).eps * max(design.shape) * np.linalg.norm(data[:, 0])
+    if error <= tolerance or np.ptp(data[:, 0]) == 0:
         result["Status"] = "NO_RESIDUAL_VARIATION"
         return result
-    se = math.sqrt(max(1.e-12, variance*np.linalg.pinv(design.T@design)[1, 1]))
+    # Full-rank OLS. Use the design directly to avoid squaring its condition number.
+    sigma = error/math.sqrt(result["DF"])
+    se = sigma*np.linalg.norm(np.linalg.pinv(design, rcond=0.)[1])
+    if not math.isfinite(se) or se <= 0:
+        result["Status"] = "INVALID_STANDARD_ERROR"
+        return result
     delta = stats.t.ppf(.975, result["DF"])*se
     p = 2*stats.t.sf(abs(beta[1]/se), result["DF"])
-    return dict(result, Status="OK", Beta=beta[1], SE=se, P=p, Lower95=beta[1]-delta, Upper95=beta[1]+delta)
+    # Retain the historical targeted analysis for comparison. Its absolute floor depends on units.
+    legacy = math.sqrt(max(1.e-12, sigma**2*np.linalg.pinv(design.T@design)[1, 1]))
+    old_p = 2*stats.t.sf(abs(beta[1]/legacy), result["DF"])
+    return dict(result, Status="OK", Beta=beta[1], SE=se, P=p, Lower95=beta[1]-delta, Upper95=beta[1]+delta,
+                Legacy_SE=legacy, Legacy_P=old_p)
 
 
 def stack_count(dosages, targets):
@@ -172,9 +183,9 @@ def marker_tests(group, spec, batch, panel, opts, ix, gt, folder):
     forest(rows, group, notes, opts, folder)
 
 
-def combinations(batch, atlas, panel, qtls, dest):
+def combinations(batch, atlas, panel, qtls, dest, marker_groups):
     opts = atlas.opts
-    selected = plans(opts) or automatic_groups(batch, atlas, panel, qtls)
+    selected = marker_groups or automatic_groups(batch, atlas, panel, qtls)
     manifest = []
     for name, spec in selected.items():
         folder = dest/name

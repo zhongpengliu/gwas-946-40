@@ -11,12 +11,17 @@ from .genome import Panel, checked_scan
 from .local_data import mutations
 from .manhattan import grids, multi, single
 from .materials import summarize_materials
-from .peaks import PEAK_FIELDS, include, track
+from .peaks import PEAK_FIELDS, add_candidates, include, track
 from .population import (REGION_COLUMNS, anchor_values, effect_tables, landscape, phenotype,
                          phenotype_grid, phenotype_matrix, shared_regions)
 from .source import Batch
-from .report import index, methods, overview, supplement
+from .report import index, methods, overview, selection_book, supplement
 from .style import write_tsv
+
+
+PRIMARY = {"manhattan", "grid", "locus", "gene"}
+COMPARISON = {"model_compare", "audit"}
+ANCHORS = {"effects", "tables"}
 
 
 @lru_cache(maxsize=1)
@@ -27,11 +32,11 @@ def load_panel(prefix, count, markers):
 
 def requested_models(opts):
     models = []
-    if set(opts.plots) & {"manhattan", "grid", "locus", "gene"}:
+    if set(opts.plots) & PRIMARY:
         models.append(opts.model)
-    if set(opts.plots) & {"model_compare", "audit"}:
+    if set(opts.plots) & COMPARISON:
         models.extend(opts.compare_models)
-    if set(opts.plots) & {"effects", "tables"}:
+    if set(opts.plots) & ANCHORS:
         models.append("rmvp_mlm")
     return list(dict.fromkeys(models))
 
@@ -54,22 +59,23 @@ def draw_trait(t, batch, atlas, dest, regions):
         print(f"Checking {t}  {model}", flush=True)
         scan = checked_scan(batch, t, model, panel)
         primary = model == opts.model
-        compare = set(opts.plots) & {"model_compare", "audit"} and model in opts.compare_models
-        if compare or (primary and set(opts.plots) & {"manhattan", "grid", "locus", "gene"}):
+        compare = set(opts.plots) & COMPARISON and model in opts.compare_models
+        if compare or (primary and set(opts.plots) & PRIMARY):
             tr = track(batch, panel, scan, opts, atlas, t, model, qtls)
+            add_candidates(tr.peaks, ev.candidates)
             tracks[model] = tr
             write_tsv(dest/"02_Peak_Tables"/f"{t}_{model}_Peaks.tsv", PEAK_FIELDS, tr.peaks)
             if primary and "manhattan" in opts.plots:
                 single(tr, batch.qc, atlas, dest)
             if primary and set(opts.plots) & {"locus", "gene"}:
                 draw_regions(batch, atlas, ev, tier12, panel, scan, tr.peaks, changes, dest)
-        if model == "rmvp_mlm" and set(opts.plots) & {"effects", "tables"}:
+        if model == "rmvp_mlm" and set(opts.plots) & ANCHORS:
             anchors = anchor_values(regions, panel, scan, t)
         del scan
     if "model_compare" in opts.plots:
         multi([tracks[m] for m in opts.compare_models], batch.qc, opts,
               dest/"04_Model_Comparison"/f"{t}_Models", atlas.title(t), compare=True)
-    ev.peaks = [r for m in opts.compare_models if m in tracks for r in tracks[m].peaks]
+    ev.peaks = [r for tr in tracks.values() for r in tr.peaks]
     print(f"Finished {t}", flush=True)
     return (tracks[opts.model] if "grid" in opts.plots else None), anchors, ev
 
@@ -79,7 +85,7 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
     atlas = Atlas(opts, batch.samples, batch.groups)
     if opts.marker_plan and "stacking" not in opts.plots:
         raise ValueError("A marker plan requires the stacking module")
-    plans(opts)
+    marker_groups = plans(opts)
     for t in opts.traits:
         for model in requested_models(opts):
             for suffix in (".gwas.tsv", ".lambda.json"):
@@ -111,13 +117,13 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
     candidates = [r for ev in contents for r in ev.candidates if int(r["Evidence_Tier"][-1]) in opts.tiers]
     folder = dest/"07_Shared_Regions"
     if set(opts.plots) & {"landscape", "tables", "effects"}:
-        describe_regions(regions, qtls, known, candidates)
+        describe_regions(regions, qtls, known, candidates, atlas)
         write_tsv(folder/"Shared_Regions.tsv", REGION_COLUMNS, regions)
     if "landscape" in opts.plots:
-        landscape(regions, qtls, opts, folder)
+        landscape(regions, qtls, atlas, folder)
     if "correlation" in opts.plots:
         phenotype_matrix(batch, opts, folder)
-    if set(opts.plots) & {"effects", "tables"}:
+    if set(opts.plots) & ANCHORS:
         anchors = {k: v for _, part, _ in results for k, v in part.items()}
         effects = effect_tables(regions, anchors, opts, folder)
     if set(opts.plots) & {"differentiation", "pyramiding", "tables"}:
@@ -125,10 +131,12 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
         freq, top = summarize_materials(batch, atlas, panel, qtls, known, candidates, dest/"08_Alleles", workers)
     if "stacking" in opts.plots:
         panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"])
-        combinations(batch, atlas, panel, qtls, dest/"08_Alleles/Stacking")
+        combinations(batch, atlas, panel, qtls, dest/"08_Alleles/Stacking", marker_groups)
     if "audit" in opts.plots:
-        audit(batch, opts, contents, [r for ev in contents for r in ev.peaks], dest/"09_Audit")
+        compared = [r for ev in contents for r in ev.peaks if r["Model"] in opts.compare_models]
+        audit(batch, opts, contents, compared, dest/"09_Audit")
     qc_rows = overview(batch, atlas)
+    selection_book(dest, qc_rows, contents)
     if "tables" in opts.plots:
         folder = dest/"10_Supplement"
         supplement(batch, opts, qc_rows, known, candidates, effects, freq, top, folder, regions)
