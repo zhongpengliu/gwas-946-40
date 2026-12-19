@@ -222,7 +222,9 @@ indices <- seq_len(nrow(rules))
 if (workers == 1 || length(indices) < 2) {
   fits <- lapply(indices, fit_family)
 } else {
-  cl <- parallel::makeCluster(min(workers, length(indices)))
+  script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value=TRUE)[1])
+  source(file.path(dirname(dirname(normalizePath(script))), "local_workers.R"))
+  cl <- local_workers(min(workers, length(indices)))
   fits <- tryCatch({
     parallel::clusterEvalQ(cl, suppressPackageStartupMessages(library(lme4)))
     parallel::clusterExport(cl, c("rules", "taxa", "subpop", "dat", "min_pair_n", "min_repeat_fraction",

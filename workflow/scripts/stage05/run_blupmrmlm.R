@@ -56,7 +56,8 @@ workers <- min(workers, length(unique(map$CHR[idx])))
 pool <- NULL
 if (workers > 1L) {
   Sys.setenv(OMP_NUM_THREADS=1, OPENBLAS_NUM_THREADS=1, MKL_NUM_THREADS=1)
-  pool <- parallel::makePSOCKcluster(workers)
+  source(file.path(dirname(dirname(normalizePath(args[1]))), "local_workers.R"))
+  pool <- local_workers(workers)
   parallel::clusterExport(pool, "residual_ss")
 }
 chosen <- idx[select_by_chr(g[, idx, drop=FALSE], map$CHR[idx], y, pool)]

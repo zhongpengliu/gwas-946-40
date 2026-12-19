@@ -39,16 +39,38 @@ class MultiLocusAdapters(unittest.TestCase):
             return list(csv.DictReader(fh, delimiter="\t")), json.loads((self.work / "audit").read_text())
 
     @unittest.skipUnless(shutil.which("Rscript"), "requires R")
+    def test_psock_retries_only_busy_listener_without_changing_seed(self):
+        code = """
+        source(commandArgs(TRUE)[1])
+        set.seed(2026)
+        before <- .Random.seed
+        busy <- serverSocket(11000L + Sys.getpid() %% 1000L)
+        pool <- local_workers(2L)
+        stopifnot(identical(before, .Random.seed),
+                  length(unique(unlist(parallel::clusterCall(pool, Sys.getpid)))) == 2L,
+                  identical(parallel::parLapply(pool, 1:4, sqrt), lapply(1:4, sqrt)))
+        parallel::stopCluster(pool)
+        close(busy)
+        err <- tryCatch(local_workers(0L), error=identity)
+        stopifnot(inherits(err, "error"), !identical(conditionCall(err)[[1]], quote(serverSocket)))
+        """
+        run = subprocess.run(["Rscript", "--vanilla", "-e", code, SCRIPTS.parent / "local_workers.R"],
+                             cwd=self.work, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("PSOCK listener", run.stderr)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "requires R")
     def test_parallel_blup_preserves_marker_order_and_two_pass_lod(self):
         code = """
         source(commandArgs(TRUE)[1])
+        source(commandArgs(TRUE)[2])
         set.seed(6)
         g <- matrix(rnorm(240), nrow=60)
         y <- 4*g[,1] + 4*g[,2] + rnorm(60)
         chr <- c(12, 1, 12, 2)
         # One or two markers per chromosome bypass the abess dependency.
         expect <- c(1L, 3L, 2L, 4L)
-        pool <- parallel::makePSOCKcluster(2)
+        pool <- local_workers(2L)
         parallel::clusterExport(pool, "residual_ss")
         stopifnot(identical(select_by_chr(g, chr, y, pool), expect))
         fit <- function(y,g) rep(1, ncol(g))
@@ -57,7 +79,7 @@ class MultiLocusAdapters(unittest.TestCase):
         parallel::stopCluster(pool)
         stopifnot(isTRUE(all.equal(one, two, tolerance=1e-12)), identical(one$index, 1:2))
         """
-        subprocess.run(["Rscript", "-e", code, SCRIPTS / "blup_model.R"], cwd=self.work,
+        subprocess.run(["Rscript", "-e", code, SCRIPTS / "blup_model.R", SCRIPTS.parent / "local_workers.R"], cwd=self.work,
                        check=True, timeout=60)
 
     def fast3(self, sheet="result.Q", p="P value", reject=False):

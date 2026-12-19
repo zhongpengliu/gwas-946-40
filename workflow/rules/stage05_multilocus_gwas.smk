@@ -165,6 +165,7 @@ if M_SW.get("blupmrllm", True):
         input:
             model = f"{SCRIPTS}/stage05/blup_model.R",
             fit = f"{SCRIPTS}/stage05/run_blupmrmlm.R",
+            local_workers = f"{SCRIPTS}/local_workers.R",
             standardize = f"{SCRIPTS}/stage05/standardize_blupmrllm.py",
             validation = f"{SCRIPTS}/stage05/stage05_io.py",
             bed = f"{S01_OUT}/{PRE}.ldprune_30k.bed",
