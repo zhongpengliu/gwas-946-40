@@ -1,0 +1,130 @@
+"""Summaries at BIM-oriented Tier 1/2 representatives. All selections are descriptive."""
+import math
+
+import numpy as np
+import pandas as pd
+
+from workflow.scripts.downstream.pyramiding import allele_frequencies, score_tables
+from .style import GOLD, INK, PURPLE, RED, SLATE, TEAL, empty, plt, save, write_tsv
+
+
+def representative_matrix(panel, qtls, samples):
+    snps = list(dict.fromkeys(q["Rep_SNP"] for q in qtls))
+    indices = [panel.index(s) for s in snps]
+    # Internal column names must not collide with a phenotype or sample identifier.
+    cols = [f"dosage:{i}" for i in indices]
+    mapping = {s: (col, panel.a1[i]) for s, col, i in zip(snps, cols, indices)}
+    matrix = pd.DataFrame(panel.dosages(indices).T, index=samples, columns=cols)
+    return matrix, mapping
+
+
+def plot_frequencies(rows, ind, jap, opts, folder):
+    fig, ax = plt.subplots(figsize=(7, 6))
+    ax.set_title("A1 frequency at consensus markers", pad=15)
+    if not rows:
+        empty(ax, "No eligible Tier 1/2 markers with ≥20 called samples per subspecies")
+        save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
+        return
+    classes = {"Indica_Japonica_Divergent": (RED, "Divergent", "D"),
+               "Moderate_Subpop_Shift": (GOLD, "Moderate shift", "s"),
+               "Within_Subpop_Polymorphic": (TEAL, "Polymorphic in both", "o"),
+               "Rare_or_Subpop_Specific": (PURPLE, "Rare or group specific", "^")}
+    x = np.linspace(0, 1, 100)
+    ax.fill_between(x, np.maximum(x-.2, 0), np.minimum(x+.2, 1), color="#edf3f6")
+    ax.plot(x, x, color=SLATE, lw=.9, ls="--")
+    for key, (color, name, marker) in classes.items():
+        group = [r for r in rows if r["Differentiation_Class"] == key]
+        if group:
+            ax.scatter([r["_f_ind"] for r in group], [r["_f_jap"] for r in group], marker=marker, s=39,
+                       color=color, edgecolor="white", lw=.6, zorder=3, label=f"{name} ({len(group)})")
+    marked = []
+    for r in rows:
+        start, end = r["_f_ind"], r["_f_jap"]
+        if any(abs(start-a) < .26 and abs(end-b) < .09 for a, b in marked):
+            continue
+        symbol = r["Known_Gene_In_QTL"]
+        if symbol in ("", "-"):
+            symbol = r["QTL_ID"].removeprefix("QTL_")
+        marked.append((start, end))
+        ax.annotate(symbol[:18], xy=(start, end), xytext=(0, 7 if end < .93 else -13),
+                    textcoords="offset points", ha="right" if start > .7 else "left", fontsize=8)
+        if len(marked) >= 10:
+            break
+    ax.set(xlim=(-.04, 1.04), ylim=(-.04, 1.04), xlabel=f"Indica    ·    n={len(ind)}",
+           ylabel=f"Japonica    ·    n={len(jap)}")
+    ax.legend(loc="upper center", bbox_to_anchor=(.5, -.115), ncol=2, fontsize=8)
+    save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
+
+
+def plot_scores(panels, audit, atlas, folder):
+    data = {r["Trait"]: r for r in audit}
+    opts = atlas.opts
+    for first in range(0, len(opts.traits), 9):
+        group = opts.traits[first:first+9]
+        cols = 2 if len(group) in (2, 4) else min(3, len(group))
+        nr = math.ceil(len(group)/cols)
+        fig, axes = plt.subplots(nr, cols, squeeze=False, figsize=(5.45*cols, 4.1*nr))
+        fig.subplots_adjust(wspace=.3, hspace=.57)
+        for ax, t in zip(axes.flat, group):
+            result = data[t]
+            if t not in panels:
+                ax.set_title(t)
+                empty(ax, result["Status"].replace("_", " ").capitalize())
+                continue
+            frame, slope, intercept, r, cv, n_loci = panels[t]
+            agg = frame.groupby("n_fav")["y"].agg(["count", "mean", "sem"])
+            agg = agg[agg["count"] >= 5]
+            direction = atlas.direction(t)
+            ax.set_title(f"{t}   ·   {direction}\n{n_loci} loci     R² {r**2:.3f}     "
+                         f"5-fold R² {result['CV5_Signed_R2']}", fontsize=9)
+            if agg.empty:
+                empty(ax, "No score groups with ≥5 observations")
+                continue
+            x = agg.index.to_numpy()
+            ax.errorbar(x, agg["mean"], yerr=agg["sem"], capsize=4, lw=1.6, marker="o",
+                        color=TEAL if direction != "lower" else RED)
+            ax.plot(x, intercept+slope*x, color=SLATE, ls="--", lw=.9)
+            for score, row in agg.iterrows():
+                top = max(intercept+slope*score, row["mean"]+row["sem"])
+                ax.annotate(f"n={int(row['count'])}", xy=(score, top), xytext=(0, 6),
+                            ha="center", textcoords="offset points", fontsize=7.5, color=INK)
+            ax.margins(x=.12, y=.24)
+            ax.set_xticks(x)
+            ax.grid(axis="y", color="#e5ebee")
+            ax.set(xlabel="Scaled allele score   ·   ≥70% called", ylabel="Phenotype mean ± SE")
+        for ax in axes.flat[len(group):]:
+            ax.set_axis_off()
+        save(fig, folder/f"Allele_Accumulation_{first//9+1:02d}", opts)
+
+
+def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, workers):
+    opts = atlas.opts
+    geno, mapping = representative_matrix(panel, qtls, batch.samples)
+    meta = atlas.samples.reset_index().rename(columns={"Name": "品种名", "Subspecies": "亚种", "Code": "Z编号"})
+    diff_fields, freq, ind, jap = allele_frequencies(qtls, candidates, known, meta, geno, mapping)
+    if "differentiation" in opts.plots:
+        plot_frequencies(freq, ind, jap, opts, folder)
+    if "differentiation" in opts.plots or "tables" in opts.plots:
+        write_tsv(folder/"Subpop_Differentiation.tsv", diff_fields, freq)
+    if not set(opts.plots) & {"tables", "pyramiding"}:
+        return (diff_fields, freq), None
+
+    targets = [(t, t, -1 if atlas.direction(t) == "lower" else 1) for t in opts.traits]
+    scores, fields, top, audit, panels = score_tables(qtls, batch.values.reset_index(), meta, geno, mapping,
+                                                     targets, batch.cfg["random_seed"], workers, batch.names)
+    for r in audit:
+        r["Direction"] = atlas.direction(r["Trait"])
+    for r in top:
+        r["Target_Direction"] = atlas.direction(r["Breeding_Trait"])
+    names = {"Breeding_Trait": "Trait", "Elite_Alleles_Carried": "Rounded_Score",
+             "Total_Independent_QTLs": "Spaced_Loci"}
+    fields = [names.get(k, k) for k in fields]
+    top = [{names.get(k, k): v for k, v in r.items()} for r in top]
+    write_tsv(folder/"Top20_Accessions.tsv", fields, top)
+    write_tsv(folder/"Pyramiding_5Fold_CV_Audit.tsv", list(audit[0]), audit)
+    scores.columns = [k.replace("EliteN(/", "Score(/").replace("Composite_Elite_Index", "Composite_Score")
+                      for k in scores.columns]
+    scores.to_csv(folder/"Allele_Scores_All.tsv", sep="\t", mode="x", na_rep="NA")
+    if "pyramiding" in opts.plots:
+        plot_scores(panels, audit, atlas, folder)
+    return (diff_fields, freq), (fields, top)

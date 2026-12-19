@@ -31,9 +31,15 @@ def batch_settings(path):
     traits = cfg["traits"]["gwas_traits"]
     if not traits or len(set(traits)) != len(traits):
         raise ValueError("Expected distinct batch traits")
+    return cfg, manifest_identity(cfg, path, hashlib.sha256(data).hexdigest())
+
+
+def manifest_identity(cfg, path, digest):
+    """The source version is checked by the caller before comparing a saved delivery."""
+    traits = cfg["traits"]["gwas_traits"]
     consensus = cfg["consensus"]
-    identity = {
-        "pipeline_version": VERSION,
+    return {
+        "pipeline_version": cfg.get("pipeline_version", VERSION),
         "batch_traits": traits,
         "candidate_plan": cfg.get("candidate_plan"),
         "magma_mode": cfg["magma"]["mode"],
@@ -50,10 +56,9 @@ def batch_settings(path):
         "downstream_tag": analysis_tag(cfg),
         "use_bpea": cfg["models"]["bpea"],
         "config_path": str(path),
-        "config_sha256": hashlib.sha256(data).hexdigest(),
+        "config_sha256": digest,
         "effective_config_sha256": effective_digest(cfg),
     }
-    return cfg, identity
 
 
 def read_single_locus(path, cfg, panel_m):
@@ -179,6 +184,19 @@ def finemapping_counts(records):
         "SuSiE_Variance_Bounds": sum(bool(group & VARIANCE_BOUNDS) for group in notes),
         "SuSiE_Notes": ",".join(flags) or ("NONE_REPORTED" if records else "NO_WINDOWS"),
     }
+
+
+def prioritized_labels(qtls, genes):
+    """Stage12 display labels, also checked when the finished tables are reused."""
+    by_qtl = {}
+    for gene in genes:
+        sym = f" ({gene['Known_Symbol']})" if gene["Known_Symbol"] != "-" else ""
+        by_qtl.setdefault(gene["QTL_ID"], []).append(
+            f"{gene['Gene_ID']}{sym} [{gene['Evidence_Dimensions_Met']}*/PIP={gene['Max_PIP']}]")
+    for row in qtls:
+        yield "; ".join(by_qtl.get(row["QTL_ID"], [])) or (
+            "Tier3_NotFinemapped" if row["Evidence_Tier"] == "Tier 3" else "No_Prioritized_Gene"
+        )
 
 
 def delivery_counts(qtls, genes):

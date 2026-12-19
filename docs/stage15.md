@@ -1,0 +1,105 @@
+# Stage15 绘图与汇总
+
+在仓库根目录操作。每条命令只处理一个已完成的批次，结束后停止。首次使用时，先确认 [Stage00–14](../README.md#3-单独提交每个阶段) 已成功。当前的 Stage13 负责候选检验校正，Stage14 复核分级稳定性。旧分析中独立绘图的功能集中在这里。
+
+## 同一面板换表型
+
+依照 README 初始化新批次、逐阶段运行到 14。部署过的固定面板可直接执行下面这一条。
+
+```bash
+sbatch --cpus-per-task=4 slurm/stage.sbatch height_01 15
+```
+
+检查 `sacct` 的退出码和 `slurm-作业号.out` 末尾的 `Stage 15 completed`。在 `figures/height_01/` 打开 `00_Index.html`，用 `00_Run_Manifest.md` 确认模型、有效样本、分级与校正范围。图、表、说明可整目录复制。输出已存在会停止。重新出图时换 `--job-name`，或用 `--out-dir` 指向新目录。失败后留下的部分文件应保留并核查日志。
+
+### 只重画一部分
+
+```bash
+# 显示本批实际列名与从 1 开始的序号
+python3 gwas.py step height_01 15 --list-traits
+```
+
+```bash
+# 同一性状对齐核查同类模型，单幅主图使用 GEMMA
+sbatch --cpus-per-task=2 slurm/stage.sbatch height_01 15 --job-name height_review \
+  --plots manhattan,model_compare --traits Height --model gemma_lmm --label-style number
+```
+
+```bash
+# 仅查看指定位置。坐标为示例，请替换成实际感兴趣的位置
+sbatch slurm/stage.sbatch height_01 15 --job-name height_detail \
+  --traits Height --plots locus --auto-top-loci 0 --loci Height:Chr2:12000000:100
+```
+
+### 读取已完成的 v4.4.0 批次
+
+```bash
+sbatch --cpus-per-task=4 slurm/stage.sbatch height_archive 15 \
+  --source-run /path/to/project/runs/height_archive --job-name height_archive_all --all-loci
+```
+
+`--source-run` 指向原始批次根目录。该目录、原面板、GFF3 及相关结果需保留在登记位置。兼容 v4.4.0 与 v4.5.0。只读输入，所有模块来自当前代码。默认不探测历史版本或自动补算任何阶段。孤立拷出的 `output`、移动后路径不一致的批次及未通过 Stage00 的批次会被拒绝。
+
+可用 `--dry-run` 核对来源、交付表、校正及所需模型文件是否存在。大文件中的位点、分型和注释在正式绘制时检查。预览不写文件，不能代替正式验收。
+
+## 各模块与交付文件
+
+`--plots all` 为默认值。也可用逗号列出所需模块。模块共享本批结论，输出中会保留必要的中间表。
+
+| 参数名 | 位置及内容 |
+|---|---|
+| `phenotype` | `01_Phenotype` 单列与多列表型分布，亚种、ADMIXTURE 分组和统计表 |
+| `manhattan` | `02_Single_Trait_Manhattans` 单列分级曼哈顿图。`02_Peak_Tables` 逐区间、逐模型列出实际峰、代表位点及注释 |
+| `grid` | `03_Multi_Trait_Grids` 全部所选性状分页面板。超过 12 列时另按一级区间数、二级区间数、最高峰及列名取前 12 |
+| `model_compare` | `04_Model_Comparison` 同一性状各已启用单位点模型纵向对齐，使用统一纵轴范围 |
+| `locus` | `05_Locus_DeepDive_Packs` 区域关联、LD、基因和外显子、纯合分层、极端材料及工作簿，每性状有 `Loci.tsv` |
+| `gene` | `06_FineMapping_and_Genes` 一级和二级区间的后验、可信集、候选基因模型、变异、代表位点、主要单倍型和条件证据，见 `QTL_Index.tsv` |
+| `landscape`、`correlation`、`effects` | `07_Shared_Regions` 共享区间分布、表型相关和每对有效人数、共享位点效应方向 |
+| `differentiation`、`pyramiding`、`stacking` | `08_Alleles` 籼粳频率和分化、剂量累加、每列前 20 份材料、五折复核、标记组合与可选条件比较 |
+| `audit` | `09_Audit` 各级区间的模型支持、稳定性及同一区间候选之间的条件比较 |
+| `tables` | `10_Supplement` 统计表、原分级与校正范围、S1–S6 工作簿、双语方法初稿 |
+
+独立的 `Integrated_Evidence.xlsx` 将性状概览、目录命中、未匹配 A/B 类、候选全表和共享区间分成五页。S1 至 S6 分别提供性状质控、目录命中、候选证据、共享位点方向、分化、材料排名。S3 保留入选范围内全部候选，包括无法估计的项。目录未匹配的 A、B 类候选另见 `Catalog_Unmatched_A_B.tsv`。这两类是优先级标签，不能证明基因为新发现。方法初稿需要结合实际试验设计和图表选择复核后使用。
+
+## 参数
+
+命令行优先于[可选 YAML](../config/plots.yaml)。YAML 使用扁平键名，将连字符换成下划线，路径相对于该 YAML。例 `--config config/plots.yaml --formats pdf`。批次路径与输出路径在命令行指定。可用 `python3 gwas.py step --help` 查看入口。
+
+| 参数 | 效果 |
+|---|---|
+| `--traits` | 默认全部，显式示例 `Height,3-5`。按实际批次的列顺序解析，拒绝重复、越界和未知名称。列名恰为 `ALL` 时可用序号或 YAML 列表单独选择 |
+| `--version` | 可选 `no_bpea` 或 `with_bpea`，仅核对已完成批次的模式 |
+| `--model`、`--compare-models` | 默认主图 `gemma_lmm`，比较默认使用全部已启用单位点模型。可选 `gemma_lmm,rmvp_mlm,emmax,emmax_cov` 中的已启用项 |
+| `--tiers`、`--hide-interchr-ld` | 默认 `1,2,3`，分别为红星、橙菱形、青三角。跨染色体 LD 警告用紫色叉号，允许隐藏 |
+| `--y-break` | `auto` 在最高峰达到 18 时压缩 12 以上区段。`off` 保持线性，正数指定转折点。刻度仍为真实 −log₁₀(P) |
+| `--label-style`、`--max-labels`、`--no-labels` | `compact` 短标签或 `number` 编号加图下对照，单幅默认上限 10。受图面空间限制，放不下的标记仍保留在峰表 |
+| `--tier-label-mins` | 默认 `4,4.8,6,7`，按四种图标顺序。传三个数时警告沿用第三个。也可单用 `--label-min-mlogp` 设置基准 |
+| `--pin-labels` | 逗号分隔的已知基因符号或 QTL 标识白名单，限已选择且有可用峰的区间 |
+| `--no-known-genes`、`--all-known-genes` | 关闭目录注释，或允许显示本性状类别之外的邻近基因 |
+| `--formats`、`--dpi`、`--grid-cols` | 默认 `png,pdf`、300 dpi、自动列数。另支持 `svg`。PDF 和 SVG 保留文字对象，密集散点层栅格化 |
+| `--auto-top-loci`、`--window-kb` | 每性状默认 1 个，左右各 150 kb。按质控、分级、模型峰强度排序。`--all-loci` 选取所有符合条件的区间 |
+| `--locus-anchor` | 自动区间默认按 v2 的 `local` 规则计算局部峰，设为 `model` 可锁定曼哈顿模型峰。手工坐标始终按局部规则处理 |
+| `--loci` | 逗号分隔的 `[性状:]Chr号:位置[:半径kb]`，省略性状时应用到所有所选列。允许从 YAML 传入含 `label` 的坐标字典 |
+| `--threads` | 本地默认 1，也可用 `--local 4`。Slurm 默认使用分配的核数，不允许超配。每个绘图进程依次处理一个性状的各模型 |
+
+## 可选表格
+
+同一 MSU7 面板可以一次性配置下列资源。表格均为带表头的 UTF-8 TSV，ID 按文本匹配。只有使用独立面板目录 `panel/` 时才自动查找其同级 `annotation/` 中的两个标准文件。显式指定的输入优先。没有提供的分组或注释会在清单中说明。
+
+- `--sample-info` 对应 `annotation/samples.tsv`。`Taxa` 必须唯一且覆盖 FAM，可选 `Subspecies`、`Name`、`Code`。亚种值用 `Indica` 和 `Japonica` 做频率比较。缺少亚种时使用 Stage03 分组作图，籼粳分化保留不可估计状态。
+- `--known-genes` 对应 `annotation/known_genes.tsv`。需含 `MSUID`、`Known_Symbol`、`Known_Traits`、`CHR`、`Start`、`Stop`。基因 ID 唯一，坐标采用 MSU7，染色体用 1 至 12。用空坐标表示只能按 ID 匹配。也支持带“汇总”页的标准克隆基因 Excel。目录不完整时，未匹配仅说明该版本目录中未收录。
+- `--trait-meta` 按 `Trait` 匹配[性状说明](../examples/trait_meta.tsv)，可提供 `Label`、`Category`、`Family`、`Direction`。填写类别时优先使用对应目录注释。无类别时显示附近基因，仅作位置提示。用 `higher` 或 `lower` 明示目标方向，也可用 `--higher Height,Mass`、`--lower Days`。未设方向时按升高计分，只作描述。不要把排名直接解释为育种优劣。
+- `--marker-plan` 为 `stacking` 提供[专题方案](../examples/marker_plan.tsv)，示例标识和等位基因仅示范格式。`Group` 为一个比较组，`Traits` 用逗号分列且组内一致。`SNP` 匹配 BIM。`test` 检验 A1 剂量，`Allele` 空白。`adjust` 提供调整位点，填入等位基因时还限定分层展示的纯合背景。`stack` 要填目标等位基因，组合图仅纳入所有指定标记分型完整的材料。显式方案替代按各性状自动选择的组合。专题回归按实际可用的前 5 个主成分和最多 5 个独立祖源列作调整，实际数量写入结果。这些探索性比较不参与 Stage13 候选检验。
+
+## 读图时核对
+
+1. `02_Peak_Tables` 的 `Rep_SNP` 来自 Stage08。图标标识对应模型在区间及两侧各 10 kb 中最小 P 值的位点。分级综合多种模型的证据，因此一级图标可在某个单模型的阈值线下方。图上 Bonferroni、M_eff 线取自本批面板质控。单图的 λGC 来自对应模型。背景低于 3.5 的散点按网格保留实际点位，其余全部保留。判定峰和检验数量均使用未抽稀的数据。
+2. 局部图默认以模型峰为查询中心，在展示区域内优先查找离中心不超过 50 kb 的最小 P 位点。若该范围无有效点则查找展示窗口。用 `Loci.tsv` 区分查询中心、共识代表、模型峰、局部峰和实际 LD 参照。自动区间的两个峰可能不同，局部峰可能落到共识区间外。图中用菱形标出 LD 参照，另一个峰用星形，核查 `Peaks_Differ` 和 `Lead_In_QTL`。LD 为面板内成对有分型的样本上两个位点剂量相关的平方。外显子图使用参考 GFF3，近邻关系不能证明因果。高低极端组各最多 15 份，纯合组秩和检验为探索性比较。
+3. 精细定位图保留原始 `matched` 或 `wald` 模式。只对收敛窗口显示后验，同一 SNP 在不同窗口的记录分别保留。单倍型面板展示每个候选中人数较多的已分型组及均值标准误。Q+K 对比与 BH 采用交付值，不能用图上的组间差异替代。
+4. 表型相关采用成对完整观测。共享区间按所选一级和二级区间合并，间距至多 100 kb，需涉及至少两个性状。共同锚点来自最小 Min_P 的代表位点，rMVP 效应对齐 BIM A1。相关性、共享区间和效应方向会随所选性状改变，均不能单独证明多效性。
+5. 分化要求籼、粳各至少 20 份有分型的材料。累加评分保留相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证中的位点发现使用了全体材料，只复核效应方向和评分关系，不能当作独立群体预测验证。
+6. **校正范围固定在来源批次。** 选择部分性状或分级不会重新计算候选 BH。Stage08 研究性状数与 Stage13 计划内候选检验数是两个量。当前绘图一次读取一个批次，计划未齐时显示 `PENDING` 和不可用的 `BH_Planned`。分批研究的最终校正请查看 [combine 的交付表](../README.md#4-stage13-分批校正)。不将其他研究或未指定的合并表自动写入图中。
+
+## 一次性绘图环境
+
+建议使用独立 Python 3.10 或更新版本，安装[绘图依赖](../env/plots.txt)。在其他站点，示例使用当前 Python 环境执行 `python3 -m pip install -r env/plots.txt`。若标签包含中文，应安装系统可识别的 Noto Sans CJK SC 等字体。Slurm 模板在崖州湾优先使用独立参考目录下的 `plot-env/bin/python3`。在其他站点应确认模板中的解释器与包路径。无需旧绘图项目、旧脚本、固定性状表或指定 PLINK 可执行文件来画图。LD 直接读取当前面板的 BED、BIM 和 FAM。

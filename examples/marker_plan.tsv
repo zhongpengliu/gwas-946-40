@@ -1,0 +1,5 @@
+Group	Traits	Role	Allele	SNP
+Example1	Height	test		Chr2__12000000
+Example1	Height	adjust	G	Chr1__12345
+Example2	Height,GrainWeight	stack	A	Chr2__12000000
+Example2	Height,GrainWeight	stack	T	Chr4__78900

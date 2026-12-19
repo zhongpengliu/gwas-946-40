@@ -1,0 +1,190 @@
+"""Build a relative file index and traceable bilingual methods from the completed batch."""
+from collections import defaultdict
+from html import escape
+from urllib.parse import quote
+
+from workflow.models import VERSION
+from workflow.tables import table
+from workflow.scripts.stage13.candidate_review import COVERAGE
+from .evidence import CANDIDATE_FIELDS, KNOWN_FIELDS
+from .population import EFFECT_COLUMNS, REGION_COLUMNS
+from .style import MODEL, write_tsv
+from .workbook import workbook
+
+
+def overview(batch, atlas):
+    rows = []
+    for t in atlas.opts.traits:
+        ph = batch.audit["phenotype_qc_by_trait"][t]
+        coverage = next(r for r in batch.coverage if r["Trait"] == t)
+        row = dict(Trait=t, Label=atlas.title(t), Family=atlas.family(t), Direction=atlas.direction(t),
+                   Observed=ph["n_valid"], Missing=len(batch.samples)-ph["n_valid"], Source=ph["source_type"],
+                   H2=batch.audit.get("heritability_by_trait", {}).get(t), H2_Status=ph.get("H2_status", "NA"),
+                   **batch.summaries[t])
+        row.update(coverage)
+        for model, data in batch.scans[t].items():
+            row.update({model+"_"+k: v for k, v in data.items()})
+        rows.append(row)
+    return rows
+
+
+def scope_text(coverage):
+    row = coverage[0]
+    return (f"Stage08 n={row['Stage08_N_Traits']} · Stage13 {row['Correction_Scope']} · "
+            f"traits {row['Included_Traits']}/{row['Planned_Traits']} · "
+            f"M_Batch={row['M_Batch']} · M_Planned={row['M_Planned']}")
+
+
+def supplement(batch, opts, qc_rows, known, candidates, effects, freq, top, folder, regions):
+    # Keep all candidates in S3 so the reader can see the original family and negative results.
+    tables = [("Table_S1_Traits_QC", list(qc_rows[0]), qc_rows),
+              ("Table_S2_Known_Genes", KNOWN_FIELDS, known),
+              ("Table_S3_Candidates", CANDIDATE_FIELDS, candidates),
+              ("Table_S4_Shared_Directions", EFFECT_COLUMNS, effects),
+              ("Table_S5_Differentiation", *freq), ("Table_S6_Top20", *top)]
+    for name, columns, rows in tables:
+        write_tsv(folder/(name+".tsv"), columns, rows)
+    workbook(folder/"Supplementary_Tables_S1_to_S6.xlsx", tables)
+    write_tsv(folder/"Stage13_Correction_Scope.tsv", COVERAGE, batch.coverage)
+    novel = [r for r in candidates if r["Priority_Class"] in ("Novel_Star_TierA", "Novel_Strong_TierB")]
+    novel.sort(key=lambda r: (r["Priority_Class"], float(r["BH_Planned"]) if r["BH_Planned"] != "NA" else 2.,
+                              -int(r["Evidence_Dimensions_Met"]), r["Trait"], r["QTL_ID"], r["Gene_ID"]))
+    write_tsv(folder/"Catalog_Unmatched_A_B.tsv", CANDIDATE_FIELDS, novel)
+    workbook(folder/"Integrated_Evidence.xlsx", [
+        ("Traits", list(qc_rows[0]), qc_rows), ("Catalog_Hits", KNOWN_FIELDS, known),
+        ("Catalog_Unmatched_A_B", CANDIDATE_FIELDS, novel),
+        ("Candidates", CANDIDATE_FIELDS, candidates), ("Shared_Regions", REGION_COLUMNS, regions)])
+    selected = [r for r in batch.master if r["Trait"] in opts.traits]
+    write_tsv(folder/"Consensus_All_Tiers.tsv", batch.master_fields, selected)
+
+
+def methods(batch, atlas, qc_rows):
+    opts = atlas.opts
+    qc = batch.qc
+    env = batch.preflight
+    versions = env.get("container_tools", {})
+    tools = []
+    for k in ("bcftools", "plink", "gemma", "magma", "snpEff", "admixture"):
+        if k in versions:
+            tools.append(" ".join(str(versions[k]).split()).split(" by ")[0].strip("* "))
+    samples = ", ".join(f"{r['Trait']} (n={r['Observed']})" for r in qc_rows)
+    model = MODEL[opts.model]
+    settings = ", ".join(batch.identity["enabled_models"])
+    scope = scope_text(batch.coverage)
+    pc = batch.cfg["structure"]["pca_num_pcs"]
+    fine_cn = ("精细定位在同一 GEMMA 零模型下调整表型和基因型，使用配套的 z 统计量和 LD。"
+               if batch.mode == "matched" else "此对照批次使用 Wald z 和未调整的 LD，精细定位对输入方式可能敏感。")
+    fine_en = ("Fine mapping used matched scores and LD after adjusting both phenotypes and genotypes under the same GEMMA null model."
+               if batch.mode == "matched" else "This comparison batch paired Wald z statistics with unadjusted LD. Posterior estimates may be sensitive to that choice.")
+    return f"""# 材料与方法初稿 / Methods draft
+
+{batch.run.name} · v{batch.cfg['pipeline_version']} → Stage15 v{VERSION} · {batch.tag}
+
+{scope}
+
+## 材料与分析
+
+本次选用 {len(qc_rows)} 个表型列，原批次有 {len(batch.names)} 列。样本面板经质控后包含 {qc['n_samples']:,} 份材料和 {qc['n_snps_M']:,} 个 SNP。各表型的有效人数为 {samples}。各模型实际检验位点数、基因组膨胀因子、警告和遗传力状态见表 S1。分析配置使用 {pc} 个主成分。各软件实际启用情况以本批记录为准。
+
+曼哈顿图的主模型为 {model}。Bonferroni 阈值为 {qc['bonf_p']:.9g}，按 {qc['m_eff']:,} 个有效检验计算的参考线为 {qc['p_eff']:.9g}。主图沿用 Stage08 的分级，在每个区间左右各扩展 10 kb，分别选取对应模型中 P 值最小的位点。已知基因文字考虑区间两侧各 50 kb，表 S2 要求区间重叠或该基因列入本区间的 Stage11 表。邻近关系不证明因果。背景点在 −log₁₀(P) 低于 3.5 时按显示网格去重，统计量和高峰使用全部有效记录。
+
+{fine_cn} 仅使用收敛窗口的后验值。图中的 LD 为面板内两个位点同时有分型的材料上计算的剂量相关系数平方。单倍型图使用 Stage11 的分组均值与标准误，Q+K 检验和多重校正沿用 Stage13 交付。只画部分性状时保留原检验范围。BH_Planned 缺失时不能声称通过计划范围校正。
+
+共享区间由同一染色体间隔不超过 100 kb 的一级和二级区间合并，至少涉及两个性状。选择最小 Min_P 对应的代表位点，以 BIM A1 为效应等位基因。共享区域内涉及的性状检验数用于 Bonferroni 校正。共享和同向只描述当前样本。表型相关性使用成对完整记录。高低极端组、分层秩和检验、分化、剂量评分及可选标记比较均为探索性结果。
+
+累加评分在同一条染色体上选相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证仅复核方向与斜率，位点发现使用了整组材料。未指定方向时按表型升高计分，排名只用于描述。组合计数只使用完整分型。表 S5 要求籼、粳各至少 20 份有分型的材料。
+
+## Analysis and visualization
+
+The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNPs. Observations per selected trait were {samples}. The configuration specified {pc} principal components. Model-specific marker counts and QC are reported in S1. The primary display uses {model}, with Bonferroni and effective-test reference P values of {qc['bonf_p']:.9g} and {qc['p_eff']:.9g}. Each symbol indicates the minimum model P value within a consensus interval extended by 10 kb on each side. Only the display background below −log₁₀(P) of 3.5 was thinned. Gene labels use a 50 kb flank. Table S2 requires interval overlap or Stage11 membership.
+
+{fine_en} Only converged window posteriors were used. Local LD is squared dosage correlation using pairwise-complete panel genotypes. Haplotype panels show group means and standard errors. Q+K tests and the study-wide candidate correction retain the original Stage13 family. A missing BH_Planned value provides no study-level conclusion.
+
+Tier 1/2 intervals separated by at most 100 kb on a chromosome were merged and retained if shared across traits. The representative of the lowest Min_P interval was used as the anchor. rMVP MLM effects are reported relative to BIM A1 with Bonferroni correction over planned region–trait comparisons. Phenotype correlations use pairwise-complete observations. Shared signals cannot distinguish linkage from pleiotropy.
+
+Descriptive scores used at most ten representatives separated by at least 1 Mb on each chromosome, requiring calls at ≥70% of loci. Five-fold evaluation assessed direction and slope after full-panel discovery. With no declared direction, scores describe increasing values. Stack counts require all genotypes. Differentiation required at least 20 called accessions per subspecies. Subgroup, marker and stacking comparisons are exploratory.
+
+## 本批记录 / Run details
+
+- Models  {settings}
+- Software  {' · '.join(tools)}
+- Seed  {batch.cfg['random_seed']}
+- SuSiE input  {batch.mode}
+- LD anchor for automatic windows  {opts.locus_anchor}
+- Requested modules  {', '.join(opts.plots)}
+"""
+
+
+def locus_warnings(dest):
+    warnings = []
+    for path in sorted((dest/"05_Locus_DeepDive_Packs").glob("*/Loci.tsv")):
+        _, rows = table(path, ["Peaks_Differ", "Lead_In_QTL", "Status"])
+        diff = sum(r["Peaks_Differ"] == "True" for r in rows)
+        outside = sum(r["Lead_In_QTL"] == "False" for r in rows)
+        missing = sum(r["Status"] == "NO_MARKER" for r in rows)
+        if diff or outside or missing:
+            warnings.append(f"{path.parent.name} · 局部峰与模型峰不同 {diff} 个，LD 参照点在区间外 {outside} 个，"
+                            f"无可用位点 {missing} 个。位置和参照规则见 Loci.tsv。")
+    return warnings
+
+
+def index(batch, atlas, qc_rows, dest):
+    opts = atlas.opts
+    scope = scope_text(batch.coverage)
+    warnings = locus_warnings(dest)
+    if not atlas.has_subspecies:
+        warnings.append("没有亚种注释，籼粳分化无法估计。ADMIXTURE 分组单独显示。")
+    if not atlas.known:
+        warnings.append("没有已知基因参考表，未分类为新基因。")
+    if batch.coverage[0]["Correction_Scope"] != "COMPLETE":
+        warnings.append("计划内候选校正未完成。BH_Planned 为空，合并全部计划批次后再作判读。")
+    if any(r["Direction"] == "increasing" for r in qc_rows):
+        warnings.append("未指定方向的列仅描述数值升高，材料排名不代表育种价值。")
+    if batch.mode != "matched":
+        warnings.append("本批为 Wald 对照模式。请和配套计算分开解读。")
+    for t in opts.traits:
+        for m, values in batch.scans[t].items():
+            notes = [values[k] for k in ("Count_Match", "Lambda_Gate") if values[k] != "PASS"]
+            if notes:
+                warnings.append(f"{t} · {m} · {' / '.join(notes)}")
+        if batch.summaries[t]["SuSiE_Notes"] not in ("NONE_REPORTED", "NO_WINDOWS"):
+            warnings.append(t+" · "+batch.summaries[t]["SuSiE_Notes"])
+    records = [f"# {batch.run.name} · Stage15 v{VERSION}", "",
+               f"Source v{batch.cfg['pipeline_version']} · {batch.tag} · SuSiE {batch.mode}", scope, "",
+               f"Primary model {opts.model} · Comparison {', '.join(opts.compare_models)} · Tiers {opts.tiers}",
+               f"Formats {', '.join(opts.formats)} · {opts.dpi} dpi · Y break {opts.y_break}",
+               f"Automatic locus anchor {opts.locus_anchor} · Local window ±{opts.window_kb} kb",
+               f"Modules {', '.join(opts.plots)}", "",
+               "| Trait | Observed | Missing | Direction | Tier 1 | Tier 2 | Tier 3 |",
+               "|---|---:|---:|---|---:|---:|---:|"]
+    for r in qc_rows:
+        records.append("| "+" | ".join(str(r[k]) for k in ("Trait", "Observed", "Missing", "Direction",
+                                                            "Tier 1", "Tier 2", "Tier 3"))+" |")
+    records.extend(["", "上表为完整批次中所选性状的分级计数。图中数量按绘图筛选及有无可用位点确定。", ""])
+    records += ["- "+w for w in warnings]
+    records += ["", "## 文件索引", ""]
+    sections = defaultdict(list)
+    for path in sorted(dest.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(dest).as_posix()
+            sections[rel.split("/")[0]].append(rel)
+    lines = ['<!doctype html><html lang="zh-CN"><meta charset="utf-8">',
+             '<meta name="viewport" content="width=device-width, initial-scale=1">',
+             '<title>'+escape(batch.run.name)+' · Stage15</title>',
+             '<style>body{font:16px/1.6 system-ui;margin:4vw auto;max-width:74rem;padding:0 2vw;color:#183d51}'
+             'a{color:#006e72;text-decoration-thickness:1px;text-underline-offset:3px}summary{font-weight:650;'
+             'cursor:pointer}details{padding:1em 0;border-top:1px solid #c4d9db}li{overflow-wrap:anywhere}'
+             'p{color:#47627a}</style><body>', '<h1>'+escape(batch.run.name)+' · Stage15</h1>',
+             '<p>'+escape(scope)+'</p><a href="00_Run_Manifest.md">批次和性状信息</a>']
+    lines += ["<p>"+escape(w)+"</p>" for w in warnings]
+    for section, files in sections.items():
+        records.append(f"### {section}")
+        lines.append("<details><summary>"+escape(section)+f" ({len(files)})</summary><ul>")
+        for name in files:
+            records.append(f"- [{name}]({quote(name)})")
+            lines.append(f'<li><a href="{quote(name)}">{escape(name)}</a></li>')
+        records.append("")
+        lines.append("</ul></details>")
+    lines.append("</body></html>")
+    (dest/"00_Run_Manifest.md").write_text("\n".join(records)+"\n", encoding="utf-8")
+    (dest/"00_Index.html").write_text("\n".join(lines)+"\n", encoding="utf-8")

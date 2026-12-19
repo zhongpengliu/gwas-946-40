@@ -24,7 +24,7 @@ from workflow.scripts.stage03.panel import check_panel
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 ROOT = Path(__file__).resolve().parent
-STEPS = [f"{i:02}" for i in range(15)]
+STEPS = [f"{i:02}" for i in range(16)]
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
 
 
@@ -233,6 +233,8 @@ def main():
     stage.add_argument("step", choices=STEPS)
     stage.add_argument("--dry-run", action="store_true")
     stage.add_argument("--local", type=int, metavar="CORES", help="Run on this node without Slurm")
+    from workflow.scripts.stage15.command import add_options, publish
+    add_options(stage)
     study = commands.add_parser("combine", help="Recompute Stage 13 across a complete predeclared study")
     study.add_argument("name", help="Study name from the plan TSV")
     study.add_argument("batches", nargs="+", help="Explicit run names, in any order")
@@ -248,7 +250,11 @@ def main():
             initialize(args, run)
         elif args.command == "combine":
             combine(ROOT, args.name, args.batches, args.workers)
+        elif args.step == "15":
+            publish(ROOT, args)
         else:
+            if any(k.startswith("plot_") for k in vars(args)):
+                raise ValueError("Plotting options require step 15")
             execute(args, run)
     except (ValueError, OSError, csv.Error, yaml.YAMLError) as error:
         parser.error(str(error))

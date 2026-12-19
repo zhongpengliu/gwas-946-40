@@ -1,0 +1,19 @@
+# 可选。命令行同名参数优先，文件路径相对于这个 YAML。
+# 省略 traits 时按本批全部性状及原顺序绘制。
+plots: all
+model: gemma_lmm
+tiers: [1, 2, 3]
+formats: [png, pdf]
+dpi: 300
+grid_cols: 0
+label_style: compact
+tier_label_mins: [4.0, 4.8, 6.0, 7.0]
+max_labels: 10
+y_break: auto
+auto_top_loci: 1
+window_kb: 150
+# 按需启用以下示例，换成自己的列名和位置。
+# traits: [Height, GrainWeight]
+# trait_meta: ../examples/trait_meta.tsv
+# loci:
+#   - {trait: Height, chr: 2, pos: 12000000, window_kb: 100, label: "Region_A"}

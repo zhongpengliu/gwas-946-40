@@ -1,0 +1,103 @@
+"""Annotate existing candidates without refitting, changing ranks or correcting a plot subset."""
+from collections import defaultdict
+
+from workflow.tables import gene_labels, source_labels, table
+from workflow.scripts.downstream.integrate_known_genes_and_candidates import (
+    parse_haplotype_summary, priority_class,
+)
+from workflow.scripts.downstream.table_io import parse_float
+from workflow.scripts.stage13.candidate_review import FIELDS, unique
+from .annotations import short_symbol
+
+
+KNOWN_FIELDS = """Trait QTL_ID Evidence_Tier CHR Rep_SNP Rep_BP Min_P MSUID Known_Symbol RAPID
+Start Stop Distance_kb Known_Traits Trait_Category_Match Known_Annotation_CN In_Selected_Candidates
+Max_PIP QK_Net_Contrast_P BH_Planned RiceData_URL""".split()
+EXTRA = """CHR Start End Strand Priority_Class QTL_Has_Known_Gene Nearby_Known_Genes
+Major_Hap_Effect_Summary Coding_Changes MAGMA_P""".split()
+CANDIDATE_FIELDS = FIELDS + EXTRA
+
+
+def mutation_label(changes):
+    labels = [f"{m['CHR']}:{m['BP']} [{m['Impact']} | {m['Effect']} | {m['Change']}]"
+              for m in sorted(changes, key=lambda r: (r["Impact"], r["BP"]))]
+    return " / ".join(labels[:5])+(f" (+{len(labels)-5} more)" if len(labels) > 5 else "") or "-"
+
+
+class Evidence:
+    def __init__(self, batch, t, atlas, qtls):
+        self.trait = t
+        root = batch.base(t)/"Stage11_Gene_Haplotype_Valid"
+        final = batch.base(t)/"Stage12_Final_Delivery"
+        source = source_labels(batch.cfg, t)
+        gene_source = gene_labels(source, batch.mode)
+        self.gene_fields, self.genes = table(root/"Master_Gene_Prioritization_All.tsv",
+                                             ["QTL_ID", "Gene_ID", "N_High_Mod"], gene_source)
+        by_gene = unique(self.genes, ["QTL_ID", "Gene_ID"])
+        self.hap_fields, self.haps = table(root/"Top_Gene_Haplotypes_Stratified.tsv",
+                                          ["QTL_ID", "Gene_ID", "N", "Mean_Trait"], {"Trait_Name": t})
+        hap = final/"Top_Gene_Haplotypes_Stratified.tsv"
+        if hap.read_bytes() != (root/hap.name).read_bytes():
+            raise ValueError(f"Stage11/12 haplotype summaries differ: {t}")
+        summary = parse_haplotype_summary(hap)
+        self.pair_fields, self.pairs = table(root/"Candidate_Pairs.tsv",
+                                              ["QTL_ID", "Gene_ID", "Other", "Model", "P", "Status"], {"Trait": t})
+        selected = [r for r in batch.candidates if r["Trait"] == t]
+        by_id = unique(selected, ["QTL_ID", "Gene_ID"])
+        for r in self.pairs + self.haps:
+            if ((r["QTL_ID"], r["Gene_ID"]) not in by_id
+                    or ("Other" in r and (r["QTL_ID"], r["Other"]) not in by_id)):
+                raise ValueError(f"Unknown gene in Stage11 comparison: {t} {r['Gene_ID']}")
+        self.known = []
+        symbols = defaultdict(list)
+        for q in qtls:
+            qid = q["QTL_ID"]
+            hits = {g["MSUID"] for g in atlas.near(q, flank=0)}
+            hits.update(g for k, g in by_gene if k == qid and g in atlas.known)
+            for gid in sorted(hits):
+                kg = atlas.known[gid]
+                ref = by_gene.get((qid, gid), {})
+                top = by_id.get((qid, gid), {})
+                bp = int(q["Rep_BP"])
+                distance = "NA"
+                if kg["Start"] and kg["Stop"]:
+                    distance = max(0, kg["Start"]-bp, bp-kg["Stop"])/1000
+                record = {k: q[k] for k in ("Trait", "QTL_ID", "Evidence_Tier", "Rep_SNP", "Rep_BP", "Min_P")}
+                record.update(kg, CHR=q["CHR"], Distance_kb=distance,
+                              Trait_Category_Match="Yes" if atlas.matches(t, kg) else "No",
+                              In_Selected_Candidates="Yes" if top else "No", Max_PIP=ref.get("Max_PIP", "NA"),
+                              QK_Net_Contrast_P=top.get("QK_Net_Contrast_P", "NA"), BH_Planned=top.get("BH_Planned", "NA"))
+                self.known.append(record)
+                symbols[qid].append(short_symbol(kg))
+        self.candidates = []
+        for r in selected:
+            qid, gid = r["QTL_ID"], r["Gene_ID"]
+            g = by_gene[(qid, gid)]
+            for key in ("Max_PIP", "In_CS", "Evidence_Dimensions_Met", "N_High_Mod", "MAGMA_FDR"):
+                if r[key] != g[key]:
+                    raise ValueError(f"Stage11/13 differ for {t} {qid} {gid}: {key}")
+            # Use only the formally delivered planned correction. A missing catalog cannot establish novelty.
+            group = priority_class(gid in atlas.known, parse_float(r["QK_Net_Contrast_P"]),
+                                   parse_float(r["BH_Planned"]), int(r["Evidence_Dimensions_Met"]),
+                                   int(r["N_High_Mod"])) if atlas.known else "No_Catalog"
+            label = "Yes" if symbols[qid] else ("No" if atlas.known else "NA")
+            self.candidates.append(dict(r, CHR=g["CHR"], Start=g["Start"], End=g["End"], Strand=g["Strand"],
+                                        Priority_Class=group, QTL_Has_Known_Gene=label, MAGMA_P=g["MAGMA_P"],
+                                        Nearby_Known_Genes="; ".join(symbols[qid]) or "-",
+                                        Major_Hap_Effect_Summary=summary.get((qid, gid), "NA"),
+                                        Coding_Changes="Not_requested"))
+
+    def annotate_variants(self, variants):
+        for row in self.candidates:
+            row["Coding_Changes"] = mutation_label(variants.get(row["Gene_ID"], []))
+
+
+def describe_regions(regions, qtls, known, candidates):
+    for h in regions:
+        ids = {(q["Trait"], q["QTL_ID"]) for q in qtls if int(q["CHR"]) == h["CHR"]
+               and int(q["Start"]) <= h["End"] and int(q["End"]) >= h["Start"]}
+        symbols = [short_symbol(r) for r in known if (r["Trait"], r["QTL_ID"]) in ids]
+        tier_a = [r["Gene_ID"] for r in candidates if (r["Trait"], r["QTL_ID"]) in ids
+                  and r["Priority_Class"] == "Novel_Star_TierA"]
+        h.update(Known_Genes_In_Hotspot="; ".join(dict.fromkeys(symbols)) or "-",
+                 Novel_Star_TierA_In_Hotspot="; ".join(dict.fromkeys(tier_a)) or "-")

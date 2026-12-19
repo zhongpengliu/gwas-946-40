@@ -1,8 +1,10 @@
-# 水稻定量性状 GWAS · v4.4.0
+# 水稻定量性状 GWAS · v4.5.0
 
 在已部署的崖州湾账号下，复用同一套水稻基因型时，只需准备一张新表型表和一个未用过的批次名。默认采用 926 份材料的独立面板。每次只执行指定阶段，完成后停止。
 
-默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.4.0.md#分阶段并行策略)。
+**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0 批次。已有的 Stage13 继续负责候选检验校正。
+
+默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.5.0.md#分阶段并行策略)。
 
 **精细定位默认使用配套计算。** Stage09 按同一 GEMMA 零模型调整表型与分型，在相同样本上计算输入统计量和 LD。它会影响可信集、基因排序和后续候选校正。新批次不要沿用其他输入方式生成的候选名单或校正值。
 
@@ -18,10 +20,10 @@
 
 ## 2. 创建批次
 
-在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.4.0.md)。
+在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.5.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v440
+cd ~/population_snp/rice_gwas_v450
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -32,14 +34,14 @@ cd ~/population_snp/rice_gwas_v440
 | 有分组、地点等其他列 | `--traits Height GrainWeight` 只选择待分析列 |
 | 数字缺测码 | `--missing-code -99` 对所有选中列生效，可重复指定 |
 | 提供外部遗传力 H² | `--heritability h2.csv`，按 [output_col,H2](examples/h2.csv) 匹配，H² 在 0 到 1 之间或为 NA。可选 source_type 支持 BLUP、zBLUP、SingleEnv、External |
-| Stage08 的研究范围 | `--study-size 40` 指定 Bonferroni 的性状数。默认用计划名单长度，未给名单时用本批性状数 |
+| Stage08 的研究范围 | `--study-size 9` 指定 Bonferroni 的性状数。默认用计划名单长度，未给名单时用本批性状数 |
 | 同一候选研究分批分析 | 每一批初始化时传入相同的 `--study-plan plan.tsv`。见下文的 Stage13 操作 |
 | 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
 | MAGMA 串行对照 | `--magma-mode serial`，仅影响 Stage07。默认 `chromosome` |
 | GEMMA 串行对照 | `--gemma-mode serial`，仅改变 Stage04 的扫描方式。默认 `chromosome` |
 | 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
 | 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
-| 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 14 |
+| 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 15 |
 
 例如，下面这条命令新建一个只将 MAGMA 切换为串行的批次，需另行逐阶段提交。
 
@@ -49,7 +51,7 @@ cd ~/population_snp/rice_gwas_v440
 
 ## 3. 单独提交每个阶段
 
-**复用固定面板按 00 → 02 → 04 至 14 的顺序操作，跳过 01 和 03。** 从仓库根目录运行。以下每个命令对应一个独立操作。等前一个主控作业在 Slurm 显示 `COMPLETED` 且退出码为 `0:0`，再执行下一条。
+**复用固定面板按 00 → 02 → 04 至 15 的顺序操作，跳过 01 和 03。** 从仓库根目录运行。以下每个命令对应一个独立操作。等前一个主控作业在 Slurm 显示 `COMPLETED` 且退出码为 `0:0`，再执行下一条。
 
 ```bash
 # 环境和调度实测。查看 slurm-作业号.out 末尾的 PASS 或 FAIL。
@@ -73,7 +75,7 @@ sbatch slurm/stage.sbatch height_01 04
 
 查询使用 `sacct -X -j 作业号 -o JobID,State,ExitCode,Elapsed`。失败后先检查主控日志，再看本批 `log/stage编号/` 及 `log/slurm-*`。已有部分输出时另建批次。不要删除锁或覆盖目录。
 
-主控默认 2 核、12 小时，使用站点默认分区。00 直接在主控内做独立的工具检查，上例给它 8 核。其余阶段单独为计算子作业分配 CPU。长作业可显式选择分区和时限，例如 `sbatch --partition=Low --time=4-00:00:00 slurm/stage.sbatch height_01 06`。主控和子作业都省略 Slurm 内存参数。调整子作业线程上限、分区和账号见[调度说明](profiles/cluster_generic/README.md)。
+主控默认 2 核、12 小时，使用站点默认分区。00 直接在主控内做独立的工具检查，上例给它 8 核。01–14 单独为计算子作业分配 CPU。15 直接使用主控分配到的核数。长作业可显式选择分区和时限，例如 `sbatch --partition=Low --time=4-00:00:00 slurm/stage.sbatch height_01 06`。主控和子作业都省略 Slurm 内存参数。调整子作业线程上限、分区和账号见[调度说明](profiles/cluster_generic/README.md)。
 
 | 阶段 | 完成后查看 | 需要 |
 |---|---|---|
@@ -92,8 +94,16 @@ sbatch slurm/stage.sbatch height_01 04
 | 12 | 按性状的报告、图和 `AllTraits_*.tsv` | 00–11 |
 | 13 | `Stage13_Candidates/Candidates.tsv`、`Trait_Coverage.tsv` | 08、11 |
 | 14 | `AllTraits_Tier_Robustness.*.tsv` | 04、12 |
+| 15 | [绘图与汇总](docs/stage15.md)，先看 `figures/批次名/00_Index.html` | 完成 00–14，面板可以复用 |
 
-所有输出相对于 `runs/批次名/output/`。05–07 在 `traits/性状/` 下，08–12 再分为 `no_bpea` 或 `with_bpea`。阶段之间不会自动补跑。多个性状可在同一阶段调度并行作业。已有阶段目录包括失败后留下的部分结果均受保护，重新分析请另建批次。复用面板可省去重复的 01 和 03。
+01–14 的输出相对于 `runs/批次名/output/`。05–07 在 `traits/性状/` 下，08–12 再分为 `no_bpea` 或 `with_bpea`。阶段之间不会自动补跑。已有阶段目录包括失败后留下的部分结果均受保护，重新分析请另建批次。
+
+```bash
+# Stage14 完成后单独绘图。只重画时加 --job-name height_01_fig2。
+sbatch --cpus-per-task=4 slurm/stage.sbatch height_01 15
+```
+
+Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编辑文字的 PDF。每性状默认生成一个局部 LD 包，一级、二级区间均生成精细定位图。加 `--all-loci` 可为各级全部有可用位点的区间生成局部包。没有区间时保留可评估的图和空表。换表型无需改绘图脚本，指定育种方向、类别标签或专题比较时见[可选表格](docs/stage15.md#可选表格)。
 
 ## 4. Stage13 分批校正
 
@@ -122,12 +132,12 @@ sbatch slurm/stage.sbatch height_01 04
 | `PENDING` | 已给名单，仍有性状尚未纳入。本批只有 `BH_Batch` |
 | `BATCH_ONLY` | 只给了大于本批性状数的 `--study-size`，未给名单。无法推断完整候选范围 |
 
-例如研究的 Stage08 预设 40 个性状，Stage13 只预设其中 4 个性状作候选复核。每批都指定 `--study-size 40` 和同一张四性状名单。得到的 `BH_Planned` 仅覆盖这 4 个性状。若希望覆盖 40 个性状，应在初始化前列齐 40 个性状，等所有批次完成后再合并。
+例如 Stage08 预设 9 个性状，Stage13 只预设其中 4 个性状作候选复核。每批都指定 `--study-size 9` 和同一张四性状名单。得到的 `BH_Planned` 仅覆盖这 4 个性状。若希望覆盖 9 个性状，应在初始化前列齐 9 个性状，等所有批次完成后再合并。
 
 ## 如何读候选结果
 
 - 先看 Stage12 的 `SuSiE_Input`、`SuSiE_Converged`、`SuSiE_Windows` 和 `SuSiE_Notes`。有提示时看对应的性状报告及 Stage09 的 `susie_summary.json`。PIP 已收敛的窗口仍可能有方差更新警告。没有可信集不等于没有遗传效应。
-- Stage09 位点表保留单点模型的 `BETA`、`SE` 和 `z`。精细定位实际输入见 `z_input` 和 `SuSiE_Input`。[方法和诊断](docs/release-4.4.0.md#精细定位输入与对照)说明两种模式、异常处理及适用范围。Stage13 的候选表、覆盖表均标明方法，跨批汇总只接受相同分析设置。
+- Stage09 位点表保留单点模型的 `BETA`、`SE` 和 `z`。精细定位实际输入见 `z_input` 和 `SuSiE_Input`。[方法和诊断](docs/release-4.5.0.md#精细定位输入与对照)说明两种模式、异常处理及适用范围。Stage13 的候选表、覆盖表均标明方法，跨批汇总只接受相同分析设置。
 - Stage12 报告列出候选末位与紧随其后的同分基因。个别窗口的 PIP 对数值精度敏感，若两者主要靠很小的 PIP 差异分出先后，实验前请复核 Stage11 全部基因表和其他独立证据。
 
 - Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
@@ -151,4 +161,4 @@ sbatch slurm/stage.sbatch height_01 04
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[版本说明及站点准备](docs/release-4.4.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。
+[版本说明及站点准备](docs/release-4.5.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。

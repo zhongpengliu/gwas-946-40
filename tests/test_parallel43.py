@@ -31,11 +31,12 @@ class BatchModes(unittest.TestCase):
                 self.assertEqual(cfg["magma"]["mode"], mode)
                 self.assertEqual(cfg["finemapping"]["input_mode"], "wald" if label == "serial" else "matched")
                 self.assertEqual(cfg["slurm"]["max_threads"], 12)
-                self.assertEqual(cfg["pipeline_version"], "4.4.0")
-                for section in ("input", "runtime"):
-                    for path in cfg[section].values():
-                        if "rice_gwas_resources_" in path:
-                            self.assertIn("/rice_gwas_resources_v440/", path)
+                self.assertEqual(cfg["pipeline_version"], "4.5.0")
+                site = Path.home()/"population_snp/rice_gwas_reference_msu7/site"
+                for key in ("chrom_map", "ref_fasta", "ref_gff3"):
+                    self.assertTrue(Path(cfg["input"][key]).is_relative_to(site), key)
+                for key in ("sif", "host_plink", "ricepilaf_dir", "susie_inf_dir", "r_libs_dir"):
+                    self.assertTrue(Path(cfg["runtime"][key]).is_relative_to(site), key)
             args.magma_mode = "unknown"
             with self.assertRaisesRegex(ValueError, "magma.mode"):
                 initialize(args, root/"invalid")

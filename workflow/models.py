@@ -4,7 +4,7 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.4.0"
+VERSION = "4.5.0"
 Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product bound
 # MAGMA v1.10 requires this many observed samples for --pval N= in either mode.
 MAGMA_MIN_N = 50

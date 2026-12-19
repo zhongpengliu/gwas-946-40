@@ -64,9 +64,8 @@ def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir, workers
     return raw_df, snp_col_map, bim_alleles
 
 
-def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, snp_col_map,
-                 out_m4, breed_targets, seed=2026, workers=1):
-    """Compare Indica and Japonica, then score user-specified trait directions."""
+def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, snp_col_map):
+    """Calculate differentiation once for both the standalone tool and Stage 15."""
     subsp_map = meta_df.set_index("Taxa")["亚种"].to_dict()
     ind_ids = [i for i in geno_df.index if subsp_map.get(i) == "Indica"]
     jap_ids = [i for i in geno_df.index if subsp_map.get(i) == "Japonica"]
@@ -142,52 +141,11 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
         "Freq_All", "Freq_Indica", "Freq_Japonica", "Delta_Ind_minus_Jap", "Wright_Fst",
         "Differentiation_Class", "Known_Gene_In_QTL", "Novel_TierA_Gene"
     ]
-    with (out_m4 / "Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv").open("w", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=cols_diff, delimiter="\t")
-        w.writeheader()
-        for r in diff_rows:
-            w.writerow({k: r[k] for k in cols_diff})
+    return cols_diff, diff_rows, ind_ids, jap_ids
 
-    # Plot Indica vs Japonica Allele Frequency Scatter
-    fig, ax = plt.subplots(figsize=(7.8, 7.2), dpi=300)
-    cmap_cls = {
-        "Indica_Japonica_Divergent": ("#C62828", "Indica-Japonica Divergent (Fst>=0.25 or |df|>=0.4)"),
-        "Moderate_Subpop_Shift": ("#FB8C00", "Moderate Subspecies Shift (0.2<=|df|<0.4)"),
-        "Within_Subpop_Polymorphic": ("#1565C0", "Within-Subpop Polymorphic (both MAF>=5%)"),
-        "Rare_or_Subpop_Specific": ("#78909C", "Rare / Subspecies-Specific"),
-    }
-    ax.plot([0, 1], [0, 1], color="#B0BEC5", ls="--", lw=1.0, zorder=1)
-    ax.fill_between([0, 1], np.clip(np.array([0, 1]) - 0.2, 0, 1), np.clip(np.array([0, 1]) + 0.2, 0, 1),
-                    color="#E3F2FD", alpha=0.35, zorder=0)
-    for cls, (col, lbl) in cmap_cls.items():
-        sub = [r for r in diff_rows if r["Differentiation_Class"] == cls]
-        if sub:
-            ax.scatter([r["_f_ind"] for r in sub], [r["_f_jap"] for r in sub],
-                       s=34, color=col, alpha=0.80, edgecolor="white", lw=0.4, label="{} (n={})".format(lbl, len(sub)), zorder=3)
-    # Annotate up to 10 iconic loci
-    labeled_syms = set()
-    for r in diff_rows:
-        sym = r["Known_Gene_In_QTL"]
-        if sym in ("GSE5", "GW5", "FZP", "NAL1", "Ghd7", "qGW8", "sd1", "FC1", "OsSMAX1") and sym not in labeled_syms:
-            labeled_syms.add(sym)
-            ax.annotate(sym, xy=(r["_f_ind"], r["_f_jap"]),
-                        xytext=(min(0.95, r["_f_ind"] + 0.04), max(0.05, r["_f_jap"] - 0.05)),
-                        fontsize=8.5, fontweight="bold", fontstyle="italic", color="#263238",
-                        arrowprops=dict(arrowstyle="-", color="#455A64", lw=0.6))
-    ax.set_xlim(-0.03, 1.03)
-    ax.set_ylim(-0.03, 1.03)
-    ax.set_xlabel("Allele Frequency in Indica (n = {})".format(len(ind_ids)), fontsize=10.5, fontweight="bold")
-    ax.set_ylabel("Allele Frequency in Japonica (n = {})".format(len(jap_ids)), fontsize=10.5, fontweight="bold")
-    ax.set_title("Subspecies Differentiation of {} Tier 1/2 QTL Lead Alleles (Indica vs. Japonica)".format(len(diff_rows)), fontsize=11.5, fontweight="bold", pad=10)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    if diff_rows:
-        ax.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="white")
-    plt.tight_layout()
-    fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.png"), dpi=300)
-    fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.pdf"))
-    plt.close(fig)
 
+def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targets, seed, workers, trait_order=None):
+    """Shared full-panel selection and five-fold direction/slope evaluation, without plotting."""
     # Each requested trait has its own direction and panel of eligible loci.
     phe_idx = phe_df.set_index("Taxa")
     meta_idx = meta_df.set_index("Taxa")
@@ -199,14 +157,8 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
 
     top_parents_rows = []
     cv_audit_rows = []
-    cols = min(3, len(breed_targets))
-    rows = math.ceil(len(breed_targets) / cols)
-    fig, axes = plt.subplots(rows, cols, squeeze=False, figsize=(5.2*cols, 4.6*rows), dpi=300)
-    for empty in list(axes.flat)[len(breed_targets):]:
-        empty.axis("off")
-
+    panels = {}
     for idx_t, (t, title_en, direction) in enumerate(breed_targets):
-        ax = axes.flat[idx_t]
         audit = {
             "Trait": t, "N_Selected_Loci": 0, "N_Valid_Pheno_70pctCalled": 0,
             "InSample_R2": "NA", "InSample_P": "NA", "CV5_N_Evaluated": 0,
@@ -215,10 +167,8 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
             "Status": "NO_USABLE_LOCI", "CV5_Status": "NOT_RUN",
         }
         cv_audit_rows.append(audit)
-        ax.set_title(title_en, fontsize=8.8)
         if t not in phe_idx:
             audit["Status"] = "MISSING_PHENOTYPE_COLUMN"
-            ax.set_axis_off()
             continue
         # Pick physically spaced Tier 1/2 QTL lead SNPs (>= 1 Mb apart on same chr, sorted by Min_P)
         t_qtls = [q for q in tier12_qtls if q["Trait"] == t and q["Rep_SNP"] in snp_col_map]
@@ -259,8 +209,6 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
         n_used_loci = len(used_locus_cols)
         audit["N_Selected_Loci"] = n_used_loci
         if n_used_loci == 0:
-            ax.set_axis_off()
-            ax.text(0.5, 0.5, "No usable loci", ha="center", transform=ax.transAxes)
             continue
 
         # Require >=70% non-missing genotypes across selected loci (NEVER fabricate missing as het 1.0)
@@ -272,8 +220,6 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
         audit["N_Valid_Pheno_70pctCalled"] = len(df_p)
         if len(df_p) < 3 or df_p["fav_scaled"].nunique() < 2 or df_p["y"].nunique() < 2:
             audit["Status"] = "INSUFFICIENT_DATA" if len(df_p) < 3 else "CONSTANT_SCORE_OR_PHENOTYPE"
-            ax.set_axis_off()
-            ax.text(0.5, 0.5, "Insufficient data or variation", ha="center", transform=ax.transAxes)
             continue
         audit["Status"] = "OK"
         pyramiding_scores["{}_EliteN(/{})".format(t, n_used_loci)] = fav_int
@@ -290,7 +236,9 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
         cv_n_valid = 0
         valid_ids = df_p.index.to_numpy()
         if len(valid_ids) >= 50:
-            rng = np.random.default_rng(seed + idx_t)
+            # Keep the folds for this trait fixed when Stage 15 draws a subset or changes order.
+            seed_index = trait_order.index(t) if trait_order is not None else idx_t
+            rng = np.random.default_rng(seed + seed_index)
             perm = rng.permutation(len(valid_ids))
             folds = np.array_split(perm, 5)
             oof_pred = np.full(len(valid_ids), np.nan, dtype=float)
@@ -359,27 +307,7 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
             "CV5_RMSE": "{:.4f}".format(cv_rmse) if not math.isnan(cv_rmse) else "NA",
         })
 
-        grp = df_p.groupby("n_fav")["y"].agg(["count", "mean", "sem"]).reset_index()
-        grp_plot = grp[grp["count"] >= 5]
-        if grp_plot.empty:
-            ax.text(0.5, 0.5, "No groups with n >= 5", ha="center", transform=ax.transAxes)
-        else:
-            ax.errorbar(grp_plot["n_fav"], grp_plot["mean"], yerr=grp_plot["sem"],
-                    fmt="o-", color="#1565C0" if direction == +1 else "#C62828",
-                    ecolor="#546E7A", elinewidth=1.2, capsize=3.5, markersize=6, lw=1.8, zorder=3)
-            x_line = np.linspace(grp_plot["n_fav"].min(), grp_plot["n_fav"].max(), 50)
-            ax.plot(x_line, intercept + slope * x_line, color="#263238", ls="--", lw=1.1, alpha=0.8)
-        for _, gr in grp_plot.iterrows():
-            ax.text(gr["n_fav"], gr["mean"] + (gr["sem"] if not math.isnan(gr["sem"]) else 0) + (df_p["y"].std() * 0.06),
-                    "n={}".format(int(gr["count"])), ha="center", va="bottom", fontsize=7.0, color="#455A64")
-        cv_txt = " | 5-fold direction/slope CV R2={:.3f}".format(cv_r2) if not math.isnan(cv_r2) else ""
-        ax.set_title("{}\n({} Tier1/2 loci | In-sample R2={:.3f}{})".format(
-            title_en, n_used_loci, r_val ** 2, cv_txt), fontsize=8.8, fontweight="bold")
-        ax.set_xlabel("Favorable Alleles (Called >=70% Loci, Scaled)", fontsize=8.5)
-        ax.set_ylabel("Phenotype Mean +/- SE", fontsize=8.8)
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.grid(axis="y", ls=":", alpha=0.35)
+        panels[t] = df_p, slope, intercept, r_val, cv_r2, n_used_loci
 
         # Top 20 elite accessions for this trait (excluding accessions with <70% called loci)
         df_top = pd.DataFrame({
@@ -410,13 +338,6 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
                 "Phenotype_Value": "{:.3f}".format(float(rr["Phenotype"])),
             })
 
-    fig.suptitle("In-Sample Descriptive Allele Pyramiding Across Selected Traits (Called Genotypes, 5-Fold Direction/Slope CV)",
-                 fontsize=12.0, fontweight="bold", y=0.995)
-    plt.tight_layout(rect=[0, 0, 1, 0.96])
-    fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.png"), dpi=300)
-    fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.pdf"))
-    plt.close(fig)
-
     # Composite multi-trait elite ratio across selected traits (averaged over non-missing traits)
     ratio_cols = [c for c in pyramiding_scores.columns if "_EliteN(/" in c]
     comp_sum = np.zeros(len(pyramiding_scores), dtype=float)
@@ -434,12 +355,110 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
     )
     pyramiding_scores = pyramiding_scores.sort_values("Composite_Elite_Index", ascending=False)
     pyramiding_scores.index.name = "Taxa"
-    pyramiding_scores.to_csv(out_m4 / "Elite_Allele_Pyramiding_Accessions.tsv", sep="\t")
-
     cols_tp = [
         "Breeding_Trait", "Target_Direction", "Rank", "Taxa", "品种名", "亚种", "Z编号",
         "Elite_Alleles_Carried", "Total_Independent_QTLs", "Phenotype_Value"
     ]
+    return pyramiding_scores, cols_tp, top_parents_rows, cv_audit_rows, panels
+
+
+def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, snp_col_map,
+                 out_m4, breed_targets, seed=2026, workers=1):
+    """Compare Indica and Japonica, then score user-specified trait directions."""
+    cols_diff, diff_rows, ind_ids, jap_ids = allele_frequencies(
+        tier12_qtls, novel_rows, known_hits, meta_df, geno_df, snp_col_map)
+    with (out_m4 / "Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv").open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols_diff, delimiter="\t")
+        w.writeheader()
+        for r in diff_rows:
+            w.writerow({k: r[k] for k in cols_diff})
+
+    # Plot Indica vs Japonica Allele Frequency Scatter
+    fig, ax = plt.subplots(figsize=(7.8, 7.2), dpi=300)
+    cmap_cls = {
+        "Indica_Japonica_Divergent": ("#C62828", "Indica-Japonica Divergent (Fst>=0.25 or |df|>=0.4)"),
+        "Moderate_Subpop_Shift": ("#FB8C00", "Moderate Subspecies Shift (0.2<=|df|<0.4)"),
+        "Within_Subpop_Polymorphic": ("#1565C0", "Within-Subpop Polymorphic (both MAF>=5%)"),
+        "Rare_or_Subpop_Specific": ("#78909C", "Rare / Subspecies-Specific"),
+    }
+    ax.plot([0, 1], [0, 1], color="#B0BEC5", ls="--", lw=1.0, zorder=1)
+    ax.fill_between([0, 1], np.clip(np.array([0, 1]) - 0.2, 0, 1), np.clip(np.array([0, 1]) + 0.2, 0, 1),
+                    color="#E3F2FD", alpha=0.35, zorder=0)
+    for cls, (col, lbl) in cmap_cls.items():
+        sub = [r for r in diff_rows if r["Differentiation_Class"] == cls]
+        if sub:
+            ax.scatter([r["_f_ind"] for r in sub], [r["_f_jap"] for r in sub],
+                       s=34, color=col, alpha=0.80, edgecolor="white", lw=0.4, label="{} (n={})".format(lbl, len(sub)), zorder=3)
+    # Label the most differentiated known loci in this run.
+    labeled_syms = set()
+    for r in diff_rows:
+        sym = r["Known_Gene_In_QTL"]
+        if sym not in ("", "-") and sym not in labeled_syms and len(labeled_syms) < 10:
+            labeled_syms.add(sym)
+            ax.annotate(sym, xy=(r["_f_ind"], r["_f_jap"]),
+                        xytext=(min(0.95, r["_f_ind"] + 0.04), max(0.05, r["_f_jap"] - 0.05)),
+                        fontsize=8.5, fontweight="bold", fontstyle="italic", color="#263238",
+                        arrowprops=dict(arrowstyle="-", color="#455A64", lw=0.6))
+    ax.set_xlim(-0.03, 1.03)
+    ax.set_ylim(-0.03, 1.03)
+    ax.set_xlabel("Allele Frequency in Indica (n = {})".format(len(ind_ids)), fontsize=10.5, fontweight="bold")
+    ax.set_ylabel("Allele Frequency in Japonica (n = {})".format(len(jap_ids)), fontsize=10.5, fontweight="bold")
+    ax.set_title("Subspecies Differentiation of {} Tier 1/2 QTL Lead Alleles (Indica vs. Japonica)".format(len(diff_rows)), fontsize=11.5, fontweight="bold", pad=10)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    if diff_rows:
+        ax.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="white")
+    plt.tight_layout()
+    fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.png"), dpi=300)
+    fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.pdf"))
+    plt.close(fig)
+
+    pyramiding_scores, cols_tp, top_parents_rows, cv_audit_rows, panels = score_tables(
+        tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targets, seed, workers)
+    cols = min(3, len(breed_targets))
+    rows = math.ceil(len(breed_targets) / cols)
+    fig, axes = plt.subplots(rows, cols, squeeze=False, figsize=(5.2*cols, 4.6*rows), dpi=300)
+    for empty in list(axes.flat)[len(breed_targets):]:
+        empty.axis("off")
+
+    for idx_t, (t, title_en, direction) in enumerate(breed_targets):
+        ax = axes.flat[idx_t]
+        if t not in panels:
+            ax.set_axis_off()
+            ax.text(.5, .5, cv_audit_rows[idx_t]["Status"], ha="center", transform=ax.transAxes)
+            continue
+        df_p, slope, intercept, r_val, cv_r2, n_used_loci = panels[t]
+        grp = df_p.groupby("n_fav")["y"].agg(["count", "mean", "sem"]).reset_index()
+        grp_plot = grp[grp["count"] >= 5]
+        if grp_plot.empty:
+            ax.text(0.5, 0.5, "No groups with n >= 5", ha="center", transform=ax.transAxes)
+        else:
+            ax.errorbar(grp_plot["n_fav"], grp_plot["mean"], yerr=grp_plot["sem"],
+                    fmt="o-", color="#1565C0" if direction == +1 else "#C62828",
+                    ecolor="#546E7A", elinewidth=1.2, capsize=3.5, markersize=6, lw=1.8, zorder=3)
+            x_line = np.linspace(grp_plot["n_fav"].min(), grp_plot["n_fav"].max(), 50)
+            ax.plot(x_line, intercept + slope * x_line, color="#263238", ls="--", lw=1.1, alpha=0.8)
+        for _, gr in grp_plot.iterrows():
+            ax.text(gr["n_fav"], gr["mean"] + (gr["sem"] if not math.isnan(gr["sem"]) else 0) + (df_p["y"].std() * 0.06),
+                    "n={}".format(int(gr["count"])), ha="center", va="bottom", fontsize=7.0, color="#455A64")
+        cv_txt = " | 5-fold direction/slope CV R2={:.3f}".format(cv_r2) if not math.isnan(cv_r2) else ""
+        ax.set_title("{}\n({} Tier1/2 loci | In-sample R2={:.3f}{})".format(
+            title_en, n_used_loci, r_val ** 2, cv_txt), fontsize=8.8, fontweight="bold")
+        ax.set_xlabel("Favorable Alleles (Called >=70% Loci, Scaled)", fontsize=8.5)
+        ax.set_ylabel("Phenotype Mean +/- SE", fontsize=8.8)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.grid(axis="y", ls=":", alpha=0.35)
+
+    fig.suptitle("In-Sample Descriptive Allele Pyramiding Across Selected Traits (Called Genotypes, 5-Fold Direction/Slope CV)",
+                 fontsize=12.0, fontweight="bold", y=0.995)
+    plt.tight_layout(rect=[0, 0, 1, 0.96])
+    fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.png"), dpi=300)
+    fig.savefig(str(out_m4 / "Fig_Elite_Allele_Pyramiding_Accumulation.pdf"))
+    plt.close(fig)
+
+    pyramiding_scores.to_csv(out_m4 / "Elite_Allele_Pyramiding_Accessions.tsv", sep="\t")
+
     with (out_m4 / "Top20_Elite_Breeding_Parents_Per_Trait.tsv").open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=cols_tp, delimiter="\t")
         w.writeheader()

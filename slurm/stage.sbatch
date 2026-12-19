@@ -9,4 +9,7 @@ set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 # 主控使用站点默认分区和内存。子作业读取本批配置。
 export PATH="$HOME/miniconda3/bin:/opt/gridview/slurm/bin:$PATH"
+if [[ "${2:-}" == 15 && -x "$HOME/population_snp/rice_gwas_reference_msu7/plot-env/bin/python3" ]]; then
+    export PATH="$HOME/population_snp/rice_gwas_reference_msu7/plot-env/bin:$PATH"
+fi
 exec python3 gwas.py step "$@"

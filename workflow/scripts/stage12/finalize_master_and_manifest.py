@@ -7,7 +7,6 @@ import csv
 import json
 import sys
 import time
-from collections import defaultdict
 from pathlib import Path
 
 
@@ -15,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import NOTICES, usable
 from workflow.models import remmax_fit
 from workflow.scripts.stage12.delivery import (
-    batch_settings, delivery_counts, read_finemapping, read_single_locus, validate_counts,
+    batch_settings, delivery_counts, prioritized_labels, read_finemapping, read_single_locus, validate_counts,
 )
 from workflow.tables import gene_labels, source_labels, table
 
@@ -110,18 +109,11 @@ def main():
                                          "combined_score", "Cutoff", "Selected"])
     if {r["QTL_ID"] for r in ties} - {r["QTL_ID"] for r in rows}:
         raise ValueError("Unmatched RicePilaf boundary tie")
-    by_qtl = defaultdict(list)
-    for gene in genes:
-        sym = f" ({gene['Known_Symbol']})" if gene["Known_Symbol"] != "-" else ""
-        by_qtl[gene["QTL_ID"]].append(
-            f"{gene['Gene_ID']}{sym} [{gene['Evidence_Dimensions_Met']}*/PIP={gene['Max_PIP']}]")
     hdr.append("Top_Prioritized_Genes")
-    for row in rows:
+    for row, label in zip(rows, prioritized_labels(rows, genes)):
         if row["REMMAX_Fit"] != fits["remmax_variance_fit"]:
             raise ValueError("Stage08 and Stage06 REMMAX fit states disagree")
-        row["Top_Prioritized_Genes"] = "; ".join(by_qtl[row["QTL_ID"]]) or (
-            "Tier3_NotFinemapped" if row["Evidence_Tier"] == "Tier 3" else "No_Prioritized_Gene"
-        )
+        row["Top_Prioritized_Genes"] = label
     manifest = {
         **identity, **fits, **counts,
         "trait": args.trait,
