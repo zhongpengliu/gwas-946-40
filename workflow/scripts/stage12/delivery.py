@@ -1,5 +1,4 @@
 """Shared Stage 12 checks for one configuration, one panel and one set of traits."""
-import csv
 import hashlib
 import json
 import math
@@ -7,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from workflow.tables import table
 from workflow.models import SINGLE_LOCUS, VERSION, analysis_tag, validate_models
 
 GATE = "Lambda_Gate(0.85-1.15)"
@@ -54,18 +54,6 @@ def batch_settings(path):
     return cfg, identity
 
 
-def table(path, required):
-    with open(path, encoding="utf-8", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        fields = reader.fieldnames or []
-        if len(set(fields)) != len(fields) or not set(required) <= set(fields):
-            raise ValueError(f"Incomplete or duplicate columns: {path}")
-        rows = list(reader)
-        if any(None in row or None in row.values() for row in rows):
-            raise ValueError(f"Malformed rows: {path}")
-    return fields, rows
-
-
 def read_single_locus(path, cfg, panel_m):
     """Retain warnings and invalid counts even for traits with zero QTLs."""
     traits = cfg["traits"]["gwas_traits"]
@@ -87,11 +75,27 @@ def read_single_locus(path, cfg, panel_m):
                 or not math.isfinite(lam) or lam < 0 or row[GATE] not in ("PASS", "WARN_LAMBDA")
                 or (not near_cut and (row[GATE] == "PASS") != (.85 <= lam <= 1.15))):
             raise ValueError(f"Inconsistent Stage 04 counts or lambda: {tr} {model}")
+        analyzed = row.get("N_Analyzed", "NA")
         qc[tr][model] = {**{k: int(row[k]) for k in counts}, "Lambda_GC": lam,
+                         "N_Analyzed": int(analyzed) if analyzed != "NA" else None,
                          "Count_Match": count_gate, "Lambda_Gate": row[GATE]}
     if any(set(records) != set(models) for records in qc.values()):
         raise ValueError("Incomplete model-by-trait Stage 04 quality control")
     return qc
+
+
+def validate_counts(qc, phenotype, trait, qtls, scans):
+    panel_n = qc["n_samples"]
+    observed = phenotype["phenotype_qc_by_trait"][trait]["n_valid"]
+    if (type(observed) is not int or not 15 <= observed <= panel_n or
+            phenotype.get("n_samples", panel_n) != panel_n):
+        raise ValueError(f"Stage 01 and Stage 02 sample counts disagree: {trait}")
+    for model, scan in scans.items():
+        if scan["N_Analyzed"] not in (None, observed):
+            raise ValueError(f"Stage 04 sample count mismatch: {trait} {model}")
+    for row in qtls:
+        if int(row["N_Pheno"]) != observed or not 0 <= int(row["N_Called_Pheno"]) <= observed:
+            raise ValueError(f"Stage 08 sample counts disagree with Stage 02: {trait}")
 
 
 def delivery_counts(qtls, genes):

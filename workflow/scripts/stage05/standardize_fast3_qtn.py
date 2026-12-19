@@ -101,9 +101,11 @@ def main():
     if (args.trait or empty) and (xlsx.name != f"{trait}_result.xlsx" or mid.name != f"{trait}_midresult.csv"):
         raise ValueError("Fast3 workbook and scan must match the selected trait")
     log = args.fit_log.read_text(encoding="utf-8", errors="replace") if args.fit_log else ""
-    calls = re.findall(r"(?m)^\s*No QTN is detected in\s+(\S+)\s+trait!\s*$", log)
+    lines = log.splitlines()
+    calls = [(i, match[1]) for i, line in enumerate(lines)
+             if (match := re.fullmatch(r"\s*No QTN is detected in\s+(\S+)\s+trait!\s*", line))]
     if empty or calls:
-        if (calls != [trait] or log.find("No QTN is detected in") > log.find("FAST3_QTN_DONE")
+        if (len(calls) != 1 or calls[0][1] != trait or calls[0][0] >= lines.index("FAST3_QTN_DONE")
                 or any(any(cell.strip() for cell in row) for row in rows[1:])):
             raise ValueError("Fast3 workbook and no-QTN completion do not agree")
     write_lod_results(args, "fast3_qtn", iter(rows), mid, {

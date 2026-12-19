@@ -14,6 +14,9 @@ import tempfile
 from pathlib import Path
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.scripts.stage04.standardize_gwas import coord, gemma_counts, read_bim
+
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from vcf_depth import has_format_dp, region_calls, call_group
@@ -139,13 +142,21 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
     return out
 
 
-def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: int):
+EMPTY_SCAN = (0, 0, 0, "NA", None, "NA", None)
+
+
+def parse_gemma_assoc(label: Path, prefix: Path, observed: int, exclude_snp: str, local_lo: int, local_hi: int):
     """Parse GEMMA cond.assoc.txt returning detailed counts & peaks AFTER excluding exclude_snp.
 
     Returns (n_total_snps, n_other_snps, n_local_snps, loc_top, loc_minp, chr_top, chr_minp).
     """
+    assoc = Path(f"{label}.assoc.txt")
     if not assoc.is_file():
-        return 0, 0, 0, "NA", None, "NA", None
+        return EMPTY_SCAN
+    variants = read_bim(f"{prefix}.bim")
+    total, tested, samples = gemma_counts(f"{label}.log.txt", None, chromosome=True)
+    if total != len(variants) or samples != observed:
+        raise ValueError(f"Inconsistent conditional GEMMA log: {label}")
     n_total = 0
     n_other = 0
     n_local = 0
@@ -153,12 +164,17 @@ def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: in
     chr_top, chr_p = "NA", None
     with assoc.open(encoding="utf-8") as af:
         reader = csv.DictReader(af, delimiter="\t")
-        if not {"rs", "ps", "p_wald"} <= set(reader.fieldnames or []):
+        fields = reader.fieldnames or []
+        if len(fields) != len(set(fields)) or not {"chr", "rs", "ps", "allele1", "allele0", "p_wald"} <= set(fields):
             raise ValueError(f"Incomplete conditional GEMMA header: {assoc}")
         for row in reader:
             if None in row or None in row.values() or not row["rs"].strip():
                 raise ValueError(f"Malformed GEMMA result at line {reader.line_num}")
             rs, ps = row["rs"], int(row["ps"])
+            variant = variants.pop(rs, None)
+            if (variant is None or coord(row["chr"], row["ps"]) != variant[:2]
+                    or {row["allele1"], row["allele0"]} != set(variant[2:])):
+                raise ValueError(f"Duplicate or mismatched conditional marker {rs}: {assoc}")
             pv = gemma_p(row["p_wald"])
             if pv is None:
                 continue
@@ -172,6 +188,8 @@ def parse_gemma_assoc(assoc: Path, exclude_snp: str, local_lo: int, local_hi: in
                 n_local += 1
                 if loc_p is None or pv < loc_p:
                     loc_p, loc_top = pv, rs
+    if total - len(variants) != tested:
+        raise ValueError(f"Conditional GEMMA row count differs from log: {assoc}")
     return n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p
 
 
@@ -310,8 +328,9 @@ def main():
                     cf.write("\t".join(covariates + extra) + "\n")
 
             g_proc = run_gemma(c_bfile, args, cov_p, gemma_miss, len(pheno_ok_idx), "cond")
-            assoc = tmpd / "cond.assoc.txt"
-            n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = parse_gemma_assoc(assoc, snp, local_lo, local_hi)
+            peaks = EMPTY_SCAN if g_proc.returncode else parse_gemma_assoc(
+                tmpd / "cond", c_bfile, len(pheno_ok_idx), snp, local_lo, local_hi)
+            n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = peaks
             if g_proc.returncode != 0 or n_total == 0:
                 n_fail += 1
                 err_lines = (g_proc.stderr or g_proc.stdout or "").strip().splitlines()
@@ -366,8 +385,9 @@ def main():
                     for i, iid in enumerate(fam_iids):
                         acf.write("\t".join(base_cov[i] + [str(untyped_map[iid])]) + "\n")
                 aproc = run_gemma(c_bfile, args, anc_cov_p, gemma_miss, len(pheno_ok_idx), f"cond_{anc['name']}")
-                a_assoc = tmpd / f"cond_{anc['name']}.assoc.txt"
-                an_tot, an_other, an_loc, aloc_top, aloc_p, achr_top, achr_p = parse_gemma_assoc(a_assoc, "", local_lo, local_hi)
+                peaks = EMPTY_SCAN if aproc.returncode else parse_gemma_assoc(
+                    tmpd / f"cond_{anc['name']}", c_bfile, len(pheno_ok_idx), "", local_lo, local_hi)
+                an_tot, an_other, an_loc, aloc_top, aloc_p, achr_top, achr_p = peaks
                 if aproc.returncode != 0 or an_tot == 0:
                     checks.append(
                         f"Anchor_Untyped_Sensitivity\t{qid}\t{tier}\tChr{ch}\t{anc['name']}_Untyped\t{q['Min_P']}\t"

@@ -88,6 +88,7 @@ def write_audit(path, audit):
 def aligned_scan(reader, header, bim):
     """Fast3 and rMVP save a row per BIM marker, in order. Validate even unselected rows."""
     sid, ch, bp = marker_columns(header)
+    seen = set()
     with open(bim, encoding="utf-8") as panel:
         for i, (row, line) in enumerate(zip_longest(reader, panel), 1):
             if row is None or line is None:
@@ -96,6 +97,9 @@ def aligned_scan(reader, header, bim):
             if len(row) != len(header) or len(fields) != 6:
                 raise ValueError(f"Malformed scan or BIM record at marker {i}")
             chrom, snp, _, pos, a1, a2 = fields
+            if snp in seen or snp == ".":
+                raise ValueError(f"Duplicate or missing BIM marker at {i}: {snp}")
+            seen.add(snp)
             if row[sid].strip() != snp or coordinate(row[ch], row[bp]) != coordinate(chrom, pos):
                 raise ValueError(f"Scan marker {i} disagrees with BIM: {snp}, {row[sid]}")
             if a1 == a2 or a1 not in {"A", "C", "G", "T"} or a2 not in {"A", "C", "G", "T"}:
@@ -105,8 +109,6 @@ def aligned_scan(reader, header, bim):
 
 def read_lod_hits(args, model, rows):
     """Final QTN calls require an explicit LOD, even if an optional P is available."""
-    if not math.isfinite(args.min_lod) or args.min_lod <= 0:
-        raise ValueError("min_lod must be positive")
     header = next(rows, [])
     sid, ch, bp = marker_columns(header)
     lod = column(header, "LOD", "LOD score", "QTN LOD", "QTN LOD score")
@@ -141,9 +143,9 @@ def read_lod_hits(args, model, rows):
 
 def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
     no_qtn = audit.get("result_status") == "NO_QTN"
+    if not math.isfinite(args.min_lod) or args.min_lod <= 0:
+        raise ValueError("min_lod must be positive")
     if no_qtn:
-        if not math.isfinite(args.min_lod) or args.min_lod <= 0:
-            raise ValueError("min_lod must be positive")
         positions, selected, n_below = {}, [], 0
     else:
         positions, selected, n_below = read_lod_hits(args, model, rows)

@@ -1,7 +1,6 @@
 """Pool completed batches from one fixed panel. Only named runs are opened."""
 import csv
 import hashlib
-from pathlib import Path
 
 import yaml
 
@@ -18,6 +17,8 @@ def shared_settings(cfg):
     settings = dict(cfg)
     for key in ("output_dir", "log_dir", "tmpdir", "benchmark_dir", "env_versions_file"):
         settings.pop(key, None)
+    # Queue selection and billing do not change the statistical settings.
+    settings["slurm"] = {"max_threads": cfg["slurm"].get("max_threads")}
     settings["traits"] = {k: v for k, v in cfg["traits"].items() if k not in ("gwas_traits", "primary_trait")}
     settings["input"] = {k: v for k, v in cfg["input"].items()
                          if k not in ("traits_table", "heritability_table", "vcf", "keep_samples_list")}
@@ -50,10 +51,15 @@ def combine(project, name, batches, workers):
         if (run.is_symlink() or cfg.get("pipeline_version") != VERSION or cfg["project_dir"] != str(project)
                 or cfg["output_dir"] != str(run / "output")):
             raise ValueError(f"Run path or version mismatch: {batch}")
-        read_preflight(cfg["env_versions_file"], hashlib.sha256(config.read_bytes()).hexdigest(),
-                       cfg["models"]["bpea"])
+        snapshot = run / "Stage00/env_versions.json"
+        if cfg.get("env_versions_file") != str(snapshot) or snapshot.is_symlink() or not snapshot.is_file():
+            raise ValueError(f"Missing or foreign Stage 00 record: {batch}")
+        preflight = read_preflight(snapshot, hashlib.sha256(config.read_bytes()).hexdigest(), cfg["models"]["bpea"])
         plan = cfg.get("candidate_plan")
         settings = shared_settings(cfg)
+        settings["git_commit"] = preflight.get("git_commit")
+        if preflight.get("git_modified"):
+            raise ValueError(f"Modified code at Stage 00: {batch}")
         if not plan or plan["name"] != name or (reference is not None and reference != settings):
             raise ValueError(f"Study plan, panel or analysis settings mismatch: {batch}")
         reference = settings

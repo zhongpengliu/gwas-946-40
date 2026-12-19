@@ -14,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import NOTICES, usable
 from workflow.models import remmax_fit
-from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, table
+from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, validate_counts
+from workflow.tables import source_labels, table
 
 
 def read_preflight(path, cfg_sha, use_bpea):
@@ -92,8 +93,10 @@ def main():
     if set(ph["phenotype_qc_by_trait"]) != set(identity["batch_traits"]):
         raise ValueError("Stage 02 and delivery traits differ")
     scans = read_single_locus(args.lambda_qc, cfg, qc["n_snps_M"])
-    _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Known_Symbol", "Evidence_Dimensions_Met", "Max_PIP"])
-    hdr, rows = table(args.master_qtl, ["QTL_ID", "Evidence_Tier", "REMMAX_Fit"])
+    source = source_labels(cfg, args.trait)
+    _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Known_Symbol", "Evidence_Dimensions_Met", "Max_PIP"], source)
+    hdr, rows = table(args.master_qtl, ["QTL_ID", "Evidence_Tier", "REMMAX_Fit", "N_Pheno", "N_Called_Pheno"], source)
+    validate_counts(qc, ph, args.trait, rows, scans[args.trait])
     counts = delivery_counts(rows, genes)
     _, ties = table(args.ricepilaf_ties, ["name", "QTL_ID", "interval", "rank", "Gene",
                                          "combined_score", "Cutoff", "Selected"])

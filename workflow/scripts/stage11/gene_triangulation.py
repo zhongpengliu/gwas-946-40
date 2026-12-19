@@ -9,10 +9,14 @@ import csv
 import json
 import math
 import re
+import sys
 import urllib.parse
 from collections import defaultdict
 from pathlib import Path
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.tables import source_labels
 
 
 def interval_genes(gff3, qtl_intervals):
@@ -151,6 +155,7 @@ def read_ricepilaf(directory, win_to_qtl):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--config", required=True)
+    p.add_argument("--trait", help="Trait selected in this initialized batch")
     p.add_argument("--windows-tsv", required=True)
     p.add_argument("--gff3", required=True)
     p.add_argument("--susie-pips", required=True)
@@ -166,6 +171,7 @@ def main():
         p.error("workers must be positive")
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    source = source_labels(cfg, args.trait)
     gcfg = cfg["gene_prioritization"]
     up_bp = int(gcfg["gene_up_bp"])
     down_bp = int(gcfg["gene_down_bp"])
@@ -178,7 +184,8 @@ def main():
     known = gcfg.get("known_genes", {}) or {}
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
-    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_CS\tCS_Coverage\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note\n"
+    hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_CS\tCS_Coverage\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note"
+    hdr_all += "".join("\t" + field for field in source) + "\n"
     if not windows:
         for op in (args.out_all, args.out_top):
             t = Path(op + ".tmp"); t.parent.mkdir(parents=True, exist_ok=True); t.write_text(hdr_all, encoding="utf-8"); t.replace(op)
@@ -298,7 +305,7 @@ def main():
                     r["N_High_Mod"], r["N_Func_P"], r["Func_Var_Status"], r["Func_Var_MLM_P"],
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],
-                    r["Evidence_Dimensions_Met"], r["MSU7_Note"]
+                    r["Evidence_Dimensions_Met"], r["MSU7_Note"], *source.values()
                 ])) + "\n")
         tmp.replace(path)
 

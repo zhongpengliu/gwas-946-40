@@ -132,6 +132,17 @@ class TestDelivery(unittest.TestCase):
             self.assertIn(reason, report)
             self.assertIn("仅供诊断", report)
 
+    def test_phenotype_and_interval_counts_match_panel_even_for_empty_delivery(self):
+        from workflow.scripts.stage12.delivery import validate_counts
+        for n, rows in [(999, []), (99, [{"N_Pheno": "100"}]), (100, [{"N_Pheno": "100", "N_Called_Pheno": "101"}])]:
+            ph = {"phenotype_qc_by_trait": {"Height": {"n_valid": n}}}
+            with self.assertRaises(ValueError):
+                validate_counts({"n_samples": 100}, ph, "Height", rows, {})
+        ph = {"phenotype_qc_by_trait": {"Height": {"n_valid": 100}}}
+        validate_counts({"n_samples": 100}, ph, "Height", [], {})
+        with self.assertRaises(ValueError):
+            validate_counts({"n_samples": 100}, ph, "Height", [], {"gemma_lmm": {"N_Analyzed": 80}})
+
     def test_consensus_to_supplement(self):
         d, out = self.d, self.out
         qc = out / "Stage01_GenotypeQC/qc_metrics.json"

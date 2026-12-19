@@ -31,10 +31,17 @@ def main():
         if header[p] != "P" and header[p] + ".csv" != Path(raw_csv).name:
             raise ValueError("FarmCPU trait header does not match filename")
         # rMVP VCF maps label REF/ALT as A1/A2 in some versions.
-        ref, alt = ("REF", "ALT") if "REF" in header or "ALT" in header else ("A1", "A2")
-        has_pair = ref in header or alt in header
-        i_alt = column(header, alt, required=has_pair)
-        i_ref = column(header, ref, required=has_pair)
+        i_alt = column(header, "ALT", required=False)
+        i_ref = column(header, "REF", required=False)
+        i_a1 = column(header, "A1", required=False)
+        i_a2 = column(header, "A2", required=False)
+        if i_alt is None and i_ref is None:
+            i_ref, i_alt = i_a1, i_a2
+        elif i_a1 is not None or i_a2 is not None:
+            raise ValueError("Ambiguous FarmCPU allele columns")
+        if (i_alt is None) != (i_ref is None):
+            raise ValueError("Incomplete FarmCPU allele pair")
+        has_pair = i_alt is not None
         beta = column(header, "Effect", required=False)
         se = column(header, "SE", required=False)
         for row, alleles in aligned_scan(reader, header, bim_p):

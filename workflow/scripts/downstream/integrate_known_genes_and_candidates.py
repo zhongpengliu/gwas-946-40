@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -28,6 +29,9 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import VERSION
 
 MSU_RE = re.compile(r"LOC_Os\d{2}g\d{5}", re.IGNORECASE)
 RAP_RE = re.compile(r"Os\d{2}g\d{7}", re.IGNORECASE)
@@ -464,7 +468,7 @@ def phenotype_summary(audit, trait, meta_h2):
 def verify_manifest(manifest, config_hash, trait, tag, previous_run=None):
     """Require all traits to share one Stage 12 mode and effective configuration."""
     version = manifest.get("pipeline_version")
-    if manifest.get("config_sha256") != config_hash or version != "4.4.0":
+    if manifest.get("config_sha256") != config_hash or version != VERSION:
         raise ValueError(f"Outdated Stage 12 run for {trait}. Check config and recompute using this version.")
     if manifest.get("trait") != trait or manifest.get("downstream_tag") != tag:
         raise ValueError(f"Stage 12 trait/tag mismatch for {trait} in {tag}")

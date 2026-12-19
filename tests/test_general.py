@@ -283,5 +283,5 @@ class GeneralTests(unittest.TestCase):
         s11.mkdir()
         (s8 / "Master_QTL_Consensus.tsv").write_text("QTL_ID\tN_Pheno\n")
         (s11 / "Top_Candidate_Genes_Per_QTL.tsv").write_text("QTL_ID\tGene_ID\tIs_TE\n")
-        (s11 / "Top_Gene_Haplotype_Contrasts.tsv").write_text("QTL_ID\tGene_ID\tHap_Test_Status\n")
+        (s11 / "Top_Gene_Haplotype_Contrasts.tsv").write_text("QTL_ID\tGene_ID\tHap_Test_Status\tQK_Net_Contrast_P\tN_Typed_Pheno\n")
         self.assertEqual(list(collect("Height", self.root)), [])

@@ -10,7 +10,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, table
+from workflow.scripts.stage12.delivery import batch_settings, delivery_counts, read_single_locus, validate_counts
+from workflow.tables import source_labels, table
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
 
@@ -59,11 +60,13 @@ def main():
         manifest = json.loads((s12 / "run_manifest.json").read_text(encoding="utf-8"))
         if not r_file.is_file() or r_file.stat().st_size == 0:
             raise ValueError(f"Missing or empty report: {r_file}")
-        fields, master = table(m_file, ["QTL_ID", "Regional_Tier", "Model_Lead_r2", "Evidence_Tier",
-                                        "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"])
+        source = source_labels(cfg, tr)
+        fields, master = table(m_file, ["QTL_ID", "N_Pheno", "Regional_Tier", "Model_Lead_r2", "Evidence_Tier",
+                                        "N_Hom_Minor_Pheno", "N_Called_Pheno", "F_MISS_Pheno"], source)
         if "Trait" in fields:
             raise ValueError(f"Unexpected pre-merged master: {m_file}")
-        _, genes = table(g_file, ["QTL_ID", "Gene_ID"])
+        _, genes = table(g_file, ["QTL_ID", "Gene_ID"], source)
+        validate_counts(qc, manifest["phenotype_audit"], tr, master, scans[tr])
         counts = delivery_counts(master, genes)
         expected = dict(identity, trait=tr, single_locus_qc=scans[tr], **counts)
         for key, value in expected.items():

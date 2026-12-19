@@ -126,6 +126,16 @@ class MultiLocusAdapters(unittest.TestCase):
         self.assertEqual(audit["n_midresult"], 2)
         self.assertEqual(len((self.work / "manht").read_text().splitlines()), 3)
 
+    def test_fast3_completion_is_a_full_log_line_even_in_trait_names(self):
+        trait = "FAST3_QTN_DONE"
+        book = Workbook()
+        book.active.title = "result.Q"
+        book.save(self.work / f"{trait}_result.xlsx")
+        (self.work / f"{trait}_midresult.csv").write_text("MarkerID,CHR,POS,pval\nx,1,100,0.1\ny,1,200,0.9\n")
+        (self.work / "fit").write_text(f"trait {trait}\nNo QTN is detected in {trait} trait!\nFAST3_QTN_DONE\n")
+        _, audit = self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--trait", trait, "--fit-log", "fit")
+        self.assertEqual(audit["result_status"], "NO_QTN")
+
     def test_fast3_rejects_hits_with_no_hit_log(self):
         self.fast3()
         (self.work / "fit").write_text("No QTN is detected in Height trait!\nFAST3_QTN_DONE\n")
@@ -339,6 +349,21 @@ class MultiLocusAdapters(unittest.TestCase):
         path.write_text(header+x+y)
         rows, audit = self.adapter("farmcpu")
         self.assertEqual((rows, audit["n_valid"], audit["n_tested"]), ([], 1, 2))
+
+    def test_farmcpu_rejects_duplicate_ids_and_case_variant_allele_mismatch(self):
+        path = self.work / "T.FarmCPU.csv"
+        header = "SNP,CHROM,POS,ref,alt,Effect,SE,T.FarmCPU\n"
+        first = "x,1,100,A,T,1,0.2,0.01\n"
+        path.write_text(header + first + "y,1,200,C,G,1,0.2,0.8\n")
+        self.adapter("farmcpu", reject=True)
+        path.write_text(header + first + "y,1,200,A,G,1,0.2,0.8\n")
+        rows, audit = self.adapter("farmcpu")
+        self.assertTrue(audit["alleles_reported"])
+        self.assertEqual(float(rows[0]["BETA"]), -1.0)
+        (self.work / "panel.bim").write_text("1 x 0 100 A T\n1 x 0 200 G A\n")
+        for p in ["0.001", "0.8", "NA"]:
+            path.write_text(header + first + f"x,1,200,A,G,1,0.2,{p}\n")
+            self.adapter("farmcpu", reject=True)
 
     def test_farmcpu_negative_p_and_conflicting_coordinates(self):
         path = self.work / "T.FarmCPU.csv"

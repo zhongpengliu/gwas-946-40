@@ -65,15 +65,25 @@ class CompleteCaseTest(unittest.TestCase):
         self.assertEqual(cond.window_dosage(panel, "a", ("1", 101), ids, lead), lead[2])
 
     def test_conditional_zero_p_is_preserved_and_invalid_p_rejected(self):
-        path = self.tmp / "assoc"
-        records = "rs\tps\tp_wald\nlead\t10\t-nan\nstrong\t20\t0\nweak\t30\t0.8\n"
+        path = self.tmp / "cond.assoc.txt"
+        label = self.tmp / "cond"
+        prefix = self.tmp / "win"
+        prefix.with_suffix(".bim").write_text("1 lead 0 10 A C\n1 strong 0 20 A C\n1 weak 0 30 G C\n")
+        label.with_suffix(".log.txt").write_text("number of total SNPs/var = 3\nnumber of analyzed SNPs/var = 3\n"
+                                                  "number of analyzed individuals = 20\n")
+        records = ("chr\trs\tps\tallele1\tallele0\tp_wald\n1\tlead\t10\tA\tC\t-nan\n"
+                   "1\tstrong\t20\tC\tA\t0\n1\tweak\t30\tG\tC\t0.8\n")
         path.write_text(records)
-        self.assertEqual(cond.parse_gemma_assoc(path, "lead", 1, 50),
+        self.assertEqual(cond.parse_gemma_assoc(label, prefix, 20, "lead", 1, 50),
                          (2, 2, 2, "strong", 1e-300, "strong", 1e-300))
-        for bad in ("1.5", "-0.4", "not-a-number", "inf"):
-            path.write_text(records.replace("0.8", bad))
+        for bad in (records.replace("0.8", "1.5"), records.replace("0.8", "-0.4"),
+                    records.replace("0.8", "not-a-number"), records.replace("0.8", "inf"),
+                    records.replace("1\tweak", "12\tweak"), records.replace("weak", "alien"),
+                    records.replace("G\tC", "G\tA"), records.replace("weak\t30", "strong\t20"),
+                    records.split("1\tweak")[0]):
+            path.write_text(bad)
             with self.assertRaises(ValueError):
-                cond.parse_gemma_assoc(path, "lead", 1, 50)
+                cond.parse_gemma_assoc(label, prefix, 20, "lead", 1, 50)
         qtls = [dict(CHR="1", QTL_ID="q", Start=1, End=50)]
         path.write_text("SNP\tCHR\tBP\tP\tMODEL\nx\t1\t10\t0\tgemma_lmm\ny\t1\t20\t0.8\tgemma_lmm\n")
         self.assertEqual(cond.load_gemma_baseline(path, qtls, 0)["q"], ("x", 1e-300))

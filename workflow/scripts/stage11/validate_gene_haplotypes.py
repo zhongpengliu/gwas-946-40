@@ -16,6 +16,9 @@ import numpy as np
 from scipy import stats
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.tables import source_labels, table
+
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from stage11.compare_candidates import write_pairs
@@ -157,6 +160,7 @@ def main():
         p.error("Supply --master-qtl and --out-pairs together")
 
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    source = source_labels(cfg, args.primary_trait)
     gcfg = cfg["gene_prioritization"]
     min_hap = int(gcfg["min_hap_samples"])
     miss_cut = float(gcfg["untyped_miss_cut"])
@@ -193,20 +197,20 @@ def main():
     targets = []
     seen_g = set()
     seen_pairs = set()
-    with open(args.top_genes, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            if r["Is_TE"] == "No":
-                key = r["QTL_ID"], r["Gene_ID"]
-                if key in seen_pairs:
-                    raise ValueError(f"Duplicate QTL/gene: {key}")
-                seen_pairs.add(key)
-                st_g, en_g, strand = int(r["Start"]), int(r["End"]), r.get("Strand", "+")
-                lo_p = max(1, st_g - down_bp) if strand == "-" else max(1, st_g - up_bp)
-                hi_p = en_g + up_bp if strand == "-" else en_g + down_bp
-                targets.append({"QTL_ID": r["QTL_ID"], "Gene_ID": r["Gene_ID"], "Symbol": r["Known_Symbol"],
-                                "Chrom": f"Chr{r['CHR']}", "Start": st_g, "End": en_g,
-                                "Prom_Start": lo_p, "Prom_End": hi_p})
-                seen_g.add(r["Gene_ID"])
+    _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Is_TE"], source)
+    for r in genes:
+        if r["Is_TE"] == "No":
+            key = r["QTL_ID"], r["Gene_ID"]
+            if key in seen_pairs:
+                raise ValueError(f"Duplicate QTL/gene: {key}")
+            seen_pairs.add(key)
+            st_g, en_g, strand = int(r["Start"]), int(r["End"]), r.get("Strand", "+")
+            lo_p = max(1, st_g - down_bp) if strand == "-" else max(1, st_g - up_bp)
+            hi_p = en_g + up_bp if strand == "-" else en_g + down_bp
+            targets.append({"QTL_ID": r["QTL_ID"], "Gene_ID": r["Gene_ID"], "Symbol": r["Known_Symbol"],
+                            "Chrom": f"Chr{r['CHR']}", "Start": st_g, "End": en_g,
+                            "Prom_Start": lo_p, "Prom_End": hi_p})
+            seen_g.add(r["Gene_ID"])
     for anc in (cfg.get("finemapping", {}).get("conditional_anchors", []) or []):
         if anc["gene_id"] not in seen_g:
             targets.append({"QTL_ID": f"Anchor_{anc['name']}", "Gene_ID": anc["gene_id"], "Symbol": anc["name"],
@@ -218,8 +222,10 @@ def main():
         "QTL_ID\tGene_ID\tSymbol\tN_Typed_Haps\tN_Typed_Pheno\tHap_List\tOverall_Raw_P\t"
         "QK_Net_Contrast_P\tQK_FDR_Trait\tN_Untyped_Pheno\tUntyped_Sensitivity_QK_P\t"
         "Extraction_Region\tWithin_Subpop_Notes\tHap_Test_Status\tEffective_Hap_DF\t"
-        "Design_Condition_Number\tUntyped_Test_Status\tDepth_Status\tN_Depth_Missing_Pheno\n"
+        "Design_Condition_Number\tUntyped_Test_Status\tDepth_Status\tN_Depth_Missing_Pheno"
     )
+    con_hdr += "".join("\t" + field for field in source) + "\n"
+    source_values = "".join("\t" + value for value in source.values())
     con_records = []
     by_qtl = defaultdict(dict)
 
@@ -367,7 +373,7 @@ def main():
             f"{r['QTL_ID']}\t{r['Gene_ID']}\t{r['Symbol']}\t{r['N_Typed_Haps']}\t{r['N_Typed_Pheno']}\t{r['Hap_List']}\t"
             f"{raw_p_s}\t{qk_p_s}\t{fdr_s}\t{r['N_Untyped_Pheno']}\t{ut_p_s}\t{r['Extraction_Region']}\t"
             f"Typed_Hom_Only_Untyped_and_PartialMissing_Excluded\t{test.status}\t{df_s}\t"
-            f"{condition_s}\t{r['Untyped_Test_Status']}\t{r['Depth_Status']}\t{r['N_Depth_Missing_Pheno']}\n"
+            f"{condition_s}\t{r['Untyped_Test_Status']}\t{r['Depth_Status']}\t{r['N_Depth_Missing_Pheno']}{source_values}\n"
         )
 
     for path, content in ((args.out_strat, strat_lines), (args.out_contrasts, con_lines)):

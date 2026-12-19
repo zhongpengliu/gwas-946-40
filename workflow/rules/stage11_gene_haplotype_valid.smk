@@ -36,7 +36,7 @@ rule s11_gene_prioritization:
         mkdir -p $(dirname {output.all_genes}) $(dirname {log})
         export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {HOST_PY} {input.impl:q} --workers {threads} \
-            --config {input.config_file} --windows-tsv {input.windows} --gff3 {input.gff3} \
+            --config {input.config_file} --trait {wildcards.trait:q} --windows-tsv {input.windows} --gff3 {input.gff3} \
             --susie-pips {input.susie_pips} --magma-fdr {input.magma_fdr} \
             --ann-vcf {input.ann_vcf} --gwas-mlm {input.gwas_mlm} \
             --ricepilaf-dir $(dirname {input.rp_done}) \

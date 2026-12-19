@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.tables import source_labels
 from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS, remmax_fit
 
 
@@ -316,6 +317,7 @@ def read_marker_map(prefix, wanted):
 def main():
     args = parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    source = source_labels(cfg, args.trait)
     ccfg = cfg["consensus"]
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])
@@ -685,7 +687,7 @@ def main():
             "N_Hom_Minor", "Lead_F_MISS", "Miss_Audit_Note", "InterChr_LD_Status", "Max_InterChr_r2", "Max_InterChr_Anchor", "Max_SameChr_QTL_r2", "SameChr_HighLD_Partners", "QC_Flag",
             "N_CampA", "N_CampA_Bonf", "N_CampA_Peff", "CampA_Models", "N_CampB", "CampB_Models",
             "QEI_Hit", "REMMAX_Epi_Hit", "REMMAX_Exploratory_1e8", "Evidence_Tier", "Model_Lead_SNPs"
-        ] + audit_cols + env_cols
+        ] + audit_cols + env_cols + list(source)
         fh.write("\t".join(hdr) + "\n")
         for q in qtls:
             base = [
@@ -698,7 +700,7 @@ def main():
                 q["N_CampA"], q["N_CampA_Bonf"], q["N_CampA_Peff"], q["CampA_Models"], q["N_CampB"], q["CampB_Models"],
                 q["QEI_Hit"], q["REMMAX_Epi_Hit"], q["REMMAX_Exploratory_1e8"], q["Evidence_Tier"], q["Model_Lead_SNPs"]
             ] + [q[c] for c in audit_cols] + [f"{qtl_env_min[q['QTL_ID']][tr]:.3e}" for tr in sorted(env_traits.keys())]
-            fh.write("\t".join(map(str, base)) + "\n")
+            fh.write("\t".join(map(str, [*base, *source.values()])) + "\n")
     m_tmp.replace(args.out_master)
 
     # Epistasis pairs table linked to consensus QTLs

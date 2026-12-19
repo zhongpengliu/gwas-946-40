@@ -34,20 +34,21 @@ class StudyTests(unittest.TestCase):
         self.plan = {"name": "Trial", "traits": ["Width", "Mass", "Zero", "Length"]}
         self.values = {"Width": ["0.03", "NA"], "Mass": ["0.005"], "Zero": [], "Length": ["0.03"]}
 
-    def batch(self, name, traits, explicit=True, size=40, seed=2026, panel="panel", plan=None):
+    def batch(self, name, traits, explicit=True, size=40, seed=2026, panel="panel", plan=None, partition="", revision="same"):
         run = self.root / "runs" / name
         config = run / "config/config.yaml"
         config.parent.mkdir(parents=True)
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
         cfg.update(pipeline_version="4.4.0", project_dir=str(self.root), output_dir=str(run / "output"),
-                   random_seed=seed, panel_dir=str(self.root / panel), env_versions_file=str(run / "Stage00/check.json"),
+                   random_seed=seed, panel_dir=str(self.root / panel), env_versions_file=str(run / "Stage00/env_versions.json"),
                    candidate_plan=(plan or self.plan) if explicit else None)
+        cfg["slurm"]["partition"] = partition
         cfg["traits"].update(primary_trait=traits[0], gwas_traits=traits)
         cfg["consensus"]["study_wide_n_traits"] = size
         cfg["input"]["traits_table"] = str(run / "input/traits.tsv")
         config.write_text(yaml.safe_dump(cfg))
         (run / "Stage00").mkdir()
-        Path(cfg["env_versions_file"]).write_text(json.dumps(dict(status="PASS", use_bpea=False,
+        Path(cfg["env_versions_file"]).write_text(json.dumps(dict(status="PASS", use_bpea=False, git_commit=revision, git_modified=False,
             config_sha256=hashlib.sha256(config.read_bytes()).hexdigest())))
         for trait in traits:
             base = run / "output/traits" / trait / "no_bpea"
@@ -56,7 +57,9 @@ class StudyTests(unittest.TestCase):
             s8.mkdir(parents=True)
             s11.mkdir()
             ps = self.values[trait]
-            (s8 / "Master_QTL_Consensus.tsv").write_text("QTL_ID\tN_Pheno\n" + ("q\t30\n" if ps else ""))
+            source = dict(Source_Batch=name, Source_Trait=trait)
+            qtl = dict(QTL_ID="q", N_Pheno=30, **source)
+            write_rows(s8 / "Master_QTL_Consensus.tsv", qtl.keys(), [qtl] if ps else [])
             genes, tests = [], []
             for i, p in enumerate(ps):
                 gene = dict.fromkeys(FIELDS, "NA")
@@ -66,7 +69,9 @@ class StudyTests(unittest.TestCase):
                                   Hap_Test_Status="NOT_ESTIMABLE" if p == "NA" else "OK", QK_Net_Contrast_P=p))
             tests.append(dict(QTL_ID="Anchor_other", Gene_ID="anchor", N_Typed_Pheno=23,
                               Hap_Test_Status="OK", QK_Net_Contrast_P="0.0001"))
-            write_rows(s11 / "Top_Candidate_Genes_Per_QTL.tsv", [*FIELDS, "Is_TE"], genes)
+            for record in genes + tests:
+                record.update(source)
+            write_rows(s11 / "Top_Candidate_Genes_Per_QTL.tsv", [*FIELDS, "Is_TE", *source], genes)
             write_rows(s11 / "Top_Gene_Haplotype_Contrasts.tsv", tests[0].keys(), tests)
 
         dest = run / "output/Stage13_Candidates"
@@ -76,6 +81,34 @@ class StudyTests(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return dest
+
+    def test_all_empty_complete_family_keeps_every_trait(self):
+        self.values = {key: [] for key in self.plan["traits"]}
+        self.batch("a", ["Width", "Zero"])
+        self.batch("b", ["Length", "Mass"])
+        out = self.combine("a", "b")
+        self.assertFalse(read_rows(out / "Candidates.tsv"))
+        coverage = read_rows(out / "Trait_Coverage.tsv")
+        self.assertEqual([r["Trait"] for r in coverage], self.plan["traits"])
+        self.assertTrue(all(r["M_Planned"] == "0" and r["Correction_Scope"] == "COMPLETE" for r in coverage))
+
+    def test_sources_are_attributed_before_stage13(self):
+        from workflow.scripts.stage13.candidate_review import read_batch
+        root = self.batch("a", ["Mass", "Length", "Zero"]).parent / "traits"
+        for part in ("Stage08_Consensus/Master_QTL_Consensus.tsv",
+                     "Stage11_Gene_Haplotype_Valid/Top_Candidate_Genes_Per_QTL.tsv",
+                     "Stage11_Gene_Haplotype_Valid/Top_Gene_Haplotype_Contrasts.tsv"):
+            wrong = root / "Mass/no_bpea" / part
+            right = root / "Length/no_bpea" / part
+            original = right.read_text()
+            right.write_text(wrong.read_text())
+            with self.assertRaisesRegex(ValueError, "source"):
+                read_batch(root, "no_bpea", ["Length"], "a", 1)
+            right.write_text(original)
+        empty = root / "Zero/no_bpea/Stage11_Gene_Haplotype_Valid/Top_Gene_Haplotype_Contrasts.tsv"
+        empty.write_text("QTL_ID\tGene_ID\tHap_Test_Status\tN_Typed_Pheno\tSource_Batch\tSource_Trait\n")
+        with self.assertRaises(ValueError):
+            read_batch(root, "no_bpea", ["Zero"], "a", 1)
 
     def test_batch_adjustment_and_explicit_scope(self):
         first = self.batch("a", ["Width", "Zero"])
@@ -108,6 +141,27 @@ class StudyTests(unittest.TestCase):
             self.assertIn(error, log.getvalue())
             if error != "exists":
                 self.assertFalse(dest.parent.exists())
+
+    def test_invalid_points_and_unrecognized_status_cannot_enter_the_family(self):
+        from workflow.scripts.stage13.candidate_review import correct
+        for state, number in (("OK", "NA"), ("OK", "NaN"), ("OK", "-0.2"), ("OK", "1.1"),
+                              ("PARTIAL_ALIAS", ".03"), ("MISSING_COLUMN", "NA")):
+            with self.assertRaises(ValueError):
+                correct([{"Hap_Test_Status": state, "QK_Net_Contrast_P": number}])
+
+    def test_plan_requires_stage00_and_agreeing_revisions_but_not_same_queue(self):
+        self.batch("a", ["Width", "Mass"])
+        self.batch("b", ["Length", "Zero"], partition="Low")
+        self.batch("wrong", ["Length", "Zero"], revision="different")
+        self.combine("a", "wrong", error="mismatch")
+        config = self.root / "runs/a/config/config.yaml"
+        saved = config.read_text()
+        cfg = yaml.safe_load(saved)
+        cfg["env_versions_file"] = None
+        config.write_text(yaml.safe_dump(cfg))
+        self.combine("a", "b", error="Stage 00")
+        config.write_text(saved)
+        self.combine("a", "b")
 
     def test_joint_and_split_recompute_raw_p_once_in_plan_order(self):
         joint = self.batch("joint", self.plan["traits"])

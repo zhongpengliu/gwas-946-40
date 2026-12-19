@@ -5,8 +5,19 @@ import csv
 import math
 from collections import Counter
 from pathlib import Path
+import sys
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.tables import table
+from workflow.models import analysis_tag
+
+UNAVAILABLE = {
+    "INSUFFICIENT_DATA", "INSUFFICIENT_GROUPS", "NONFINITE_INPUT", "INVALID_KINSHIP",
+    "NOT_ESTIMABLE", "PARTIAL_ALIAS", "ILL_CONDITIONED", "NO_RESIDUAL_DF",
+    "ZERO_RESIDUAL_VARIANCE", "NUMERICAL_FAILURE", "NO_VARIANTS", "FORMAT_DP_ABSENT", "NO_OBSERVED_DP",
+}
 
 CORE = """Trait QTL_ID Evidence_Tier Rank Gene_ID Known_Symbol N_Typed_Pheno N_Pheno
 Coverage N_Typed_Haps Hap_Test_Status QK_Net_Contrast_P QK_FDR_Trait
@@ -16,18 +27,6 @@ Depth_Status Untyped_Test_Status Untyped_Sensitivity_QK_P MSU7_Note""".split()
 FIELDS = CORE + "Batch Study Correction_Scope M_Batch BH_Batch M_Planned BH_Planned".split()
 COVERAGE = ("Study Trait Batch Stage08_N_Traits Planned_Traits Included_Traits "
             "N_Candidates N_Estimable M_Batch M_Planned Correction_Scope").split()
-
-
-def read(path, required):
-    with path.open(encoding="utf-8", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        fields = reader.fieldnames or []
-        if len(fields) != len(set(fields)) or not set(required) <= set(fields):
-            raise ValueError(f"Incomplete header: {path}")
-        for row in reader:
-            if None in row or None in row.values():
-                raise ValueError(f"Malformed row in {path} at line {reader.line_num}")
-            yield row
 
 
 def unique(rows, keys):
@@ -42,13 +41,16 @@ def unique(rows, keys):
     return lookup
 
 
-def collect(trait, base):
+def collect(trait, base, batch=None):
     keys = ["QTL_ID", "Gene_ID"]
     genes = base / "Stage11_Gene_Haplotype_Valid"
     regions = base / "Stage08_Consensus/Master_QTL_Consensus.tsv"
-    qtls = unique(read(regions, ["QTL_ID", "N_Pheno"]), ["QTL_ID"])
-    top = unique(read(genes / "Top_Candidate_Genes_Per_QTL.tsv", keys + ["Is_TE"]), keys)
-    tests = unique(read(genes / "Top_Gene_Haplotype_Contrasts.tsv", keys + ["Hap_Test_Status"]), keys)
+    source = {"Source_Batch": batch, "Source_Trait": trait} if batch else {}
+    _, regions_data = table(regions, ["QTL_ID", "N_Pheno"], source)
+    _, candidates = table(genes / "Top_Candidate_Genes_Per_QTL.tsv", keys + ["Is_TE"], source)
+    _, contrasts = table(genes / "Top_Gene_Haplotype_Contrasts.tsv",
+                         keys + ["Hap_Test_Status", "QK_Net_Contrast_P", "N_Typed_Pheno"], source)
+    qtls, top, tests = unique(regions_data, ["QTL_ID"]), unique(candidates, keys), unique(contrasts, keys)
     ranks = Counter()
     for key, gene in top.items():
         if gene["Is_TE"] == "Yes":
@@ -83,7 +85,7 @@ def correct(rows, field="BH_Planned"):
             if not math.isfinite(p) or not 0 <= p <= 1:
                 raise ValueError("Invalid P for successful contrast")
             valid.append((p, i))
-        elif not status or status == "NA" or raw != "NA":
+        elif status not in UNAVAILABLE or raw != "NA":
             raise ValueError("Inconsistent status or P for unavailable contrast")
     prev = 1.0
     for rank, (p, i) in enumerate(sorted(valid, reverse=True)):
@@ -127,13 +129,13 @@ def read_batch(root, tag, traits, batch, workers):
         raise ValueError("Require positive workers and distinct trait names")
 
     def read_trait(trait):
-        return list(collect(trait, root / trait / tag))
+        return list(collect(trait, root / trait / tag, batch))
 
     with ThreadPoolExecutor(max_workers=min(workers, len(traits))) as pool:
         groups = dict(zip(traits, pool.map(read_trait, traits)))
     rows = [row for group in groups.values() for row in group]
     correct(rows, "BH_Batch")
-    return {t: (batch, records, len(rows)) for t, records in groups.items()}
+    return {t: (batch or "NA", records, len(rows)) for t, records in groups.items()}
 
 
 def write_table(path, fields, rows):
@@ -154,10 +156,11 @@ def main():
     parser.add_argument("--config", type=Path)
     parser.add_argument("--coverage", type=Path)
     args = parser.parse_args()
-    plan, size, batch = None, len(args.traits), "NA"
+    plan, size, batch = None, len(args.traits), None
     if args.config:
         cfg = yaml.safe_load(args.config.read_text())
-        if cfg["traits"]["gwas_traits"] != args.traits or Path(cfg["output_dir"]) / "traits" != args.root:
+        if (cfg["traits"]["gwas_traits"] != args.traits or Path(cfg["output_dir"]) / "traits" != args.root
+                or args.tag != analysis_tag(cfg)):
             raise ValueError("Stage 13 configuration differs from requested batch")
         plan = cfg["candidate_plan"]
         size = cfg["consensus"]["study_wide_n_traits"]
