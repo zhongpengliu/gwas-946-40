@@ -16,12 +16,12 @@
 
 ## 一次性站点准备
 
-崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v460`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
+崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v460_release`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
 
 ```bash
 cd ~/population_snp
-git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v460
-cd rice_gwas_v460
+git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v460_release
+cd rice_gwas_v460_release
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_reference_msu7/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
@@ -90,7 +90,7 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 
 ### 方差求解和可信集边界
 
-默认 `profile` 保留 SuSiE-inf 的单效应更新和最大似然目标。设 p 为窗口位点数，以 pτ²/σ² 为一维变量，固定比值时求出有界残差方差。检查 81 个对数间隔网格点、四个角点和从负转正的导数零点，比较目标函数，再核实原二维问题的投影梯度。此搜索不保证任意输入的全局最优。连续两轮 PIP 和缩放方差变化都小于 0.001 且投影梯度最大值不超过 2×10⁻⁵ 才通过。最多 300 轮，求解警告或未收敛的窗口不参加正式评分。
+默认 `profile` 保留 SuSiE-inf 的单效应更新和最大似然目标。设 p 为窗口位点数，以 pτ²/σ² 为一维变量，固定比值时求出有界残差方差。检查 81 个对数间隔网格点、四个角点和从负转正的导数零点，比较目标函数，再核实原二维问题的投影梯度。此搜索不保证任意输入的全局最优。连续三轮各单效应的概率、边际 PIP 和缩放方差变化都小于 10⁻⁷ 且投影梯度最大值不超过 2×10⁻⁵ 才通过。最多 300 轮，求解警告或未收敛的窗口不参加正式评分。`solver_diagnostics.pip_delta` 记录单效应概率和边际 PIP 的最大变化。开发验证中曾观察到零点附近连续数轮缓慢漂移，只按原方法的 0.001 判据会提前结束。
 
 可信集由上游 `cred` 按原覆盖率、纯度和去重规则生成。边界概率接近时，只有调整后的分型列也相同且替换后仍达到覆盖率，才按基因组位置及 SNP ID 固定同分先后。保留原始边界 `upstream_boundary_ties` 和交付边界 `boundary_ties`。同分选择不能区分完全连锁的标记。输出全精度 `PIP_Full` 供数值复核，`PIP` 保持原六位有效数字。候选名额边界、样本构成及相关位点需要另行评估。
 

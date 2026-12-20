@@ -119,8 +119,39 @@ class Profile(unittest.TestCase):
         fit, _, notes = fit_susie(sweep, np.array([4.,0.]), np.eye(2), 40, args, "fixture")
         self.assertTrue(fit["converged"])
         self.assertGreaterEqual(len(calls), 4)
-        self.assertGreaterEqual(fit["diagnostics"]["stable_sweeps"], 2)
+        self.assertGreaterEqual(fit["diagnostics"]["stable_sweeps"], 3)
         self.assertFalse(notes)
+
+    def test_small_early_changes_do_not_stop_the_profile_fit(self):
+        import numpy as np
+        from workflow.scripts.stage09.variance_profile import fit_profile
+
+        # A slow drift can pass the 1e-3 check before the effect settles.
+        steps = iter([.5, .5002, .5004, .5007, .5011, .51])
+        def sweep(*args, **kw):
+            p = next(steps, .51)
+            return dict(PIP=np.array([[p], [1-p]]), mu=np.zeros((2, 1)), ssq=np.array([.02]),
+                        omega=np.full((2, 1), 500.))
+        fit = fit_profile(sweep, np.zeros(2), np.eye(2), 40, 1, 1.)
+        self.assertTrue(fit["converged"])
+        self.assertAlmostEqual(fit["PIP"][0, 0], .51)
+        self.assertGreaterEqual(fit["diagnostics"]["iterations"], 9)
+        self.assertEqual(fit["diagnostics"]["stable_sweeps"], 3)
+
+    def test_joint_pip_drift_and_a_short_budget_withhold_convergence(self):
+        import numpy as np
+        from workflow.scripts.stage09.variance_profile import fit_profile
+        calls = []
+        def sweep(*args, **kw):
+            calls.append(kw["PIP_tol"])
+            p = .01 + len(calls)*5e-8
+            return dict(PIP=np.tile([[p], [1-p]], (1, 5)), mu=np.zeros((2, 5)),
+                        ssq=np.full(5, .02), omega=np.full((2, 5), 500.))
+        fit = fit_profile(sweep, np.zeros(2), np.eye(2), 40, 5, 1., limit=8)
+        self.assertEqual(calls, [1e-7]*8)
+        self.assertFalse(fit["converged"])
+        self.assertGreater(fit["diagnostics"]["pip_delta"], 1e-7)
+        self.assertEqual(fit["diagnostics"]["stable_sweeps"], 0)
 
     def test_identical_predictors_use_fixed_order_only_when_coverage_is_preserved(self):
         import numpy as np
@@ -173,12 +204,21 @@ class Reporting(unittest.TestCase):
             window_notes(meta,settings)
         meta["solver_diagnostics"] = dict(stable_sweeps=2, iterations=4, max_projected_score=1e-10,
                                           pip_delta=1e-5, scaled_variance_delta=1e-6)
+        with self.assertRaises(ValueError):
+            window_notes(meta,settings)
+        meta["solver_diagnostics"].update(stable_sweeps=3, pip_delta=1e-8, scaled_variance_delta=2e-8)
         notes = window_notes(meta,settings)
         self.assertIn("CS_BOUNDARY_TIE", notes)
         report = finemapping_report([dict(meta, notes=notes, window="w", QTL_ID="q")])
         self.assertIn("CS1",report)
         self.assertIn("b",report)
-        meta["solver_diagnostics"]["stable_sweeps"] = 1
+        for key in ("pip_delta", "scaled_variance_delta"):
+            previous = meta["solver_diagnostics"][key]
+            meta["solver_diagnostics"][key] = 1e-7
+            with self.assertRaises(ValueError):
+                window_notes(meta,settings)
+            meta["solver_diagnostics"][key] = previous
+        meta["solver_diagnostics"]["stable_sweeps"] = 2
         with self.assertRaises(ValueError):
             window_notes(meta,settings)
 
@@ -229,19 +269,46 @@ class PlotInputs(unittest.TestCase):
                     self.assertEqual(fp.format, "JPEG" if ext[0]=="j" else "TIFF")
                     fp.verify()
 
+    def test_long_score_titles_leave_space_for_the_next_panel(self):
+        from types import SimpleNamespace
+        import numpy as np
+        import pandas as pd
+        from workflow.scripts.stage15.materials import score_axis
+        from workflow.scripts.stage15.style import plt
+        name = "QuantitativeTrait" + "0123456789" * 8
+        data = pd.DataFrame({"n_fav": np.repeat([0, 1], 6), "y": np.arange(12)})
+        item = SimpleNamespace(observations=data, slope=6., intercept=2.5, n_loci=1,
+                               correlation=.8, cv_r2=.3)
+        atlas = SimpleNamespace(direction=lambda t:"increasing", opts=SimpleNamespace(traits=[name]))
+        fig,axes = plt.subplots(1, 2, figsize=(10,4))
+        try:
+            for ax,panels in zip(axes, [{name:item}, {}]):
+                score_axis(ax, name, panels, {"CV5_Signed_R2":".3", "Status":"NO_USABLE_LOCI"}, atlas)
+            fig.canvas.draw()
+            for ax in axes:
+                labels = [t for t in ax.get_children() if hasattr(t,"get_text") and "Quant" in t.get_text()]
+                self.assertEqual(len(labels), 1)
+                self.assertLessEqual(labels[0].get_window_extent().width, ax.bbox.width)
+            self.assertIn("R²", axes[0].get_title(loc="left"))
+        finally:
+            plt.close(fig)
+
     def test_material_columns_and_fractional_score(self):
         import numpy as np
         import pandas as pd
         from workflow.scripts.downstream.pyramiding import score_tables
         from workflow.scripts.stage15.materials import score_columns
-        names = ["Composite_Elite_Index","Composite_Score"]
+        import warnings
+        names = ["Composite_Elite_Index","Composite_Score"] + [f"Trial{i}" for i in range(39)]
         ids = [f"ID{i}" for i in range(90)]
         meta = pd.DataFrame({"Taxa":ids,"品种名":ids,"亚种":"Indica","Z编号":ids})
         gt = pd.DataFrame({"A":[0,1,2]*30},index=ids)
         ph = pd.DataFrame({"Taxa":ids, **{n:gt.A.to_numpy()*.12345 for n in names}})
         loci = [dict(Trait=t,QTL_ID="A",Rep_SNP="A",CHR=1,Min_P="1e-10",Rep_BP=20) for t in names]
-        score, fields, top, audit, panels = score_tables(loci,ph,meta,gt,{"A":("A","G")},
-                                                       [(t,t,1) for t in names],2026,1,names)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", pd.errors.PerformanceWarning)
+            score, fields, top, audit, panels = score_tables(loci, ph, meta, gt, {"A":("A","G")},
+                                                            [(t,t,1) for t in names], 2026, 1, names)
         score.columns = score_columns(score.columns)
         self.assertTrue(score.columns.is_unique)
         for t in names:

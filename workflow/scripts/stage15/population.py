@@ -9,7 +9,7 @@ from scipy import stats
 from workflow.scripts.downstream.shared_regions import summarize_anchor
 from .peaks import p_order
 from .genome import CENTER, OFFSET, SPAN
-from .style import RED, GOLD, SLATE, TEAL, boxes, display_p, empty, plt, save, title, write_tsv
+from .style import RED, GOLD, SLATE, TEAL, boxes, display_p, empty, fit_line, plt, save, title, write_tsv
 
 
 REGION_COLUMNS = """Hotspot_ID CHR Start End N_QTLs N_Traits Traits_Raw N_Trait_Families Trait_Families
@@ -82,8 +82,9 @@ def phenotype_grid(batch, atlas, dest):
                             bottom=.19/len(traits), wspace=.28, hspace=.83)
         for t, line in zip(traits, axes):
             group_panels(line, batch, atlas, t)
-            line[0].text(0, 1.26, f"{t}     n={batch.values[t].count()}",
-                         transform=line[0].transAxes, weight="bold", fontsize=12)
+            heading = line[0].text(0, 1.26, f"{t}     n={batch.values[t].count()}",
+                                   transform=line[0].transAxes, weight="bold", fontsize=12)
+            fit_line(heading, fig.bbox.width*.91)
         save(fig, dest/"01_Phenotype"/f"Phenotype_Grid_{start//4+1:02d}", atlas.opts)
 
 

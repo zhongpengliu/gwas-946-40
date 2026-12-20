@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from workflow.scripts.downstream.pyramiding import allele_frequencies, score_tables
-from .style import GOLD, INK, PURPLE, RED, SLATE, TEAL, empty, plt, save, write_tsv
+from .style import GOLD, INK, PURPLE, RED, SLATE, TEAL, empty, fit_line, plt, save, write_tsv
 
 
 def material_calls(samples, traits, panel, dosages):
@@ -70,8 +70,9 @@ def plot_frequencies(rows, ind, jap, opts, folder):
 
 
 def score_axis(ax, t, panels, result, atlas):
+    label = f"{atlas.opts.traits.index(t)+1}  {t}" if len(t)>28 else t
     if t not in panels:
-        ax.set_title(t)
+        fit_line(ax.set_title(label), ax.bbox.width*.97)
         empty(ax, result["Status"].replace("_", " ").capitalize())
         return
     score = panels[t]
@@ -79,8 +80,11 @@ def score_axis(ax, t, panels, result, atlas):
     agg = score.observations.groupby("n_fav")["y"].agg(["count", "mean", "sem"])
     agg = agg[agg["count"] >= 5]
     direction = atlas.direction(t)
-    ax.set_title(f"{t}   ·   {direction}\n{score.n_loci} loci     R² {score.correlation**2:.3f}     "
-                 f"5-fold R² {result['CV5_Signed_R2']}", fontsize=9)
+    heading = ax.set_title(f"{label}   ·   {direction}", fontsize=9)
+    fit_line(heading, ax.bbox.width*.97)
+    loci = "locus" if score.n_loci == 1 else "loci"
+    stats = f"{score.n_loci} {loci}     R² {score.correlation**2:.3f}     5-fold R² {result['CV5_Signed_R2']}"
+    heading.set_text(heading.get_text()+"\n"+stats)
     if agg.empty:
         empty(ax, "No score groups with ≥5 observations")
         return

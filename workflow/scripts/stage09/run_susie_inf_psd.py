@@ -22,7 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.models import Z_LD_LIMIT
 from workflow.scripts.stage09.matched_ld import load_model
-from workflow.scripts.stage09.variance_profile import fit_profile, boundary_ties, stable_sets
+from workflow.scripts.stage09.variance_profile import MAX_SWEEPS, fit_profile, boundary_ties, stable_sets
 
 
 PIP_HEADER = "SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\tPIP_Full\n"
@@ -200,7 +200,7 @@ def fit_susie(solver, z, ld, n, args, window):
         # Each window runs in its own process, or serially.
         with redirect_stdout(output):
             if getattr(args, "solver", "original") == "profile":
-                limit = 300
+                limit = MAX_SWEEPS
                 fit = fit_profile(solver, z, ld, n, int(args.L), float(args.meansq), limit)
             else:
                 for limit in (100, 300):

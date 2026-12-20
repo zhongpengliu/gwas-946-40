@@ -131,12 +131,13 @@ def window_notes(meta, settings):
     if warnings:
         notes.append("SOLVER_WARNING")
     if status == "OK" and meta.get("solver") == "profile":
+        from workflow.scripts.stage09.variance_profile import MAX_SWEEPS, PROFILE_TOL, SCORE_LIMIT, STABLE_SWEEPS
         d = meta.get("solver_diagnostics", {})
         if (not isinstance(d, dict) or warnings
-                or not 2 <= d.get("stable_sweeps", 0) <= d.get("iterations", 0) <= 300
-                or not 0 <= d.get("pip_delta", 1) < 1e-3
-                or not 0 <= d.get("scaled_variance_delta", 1) < 1e-3
-                or not 0 <= d.get("max_projected_score", 1) <= 2e-5):
+                or not STABLE_SWEEPS <= d.get("stable_sweeps", 0) <= d.get("iterations", 0) <= MAX_SWEEPS
+                or not 0 <= d.get("pip_delta", 1) < PROFILE_TOL
+                or not 0 <= d.get("scaled_variance_delta", 1) < PROFILE_TOL
+                or not 0 <= d.get("max_projected_score", 1) <= SCORE_LIMIT):
             raise ValueError("Incomplete or inconsistent profile solver diagnostics")
     if meta.get("boundary_ties") and status == "OK":
         notes.append("CS_BOUNDARY_TIE")

@@ -160,10 +160,11 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
     phe_idx = phe_df.set_index("Taxa")
     meta_idx = meta_df.set_index("Taxa")
 
-    pyramiding_scores = pd.DataFrame(index=geno_df.index)
-    pyramiding_scores["品种名"] = [meta_idx.loc[i, "品种名"] if i in meta_idx.index else "" for i in geno_df.index]
-    pyramiding_scores["亚种"] = [meta_idx.loc[i, "亚种"] if i in meta_idx.index else "" for i in geno_df.index]
-    pyramiding_scores["Z编号"] = [meta_idx.loc[i, "Z编号"] if i in meta_idx.index else "" for i in geno_df.index]
+    # Collect columns together so a wide phenotype table keeps a compact layout.
+    score_columns = {}
+    score_columns["品种名"] = [meta_idx.loc[i, "品种名"] if i in meta_idx.index else "" for i in geno_df.index]
+    score_columns["亚种"] = [meta_idx.loc[i, "亚种"] if i in meta_idx.index else "" for i in geno_df.index]
+    score_columns["Z编号"] = [meta_idx.loc[i, "Z编号"] if i in meta_idx.index else "" for i in geno_df.index]
 
     top_parents_rows = []
     cv_audit_rows = []
@@ -232,10 +233,10 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
             audit["Status"] = "INSUFFICIENT_DATA" if len(df_p) < 3 else "CONSTANT_SCORE_OR_PHENOTYPE"
             continue
         audit["Status"] = "OK"
-        pyramiding_scores["{}_EliteN(/{})".format(t, n_used_loci)] = fav_int
-        pyramiding_scores["{}_CalledLoci".format(t)] = called_cnt.astype(int)
-        pyramiding_scores["{}_Continuous_Score".format(t)] = fav_scaled
-        pyramiding_scores["{}_Pheno".format(t)] = y_all
+        score_columns["{}_EliteN(/{})".format(t, n_used_loci)] = fav_int
+        score_columns["{}_CalledLoci".format(t)] = called_cnt.astype(int)
+        score_columns["{}_Continuous_Score".format(t)] = fav_scaled
+        score_columns["{}_Pheno".format(t)] = y_all
 
         slope, intercept, r_val, p_val, _ = stats.linregress(df_p["fav_scaled"], df_p["y"])
 
@@ -323,9 +324,9 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
         # Top 20 elite accessions for this trait (excluding accessions with <70% called loci)
         df_top = pd.DataFrame({
             "Taxa": geno_df.index,
-            "品种名": pyramiding_scores["品种名"].values,
-            "亚种": pyramiding_scores["亚种"].values,
-            "Z编号": pyramiding_scores["Z编号"].values,
+            "品种名": score_columns["品种名"],
+            "亚种": score_columns["亚种"],
+            "Z编号": score_columns["Z编号"],
             "Elite_Alleles": fav_int.values,
             "Continuous_Score": fav_scaled.values,
             "Called_Loci": called_cnt.astype(int).values,
@@ -352,6 +353,7 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
             })
 
     # Composite multi-trait elite ratio across selected traits (averaged over non-missing traits)
+    pyramiding_scores = pd.DataFrame(score_columns, index=geno_df.index)
     ratio_cols = [c for c in pyramiding_scores.columns if "_EliteN(/" in c]
     comp_sum = np.zeros(len(pyramiding_scores), dtype=float)
     comp_cnt = np.zeros(len(pyramiding_scores), dtype=float)

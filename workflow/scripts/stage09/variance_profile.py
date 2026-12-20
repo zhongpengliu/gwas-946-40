@@ -9,6 +9,14 @@ from scipy.linalg import eigh
 from scipy.optimize import brentq
 
 
+# A small change between two early sweeps can precede a long drift. Stage 12
+# checks the same limits before accepting an apparently converged window.
+PROFILE_TOL = 1e-7
+STABLE_SWEEPS = 3
+SCORE_LIMIT = 2e-5
+MAX_SWEEPS = 300
+
+
 def solve_variances(n, eigen, score, term, meansq):
     """Return sigma², tau² and the largest projected gradient in scaled coordinates."""
     p = len(eigen)
@@ -58,8 +66,7 @@ def solve_variances(n, eigen, score, term, meansq):
     return float(point[0]*meansq), max(1e-12, float(point[1]*meansq/p)), residual
 
 
-
-def fit_profile(solver, z, ld, n, effects, meansq, limit=300):
+def fit_profile(solver, z, ld, n, effects, meansq, limit=MAX_SWEEPS):
     """Use the native single-effect updates with variance estimation disabled for one sweep."""
     p = len(z)
     eigen, vectors = eigh(ld)
@@ -78,7 +85,7 @@ def fit_profile(solver, z, ld, n, effects, meansq, limit=300):
         fit = solver(z, meansq, n, effects, V=vectors, Dsq=eigen, pi0=None,
                      PIP=prob, mu=mu, ssq=prior, sigmasq=s, tausq=t,
                      est_ssq=True, est_sigmasq=False, est_tausq=False,
-                     maxiter=1, PIP_tol=1e-3, method="MLE", verbose=False)
+                     maxiter=1, PIP_tol=PROFILE_TOL, method="MLE", verbose=False)
         prob, mu, prior = fit["PIP"], fit["mu"], fit["ssq"]
         precision = fit["omega"]
         if (np.any(precision <= 0) or not np.isfinite(precision).all()
@@ -95,18 +102,20 @@ def fit_profile(solver, z, ld, n, effects, meansq, limit=300):
         old_s, old_t = s, t
         s, t, residual = solve_variances(n, eigen, scores, term, meansq)
         worst = max(worst, residual)
-        pip_delta = float(np.max(np.abs(previous-prob)))
+        # Check both the single effects and the marginal PIP used to rank genes.
+        marginal_delta = np.max(np.abs(np.prod(1-previous, axis=1) - np.prod(1-prob, axis=1)))
+        pip_delta = float(max(np.max(np.abs(previous-prob)), marginal_delta))
         variance_delta = float(max(abs(s-old_s), p*abs(t-old_t))/meansq)
-        if residual > 2e-5:
+        if residual > SCORE_LIMIT:
             print(f"WARNING: profile score {residual:.6g} at iteration {iteration}")
             stable = 0
             break
-        stable = stable+1 if pip_delta < 1e-3 and variance_delta < 1e-3 else 0
-        if stable >= 2:
+        stable = stable+1 if max(pip_delta, variance_delta) < PROFILE_TOL else 0
+        if stable >= STABLE_SWEEPS:
             break
     diagnostics = dict(iterations=iteration, stable_sweeps=stable, pip_delta=pip_delta,
                        scaled_variance_delta=variance_delta, max_projected_score=worst)
-    return dict(PIP=prob, sigmasq=s, tausq=t, converged=stable>=2, diagnostics=diagnostics)
+    return dict(PIP=prob, sigmasq=s, tausq=t, converged=(stable >= STABLE_SWEEPS), diagnostics=diagnostics)
 
 
 def cutoff_groups(prob, sets, coverage):
