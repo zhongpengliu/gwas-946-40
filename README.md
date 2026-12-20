@@ -23,10 +23,10 @@
 
 ## 2. 创建批次
 
-在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.6.0.md)。
+在服务器的新版仓库根目录执行。崖州湾已部署的正式入口以 `_verified` 结尾。切换批次前用 `pwd` 确认目录，避免进入开发阶段的旧副本。未安装时先阅读[站点准备](docs/release-4.6.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v4_6_0
+cd ~/population_snp/rice_gwas_v4_6_0_verified
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 

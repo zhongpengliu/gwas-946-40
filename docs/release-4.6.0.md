@@ -16,12 +16,12 @@
 
 ## 一次性站点准备
 
-崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v4_6_0`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
+崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v4_6_0_verified`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
 
 ```bash
 cd ~/population_snp
-git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v4_6_0
-cd rice_gwas_v4_6_0
+git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v4_6_0_verified
+cd rice_gwas_v4_6_0_verified
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_reference_msu7/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
@@ -80,6 +80,8 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 `fast3_null.R` 调用原包的定量计算函数，在每次更新前单独保存旧值。对两个分量分别计算 `abs(new-old)/(abs(new)+abs(old)+0.02)`，取较大者。沿用原阈值 0.02、上限 20 轮、PCG 上限 500 和容差 1e-5。达到 20 轮、遗传方差过小或两个分量按原规则相等时不能报告 AI 收敛。通过检查后，用同一方差对重算协方差、投影及加权残差。安装的 R 包保持原样。重新核对可改变方差、扫描、共识区间和下游候选。收敛检查不能保证找到了全局最优解。
 
 每个性状的 Fast3 输出目录中，`raw.*/null_fit.tsv` 保存更新前后的方差、相对变化、停止条件、原生和实际使用的方差对。`AI_CHECKED` 表示逐轮核验通过。`HE_NATIVE` 表示沿用原生 HE 回退，表内迭代是独立复算记录。`HE_AFTER_AI` 表示继续迭代后未获可用解，调用原包 HE 回归。两种 HE 情况都只保留诊断。另选 `original` 时标记 `NATIVE_CONTROL`，没有逐轮核验。Stage12 和 Stage15 在表中分列空模型状态、复核轮数、末次变化和正式入选资格。
+
+若第一轮出现 `NONPOSITIVE_G`，表示在当前输入和容差下未取得可用的遗传方差分量。不能由此推断该性状遗传力为零。本站对六列定量表型做过容差对照。保持外层停止阈值 0.02 不变，只将原生 AI 更新函数的内层容差从 0.02 调到 0.005，有两列从首轮返回零变为 8 轮收敛。其他四列的迭代轨迹没有变化。这个对照仅说明估计对容差可能敏感，不能据此选取某个容差恢复正式投票。主流程保留 0.02，按实际回退情况标记并保存结果。
 
 ### 检查校准和命中
 
