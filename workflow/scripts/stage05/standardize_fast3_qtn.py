@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 from stage05_io import one_file, write_lod_results
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.fast3 import fit_notes, pilot_notes, usable
+from workflow.fast3 import NOTICES, diagnostic_message, exclusion_reasons, fit_notes, pilot_notes
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -86,6 +86,7 @@ def main():
     p.add_argument("--bim", required=True)
     p.add_argument("--min-lod", required=True, type=float)
     p.add_argument("--out-sig", required=True)
+    p.add_argument("--out-withheld", type=Path, help="Diagnostic LOD calls excluded from Stage08")
     p.add_argument("--out-manht", required=True)
     p.add_argument("--out-audit", required=True)
     args = p.parse_args()
@@ -124,7 +125,11 @@ def main():
         if (len(calls) != 1 or calls[0][1] != trait or calls[0][0] >= lines.index("FAST3_QTN_DONE")
                 or any(any(cell.strip() for cell in row) for row in rows[1:])):
             raise ValueError("Fast3 workbook and no-QTN completion do not agree")
-    write_lod_results(args, "fast3_qtn", iter(rows), mid, {
+    reasons = exclusion_reasons(notes)
+    if args.out_withheld is None:
+        args.out_withheld = Path(args.out_sig).with_name("fast3_qtn.withheld.tsv")
+    audit = {
+        "evidence": "DIAGNOSTIC_ONLY" if reasons else "ELIGIBLE",
         "result_status": "NO_QTN" if empty else "TABLE",
         "fit_notes": notes,
         "calibration": args.calibration,
@@ -133,7 +138,15 @@ def main():
         "xlsx": str(xlsx),
         "sheets": {k: max(0, len(v) - 1) for k, v in sheets.items()},
         "selected_q_sheet": qsheet,
-    }, eligible=usable(notes))
+    }
+    write_lod_results(args, "fast3_qtn", iter(rows), mid, audit, eligible=not reasons, reasons=reasons)
+    print(f"[Fast3] trait={trait} evidence={audit['evidence']} n_sig={audit['n_sig']} "
+          f"n_withheld_lod={audit['n_withheld_lod']}")
+    for note in notes:
+        if note in NOTICES:
+            print(f"[Fast3] {note} {NOTICES[note]}")
+    if reasons:
+        print(f"[Fast3] {diagnostic_message(audit['n_withheld_lod'])}")
 
 
 if __name__ == "__main__":

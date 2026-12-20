@@ -16,6 +16,9 @@ rule s08_build_qtl_consensus:
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
         bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+        fit_contract = f"{PROJ}/workflow/fast3.py",
+        fast3_audit = f"{T_S05}/fast3_qtn/fast3_qtn_audit.json" if M_SW["fast3_qtn"] else [],
+        withheld = f"{T_S05}/fast3_qtn/fast3_qtn.withheld.tsv" if M_SW["fast3_qtn"] else [],
         camp_a = [f"{S04_STD}/{m}.{{trait}}.sig.tsv" for m in CAMP_A_ENABLED],
         camp_b = [f"{T_S05}/{m}/{m}.sig.tsv" for m in CAMP_B_ENABLED] if CAMP_B_ENABLED else [],
         bpea = f"{T_S06}/bpea/qtl.intervals.tsv" if USE_BPEA else [],
@@ -52,6 +55,7 @@ rule s08_build_qtl_consensus:
             --bfile {S01_OUT}/{PRE}.final_clean \
             --camp-a-sigs {input.camp_a} \
             --camp-b-sigs {input.camp_b} \
+            --fast3-audit "{input.fast3_audit}" --fast3-withheld "{input.withheld}" \
             --bpea "{input.bpea}" \
             --qei "{input.qei}" \
             --remmax "{input.remmax}" \

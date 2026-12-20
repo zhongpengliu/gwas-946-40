@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.fast3 import check_consensus_input
 from workflow.tables import source_labels
 from workflow.scripts.stage08.sensitivity import write_fast3_sensitivity
 from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS, remmax_fit
@@ -40,6 +41,8 @@ def parse_args():
     p.add_argument("--camp-a-sigs", nargs="*", default=[])
     p.add_argument("--camp-a-single-env", nargs="*", default=[], help="trait:gwas_tsv pairs")
     p.add_argument("--camp-b-sigs", nargs="*", default=[])
+    p.add_argument("--fast3-audit", default="")
+    p.add_argument("--fast3-withheld", default="")
     p.add_argument("--bpea", default="")
     p.add_argument("--qei", default="")
     p.add_argument("--remmax", default="")
@@ -630,6 +633,11 @@ def main():
 
     camp_a_raw = [h for p in args.camp_a_sigs for h in load_std_sig(p, CAMP_A_MODELS)]
     camp_b_raw = [h for p in args.camp_b_sigs for h in load_std_sig(p, CAMP_B_MODELS)]
+    if bool(args.fast3_audit) != bool(args.fast3_withheld):
+        raise ValueError("Fast3 needs both the audit and the diagnostic table")
+    if args.fast3_audit:
+        audit = json.loads(Path(args.fast3_audit).read_text())
+        check_consensus_input(audit, Path(args.fast3_withheld), camp_b_raw)
     wanted = {h["SNP"] for h in camp_a_raw + camp_b_raw} | {ov.get("rep_snp") for ov in overrides}
 
     # Keep the large position list in this process. The worker returns only candidate QC.

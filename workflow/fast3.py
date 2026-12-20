@@ -1,4 +1,5 @@
 """Fast3 QTN 拟合日志、命中资格和报告用语。按 Fast3VmrMLM 3.0 校验。"""
+import csv
 import math
 import re
 
@@ -6,7 +7,7 @@ import re
 NOTICES = {
     "HE_FALLBACK": (
         "空模型改用 HE 回归，HEseed 控制另一次有放回的材料对抽样。"
-        "它会影响方差分量，全量标记校准无法消除这种敏感性。请复核去除 Fast3 后的区间和其他模型。"
+        "它会影响方差分量，全量标记校准无法消除这种敏感性。请核对其他模型的独立证据。"
     ),
     "RANK_INT": "Fast3 内部进行了秩逆正态变换。该模型效应以变换后的尺度表示，不能直接按表型原单位解读。",
     "H2_DEFAULTED": "HE 估计不可用，软件代入了 50% 遗传力。本模型的命中仅供诊断。",
@@ -19,8 +20,50 @@ NOTICES = {
 }
 
 
+def exclusion_reasons(notes):
+    return [n for n in notes if n in {"HE_FALLBACK", "H2_DEFAULTED", "GAMMA_NONFINITE"}]
+
+
 def usable(notes):
-    return not {"H2_DEFAULTED", "GAMMA_NONFINITE"}.intersection(notes)
+    return not exclusion_reasons(notes)
+
+
+def validate_evidence(audit):
+    """Check the admission decision independently of whether Fast3 found a QTN."""
+    notes = audit["fit_notes"]
+    if audit["model"] != "fast3_qtn" or not isinstance(notes, list) or set(notes) - NOTICES.keys():
+        raise ValueError("Invalid Fast3 fit audit")
+    eligible = usable(notes)
+    if not eligible and audit.get("n_sig") != 0:
+        raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")
+    if audit.get("evidence") != ("ELIGIBLE" if eligible else "DIAGNOSTIC_ONLY"):
+        raise ValueError("Inconsistent Fast3 evidence status")
+    counts = [audit.get(key) for key in ("n_sig", "n_withheld_lod")]
+    if (any(type(n) is not int or n < 0 for n in counts)
+            or (eligible and counts[1]) or (audit["result_status"] == "NO_QTN" and any(counts))):
+        raise ValueError("Inconsistent Fast3 LOD counts")
+
+
+def check_consensus_input(audit, held_path, hits):
+    validate_evidence(audit)
+    if sum(h["MODEL"] == "fast3_qtn" for h in hits) != audit["n_sig"]:
+        raise ValueError("Fast3 consensus input disagrees with audit")
+    with held_path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream, delimiter="\t")
+        if not {"Reason", "MODEL", "LOD", "SNP"} <= set(reader.fieldnames or []):
+            raise ValueError("Missing Fast3 diagnostic columns")
+        reasons = ",".join(exclusion_reasons(audit["fit_notes"]))
+        rows = list(reader)
+        if (len(rows) != audit["n_withheld_lod"] or
+                any(r["Reason"] != reasons or r["MODEL"] != "fast3_qtn" or not r["SNP"]
+                    or not audit["min_lod"] <= float(r["LOD"]) < math.inf for r in rows)):
+            raise ValueError("Fast3 diagnostic rows disagree with audit")
+
+
+def diagnostic_message(n):
+    return (f"{n} 条 LOD 命中仅供诊断。Fast3 对正式共识贡献 0 条，区间及分级由其余模型决定。"
+            "明细见 Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn.withheld.tsv。"
+            "此时去掉 Fast3 的对照与正式输入相同，不能据此判断拟合稳定。")
 
 
 def split_fit(text):

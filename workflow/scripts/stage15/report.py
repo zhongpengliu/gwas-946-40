@@ -87,6 +87,13 @@ def methods(batch, atlas, qc_rows):
     samples = ", ".join(f"{r['Trait']} (n={r['Observed']})" for r in qc_rows)
     model = MODEL[opts.model]
     settings = ", ".join(batch.identity["enabled_models"])
+    diagnostic = ", ".join(f"{r['Trait']} ({r['Fast3_Withheld_LOD']}, {r['Fast3_Notes']})" for r in qc_rows
+                           if r.get("Fast3_Evidence") == "DIAGNOSTIC_ONLY")
+    note_cn = note_en = ""
+    if diagnostic:
+        note_cn = f"以下表型的 Fast3 命中仅供诊断，未参与区间和分级。括号内列出命中数和拟合提示。{diagnostic}。"
+        note_en = (f"Fast3 calls were excluded from interval construction and tier assignment for "
+                   f"{diagnostic}. Parentheses give the number of withheld calls and fit flags.")
     scope = scope_text(batch.coverage, len(qc_rows))
     pc = batch.cfg["structure"]["pca_num_pcs"]
     fine_cn = ("精细定位在同一 GEMMA 零模型下调整表型和基因型，使用配套的 z 统计量和 LD。"
@@ -101,7 +108,7 @@ def methods(batch, atlas, qc_rows):
 
 ## 材料与分析
 
-本次选用 {len(qc_rows)} 个表型列，原批次有 {len(batch.names)} 列。样本面板经质控后包含 {qc['n_samples']:,} 份材料和 {qc['n_snps_M']:,} 个 SNP。各表型的有效人数为 {samples}。各模型实际检验位点数、基因组膨胀因子、警告和遗传力状态见表 S1。分析配置使用 {pc} 个主成分。各软件实际启用情况以本批记录为准。
+本次选用 {len(qc_rows)} 个表型列，原批次有 {len(batch.names)} 列。样本面板经质控后包含 {qc['n_samples']:,} 份材料和 {qc['n_snps_M']:,} 个 SNP。各表型的有效人数为 {samples}。各模型实际检验位点数、基因组膨胀因子、警告和遗传力状态见表 S1。分析配置使用 {pc} 个主成分。各软件实际启用情况以本批记录为准。{note_cn}
 
 曼哈顿图的主模型为 {model}。Bonferroni 阈值为 {qc['bonf_p']:.9g}，按 {qc['m_eff']:,} 个有效检验计算的参考线为 {qc['p_eff']:.9g}。主图沿用 Stage08 的分级，在每个区间左右各扩展 10 kb，分别选取对应模型中 P 值最小的位点。已知基因文字考虑区间两侧各 50 kb，表 S2 要求区间重叠或该基因列入本区间的 Stage11 表。邻近关系不证明因果。背景点在 −log₁₀(P) 低于 3.5 时按显示网格去重，统计量和高峰使用全部有效记录。
 
@@ -113,7 +120,7 @@ def methods(batch, atlas, qc_rows):
 
 ## Analysis and visualization
 
-The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNPs. Observations per selected trait were {samples}. The configuration specified {pc} principal components. Model-specific marker counts and QC are reported in S1. The primary display uses {model}, with Bonferroni and effective-test reference P values of {qc['bonf_p']:.9g} and {qc['p_eff']:.9g}. Each symbol indicates the minimum model P value within a consensus interval extended by 10 kb on each side. Only the display background below −log₁₀(P) of 3.5 was thinned. Gene labels use a 50 kb flank. Table S2 requires interval overlap or Stage11 membership.
+The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNPs. Observations per selected trait were {samples}. The configuration specified {pc} principal components. Model-specific marker counts and QC are reported in S1. {note_en} The primary display uses {model}, with Bonferroni and effective-test reference P values of {qc['bonf_p']:.9g} and {qc['p_eff']:.9g}. Each symbol indicates the minimum model P value within a consensus interval extended by 10 kb on each side. Only the display background below −log₁₀(P) of 3.5 was thinned. Gene labels use a 50 kb flank. Table S2 requires interval overlap or Stage11 membership.
 
 {fine_en} Only converged window posteriors were used. Local LD is squared dosage correlation using pairwise-complete panel genotypes. Haplotype panels show group means and standard errors. Q+K tests and the study-wide candidate correction retain the original Stage13 family. A missing BH_Planned value provides no study-level conclusion.
 
@@ -151,8 +158,10 @@ def locus_warnings(dest):
 
 
 def fit_warnings(trait, row):
-    from workflow.fast3 import NOTICES
+    from workflow.fast3 import NOTICES, diagnostic_message
     warnings = []
+    if row["Fast3_Evidence"] == "DIAGNOSTIC_ONLY":
+        warnings.append(f"{trait} · Fast3 · DIAGNOSTIC_ONLY · " + diagnostic_message(row["Fast3_Withheld_LOD"]))
     for note in row["Fast3_Notes"].split(","):
         if note not in ("NONE_REPORTED", "DISABLED"):
             warnings.append(f"{trait} · Fast3 · {note} · {NOTICES[note]}")

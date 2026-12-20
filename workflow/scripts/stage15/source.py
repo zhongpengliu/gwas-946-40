@@ -14,6 +14,7 @@ from workflow.scripts.stage12.delivery import (
 )
 from workflow.scripts.stage13.candidate_review import FIELDS, COVERAGE, read_batch, summarize
 from workflow.scripts.stage13.combine import verify_table
+from workflow.fast3 import validate_evidence
 from workflow.scripts.stage14.audit_robustness import AUDIT_COLUMNS
 from workflow.scripts.stage08.sensitivity import read_sensitivity
 from workflow.tables import table, source_labels, gene_labels
@@ -79,7 +80,11 @@ def read_json(path):
 def fast3_summary(manifest):
     result = manifest["fast3_result"]
     mode = manifest.get("fast3_calibration", "original" if result != "DISABLED" else result)
+    fallback = "DISABLED" if result == "DISABLED" else "NOT_RECORDED"
     return dict(Fast3=result, Fast3_Calibration=mode,
+                Fast3_Evidence=manifest.get("fast3_evidence", fallback),
+                Fast3_N_Sig=manifest.get("fast3_n_sig", "NA"),
+                Fast3_Withheld_LOD=manifest.get("fast3_n_withheld_lod", "NA"),
                 Fast3_Notes=",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",
                 Fast3_Pilot_Notes=",".join(manifest.get("fast3_pilot_notes", [])) or "NONE_REPORTED")
 
@@ -171,6 +176,10 @@ class Batch:
                 raise ValueError(f"Stage12 source mismatch for {t}: {key}")
         if self.cfg["models"]["fast3_qtn"]:
             fit = read_json(base.parent/"Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn_audit.json")
+            if self.cfg["pipeline_version"] == VERSION:
+                validate_evidence(fit)
+                if any(fit[k] != manifest.get("fast3_" + k) for k in ("evidence", "n_sig", "n_withheld_lod")):
+                    raise ValueError(f"Fast3 admission counts differ for {t}")
             if (fit["fit_notes"] != manifest["fast3_fit_notes"] or fit["result_status"] != manifest["fast3_result"]
                     or fit.get("calibration", "original") != self.cfg["fast3"].get("calibration", "original")
                     or fit.get("calibration", "original") != manifest.get("fast3_calibration", "original")

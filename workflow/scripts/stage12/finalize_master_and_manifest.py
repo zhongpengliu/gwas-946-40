@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.fast3 import NOTICES, usable
+from workflow.fast3 import NOTICES, validate_evidence
 from workflow.models import remmax_fit
 from workflow.scripts.stage12.delivery import (
     batch_settings, delivery_counts, prioritized_labels, read_finemapping, read_single_locus, validate_counts,
@@ -43,13 +43,12 @@ def model_diagnostics(args, models):
         if audit["model"] != "blupmrllm" or blup not in ("CONVERGED", "NOT_CONVERGED", "UNVERIFIED"):
             raise ValueError("Invalid BLUPmrMLM fit audit")
     result, mode, pilot, rows = "DISABLED", "DISABLED", [], []
+    evidence, n_sig, withheld = "DISABLED", 0, 0
     if args.fast3_audit:
         audit = json.loads(Path(args.fast3_audit).read_text())
         notes = audit["fit_notes"]
-        if audit["model"] != "fast3_qtn" or not isinstance(notes, list) or set(notes) - NOTICES.keys():
-            raise ValueError("Invalid Fast3 fit audit")
-        if not usable(notes) and audit.get("n_sig") != 0:
-            raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")
+        validate_evidence(audit)
+        evidence, n_sig, withheld = audit["evidence"], audit["n_sig"], audit["n_withheld_lod"]
         mode = audit.get("calibration", "original")
         pilot = audit.get("pilot_notes", [])
         rows = audit.get("calibration_rows", [])
@@ -60,7 +59,8 @@ def model_diagnostics(args, models):
         result = audit["result_status"]
         if result not in ("NO_QTN", "TABLE") or (result == "NO_QTN" and audit["n_sig"] != 0):
             raise ValueError("Inconsistent Fast3 result status")
-    return {"fast3_calibration": mode, "fast3_pilot_notes": pilot, "fast3_calibration_rows": rows,
+    return {"fast3_evidence": evidence, "fast3_n_sig": n_sig, "fast3_n_withheld_lod": withheld,
+            "fast3_calibration": mode, "fast3_pilot_notes": pilot, "fast3_calibration_rows": rows,
             "fast3_result": result, "remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
             "blup_variance_fit": blup, "fast3_fit_notes": notes}
 
@@ -110,6 +110,9 @@ def main():
     gene_source = gene_labels(source, identity["susie_input"])
     _, genes = table(args.top_genes, ["QTL_ID", "Gene_ID", "Known_Symbol", "Evidence_Dimensions_Met", "Max_PIP"], gene_source)
     hdr, rows = table(args.master_qtl, ["QTL_ID", "Evidence_Tier", "REMMAX_Fit", "N_Pheno", "N_Called_Pheno"], source)
+    if fits["fast3_evidence"] != "ELIGIBLE" and any(
+            "fast3_qtn" in r.get("CampB_Models", "").split(",") for r in rows):
+        raise ValueError("Ineligible Fast3 evidence in consensus")
     validate_counts(qc, ph, args.trait, rows, scans[args.trait])
     counts = delivery_counts(rows, genes)
     observed = ph["phenotype_qc_by_trait"][args.trait]["n_valid"]

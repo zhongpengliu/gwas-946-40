@@ -172,12 +172,16 @@ class TestDelivery(unittest.TestCase):
         switches = dict(fast3_qtn=True, blupmrllm=False, remmax=False)
         p = self.d / "fast3.json"
         args = Namespace(fast3_audit=p, blup_audit="", remmax_audit="")
-        for reason in ("H2_DEFAULTED", "GAMMA_NONFINITE"):
+        for reason in ("HE_FALLBACK", "H2_DEFAULTED", "GAMMA_NONFINITE"):
             record = dict(model="fast3_qtn", fit_notes=[reason], n_sig=1, result_status="TABLE")
             p.write_text(json.dumps(record))
             with self.assertRaisesRegex(ValueError, "diagnostic-only"):
                 model_diagnostics(args, switches)
-            record["n_sig"] = 0
+            record.update(n_sig=0, n_withheld_lod=3, evidence="ELIGIBLE")
+            p.write_text(json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                model_diagnostics(args, switches)
+            record["evidence"] = "DIAGNOSTIC_ONLY"
             p.write_text(json.dumps(record))
             report = "".join(fit_summary(model_diagnostics(args, switches)))
             self.assertIn(reason, report)
@@ -284,6 +288,7 @@ class TestDelivery(unittest.TestCase):
         (d / "remmax.json").write_text(json.dumps(dict(model="remmax_aa", variance_fit="NOT_CONVERGED",
                                                        n_prefiltered_pairs=0)))
         (d / "fast3.json").write_text(json.dumps(dict(model="fast3_qtn", result_status="NO_QTN", n_sig=0,
+                                                       evidence="ELIGIBLE", n_withheld_lod=0,
                                                        fit_notes=["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])))
         (d / "blup.json").write_text(json.dumps(dict(model="blupmrllm", variance_fit="CONVERGED")))
         self.call("stage08/build_qtl_consensus.py", "--config", self.cfg, "--qc-json", qc,
@@ -398,6 +403,8 @@ class TestDelivery(unittest.TestCase):
         for summary in table(out / "AllTraits_Pipeline_Summary.no_bpea.tsv"):
             self.assertEqual(summary["REMMAX_Fit"], "NOT_CONVERGED")
             self.assertEqual(summary["BLUPmrMLM_Fit"], "CONVERGED")
+            self.assertEqual(summary["Fast3_Evidence"], "ELIGIBLE")
+            self.assertEqual(summary["Fast3_Withheld_LOD"], "0")
             self.assertEqual(summary["Fast3_Notes"], "GAMMA_ITERATION_LIMIT,GAMMA_CV_NONFINITE")
             self.assertEqual(summary["RicePilaf_Tied_Windows"], "1")
             self.assertEqual(summary["SuSiE_Z_LD_Warnings"], "1")

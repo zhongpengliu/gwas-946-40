@@ -31,6 +31,7 @@ class MultiLocusAdapters(unittest.TestCase):
                     "--out-audit", "audit", *options]
         result = subprocess.run([sys.executable, SCRIPTS / f"standardize_{model}.py", *args],
                                 cwd=self.work, text=True, capture_output=True)
+        self.last_stdout = result.stdout
         if reject:
             self.assertNotEqual(result.returncode, 0)
             return
@@ -178,7 +179,15 @@ class MultiLocusAdapters(unittest.TestCase):
                                        + "FAST3_QTN_DONE\n")
         rows, audit = self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit")
         self.assertEqual(audit["fit_notes"], ["HE_FALLBACK", "GAMMA_ITERATION_LIMIT"])
-        self.assertEqual([r["SNP"] for r in rows], ["y"])
+        self.assertEqual((rows, audit["n_sig"], audit["n_withheld_lod"]), ([], 0, 1))
+        self.assertEqual(audit["evidence"], "DIAGNOSTIC_ONLY")
+        self.assertIn("HE_FALLBACK", self.last_stdout)
+        self.assertIn("仅供诊断", self.last_stdout)
+        with (self.work / "fast3_qtn.withheld.tsv").open() as stream:
+            saved = list(csv.DictReader(stream, delimiter="\t"))
+        self.assertEqual(len(saved), 1)
+        self.assertEqual((saved[0]["SNP"], float(saved[0]["LOD"]), saved[0]["Reason"]), ("y", 4., "HE_FALLBACK"))
+        self.assertAlmostEqual(float(saved[0]["P"]), 1e-5)
         (self.work / "fit").write_text("The HE regression doesnot converged, the heritability was set to be 50%\n"
                                        "FAST3_QTN_DONE\n")
         rows, audit = self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit")
@@ -205,7 +214,20 @@ class MultiLocusAdapters(unittest.TestCase):
         rows, audit = self.fit_fast3_log(
             "HE regression was used for fitting MLM\nThe heritability estimated by HE regression was: 0.5")
         self.assertEqual(audit["fit_notes"], ["HE_FALLBACK"])
-        self.assertEqual([r["SNP"] for r in rows], ["y"])
+        self.assertEqual((rows, audit["n_withheld_lod"]), ([], 1))
+
+    def test_full_calibration_does_not_restore_he_hits(self):
+        self.fast3()
+        (self.work / "fit").write_text("FAST3_PILOT_BEGIN\nHE regression was used for fitting MLM\n"
+                                       "FAST3_PILOT_END\nFAST3_FULL_CALIBRATION\nFAST3_QTN_DONE\n")
+        (self.work / "calibration.tsv").write_text("Class\tUsed\tEligible\tA\tD\tAD\n2\t2\t2\t1\t0\t0\n")
+        rows, audit = self.adapter("fast3_qtn", "--outdir", ".", "--min-lod", "4", "--fit-log", "fit",
+                                   "--calibration", "full", "--out-withheld", "held.tsv")
+        self.assertEqual((rows, audit["n_withheld_lod"], audit["n_manht"]), ([], 1, 2))
+        self.assertIn("HE_FALLBACK", (self.work / "held.tsv").read_text())
+        rows, audit = self.fit_fast3_log("Perform the inverse nomalization for  Other")
+        self.assertEqual((len(rows), audit["evidence"], audit["n_withheld_lod"]), (1, "ELIGIBLE", 0))
+        self.assertEqual(len((self.work / "fast3_qtn.withheld.tsv").read_text().splitlines()), 1)
 
     def test_fast3_nonfinite_cv_is_distinct_from_the_final_gamma(self):
         rows, audit = self.fit_fast3_log(

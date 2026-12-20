@@ -48,17 +48,35 @@ class Calibration(unittest.TestCase):
                 evidence = dict(blup_variance_fit="DISABLED", remmax_variance_fit="DISABLED",
                                 fast3_result="TABLE", fast3_fit_notes=fit_notes(log),
                                 fast3_calibration="full", fast3_pilot_notes=pilot_notes(log),
+                                fast3_evidence="DIAGNOSTIC_ONLY", fast3_n_sig=0, fast3_n_withheld_lod=7,
                                 fast3_calibration_rows=[])
                 for msg in ("".join(fit_summary(evidence)),
                             " ".join(fit_warnings("NewTrait", fast3_summary(evidence)))):
                     self.assertIn("秩逆正态", msg)
                     self.assertIn("HEseed", msg)
+                    self.assertIn("7 条 LOD 命中仅供诊断", msg)
                     self.assertIn("GAMMA_ITERATION_LIMIT", msg)
             log.write_text("Perform the inverse nomalization for  NewTrait\nFAST3_QTN_DONE\n")
             self.assertEqual(fit_notes(log), ["RANK_INT"])
             self.assertTrue(usable(fit_notes(log)))
             log.write_text("Start column named RANK_INT\nFAST3_QTN_DONE\n")
             self.assertEqual(fit_notes(log), [])
+
+    def test_he_calls_cannot_leak_into_consensus(self):
+        from workflow.fast3 import check_consensus_input
+        audit = dict(model="fast3_qtn", result_status="TABLE", evidence="DIAGNOSTIC_ONLY",
+                     fit_notes=["HE_FALLBACK"], n_sig=0, n_withheld_lod=1, min_lod=4)
+        with tempfile.TemporaryDirectory() as d:
+            held = Path(d) / "held.tsv"
+            held.write_text("SNP\tMODEL\tLOD\tReason\ny\tfast3_qtn\t4\tHE_FALLBACK\n")
+            check_consensus_input(audit, held, [{"MODEL": "blink"}])
+            with self.assertRaisesRegex(ValueError, "consensus input"):
+                check_consensus_input(audit, held, [{"MODEL": "fast3_qtn"}])
+            held.write_text("SNP\tMODEL\tLOD\tReason\n")
+            with self.assertRaisesRegex(ValueError, "diagnostic rows"):
+                check_consensus_input(audit, held, [])
+            audit.update(result_status="NO_QTN", n_withheld_lod=0)
+            check_consensus_input(audit, held, [])
 
     def test_fitted_and_discarded_warnings_are_separate(self):
         from workflow.fast3 import fit_notes, pilot_notes, usable
@@ -72,7 +90,7 @@ class Calibration(unittest.TestCase):
                            "The final Grammar-gamma is 0.011 0.02 0.009\nFAST3_QTN_DONE\n")
             self.assertEqual(fit_notes(log), ["HE_FALLBACK", "GAMMA_FEW_MARKERS"])
             self.assertEqual(pilot_notes(log), ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE", "GAMMA_NONFINITE"])
-            self.assertTrue(usable(fit_notes(log)))
+            self.assertFalse(usable(fit_notes(log)))
             log.write_text(log.read_text().replace("FAST3_PILOT_END", ""))
             with self.assertRaises(ValueError):
                 fit_notes(log)
@@ -258,6 +276,7 @@ class Reporting(unittest.TestCase):
         from workflow.scripts.stage15.report import fit_warnings
         old = dict(fast3_result="TABLE", fast3_fit_notes=["GAMMA_ITERATION_LIMIT"])
         row = fast3_summary(old)
+        self.assertEqual(row["Fast3_Evidence"], "NOT_RECORDED")
         self.assertEqual(row["Fast3_Notes"],"GAMMA_ITERATION_LIMIT")
         self.assertIn("GAMMA_ITERATION_LIMIT"," ".join(fit_warnings("Height",row)))
         new = dict(old,fast3_fit_notes=[],fast3_calibration="full",fast3_pilot_notes=old["fast3_fit_notes"])

@@ -72,6 +72,7 @@ if M_SW.get("fast3_qtn", True):
             phe = f"{S02_OUT}/traits.clean.tsv",
         output:
             sig = f"{T_S05}/fast3_qtn/fast3_qtn.sig.tsv",
+            withheld = f"{T_S05}/fast3_qtn/fast3_qtn.withheld.tsv",
             manht = f"{T_S05}/fast3_qtn/fast3_qtn.manht.tsv",
             audit = f"{T_S05}/fast3_qtn/fast3_qtn_audit.json",
             done = f"{T_S05}/fast3_qtn/done",
@@ -109,7 +110,7 @@ if M_SW.get("fast3_qtn", True):
                 {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} {params.calibration} >> {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --outdir "$raw" --calibration {params.calibration} --bim {input.bim} --min-lod {params.svmlod} --trait {wildcards.trait:q} \
-                --fit-log {log:q} \
+                --fit-log {log:q} --out-withheld {output.withheld:q} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "FAST3_QTN_OK" > {output.done}
             """

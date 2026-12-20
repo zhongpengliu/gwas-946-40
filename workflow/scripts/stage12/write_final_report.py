@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.fast3 import NOTICES
+from workflow.fast3 import NOTICES, diagnostic_message
 
 
 def finemapping_report(records):
@@ -70,6 +70,11 @@ def fit_summary(manifest):
     if "DISABLED" not in manifest["fast3_fit_notes"]:
         messages.append("- 写入 Fast3 QTN 表型文件时已减去实测均值，保留缺失位置。\n")
         messages.append("- Fast3 的初筛 P 值用于筛选。LOD 命中未作全基因组多重检验校正，需要独立证据。去掉 Fast3 后重新合并的结果见 Stage08_Consensus/Fast3_Sensitivity.tsv。\n")
+    if manifest.get("fast3_evidence") == "DIAGNOSTIC_ONLY":
+        messages.append("- **Fast3 仅供诊断（DIAGNOSTIC_ONLY）** " +
+                        diagnostic_message(manifest["fast3_n_withheld_lod"]) + "\n")
+    elif manifest.get("fast3_evidence") == "ELIGIBLE":
+        messages.append(f"- Fast3 有 {manifest['fast3_n_sig']} 条 LOD 命中送入 Stage08，仍需通过位点质控。\n")
     if manifest.get("fast3_calibration") == "full":
         messages.append("- Fast3 采用全量校准。分母为零或缺失必要分型的位点仅退出校准，扫描保留全体标记。\n")
         for row in manifest["fast3_calibration_rows"]:

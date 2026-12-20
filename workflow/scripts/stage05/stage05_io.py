@@ -141,7 +141,7 @@ def read_lod_hits(args, model, rows):
     return positions, selected, n_below
 
 
-def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
+def write_lod_results(args, model, rows, intermediate, audit, *, eligible, reasons=()):
     no_qtn = audit.get("result_status") == "NO_QTN"
     if not math.isfinite(args.min_lod) or args.min_lod <= 0:
         raise ValueError("min_lod must be positive")
@@ -151,7 +151,8 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
         positions, selected, n_below = read_lod_hits(args, model, rows)
     n_panel, _ = check_panel(args.bim, positions)
     # Retain raw estimates and the full diagnostic scan. Only eligible hits reach Stage08.
-    audit["n_withheld_lod"] = 0 if eligible else len(selected)
+    held = [] if eligible else selected
+    audit["n_withheld_lod"] = len(held)
     if not eligible:
         print(f"[Stage05 {model} WARN] Variance fit not usable. Withholding {len(selected)} LOD calls.")
         selected = []
@@ -188,6 +189,11 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible):
             n_mid += 1
     if model == "fast3_qtn" and (not n_mid or (no_qtn and n_mid != n_panel)):
         raise ValueError("Incomplete Fast3 intermediate statistics")
+    if model == "fast3_qtn":
+        with args.out_withheld.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            writer.writerow("SNP CHR BP A1 A2 BETA SE P LOD MODEL Reason".split())
+            writer.writerows([*row, ",".join(reasons)] for row in held)
     tmp_m.replace(args.out_manht)
     tmp_s.replace(args.out_sig)
     audit.update(model=model, n_sig=len(selected), min_lod=args.min_lod, n_below_lod=n_below,

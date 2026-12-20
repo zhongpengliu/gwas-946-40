@@ -1,5 +1,6 @@
 """Regression checks for direct model-lead support and the primary-model threshold."""
 import csv
+import json
 import shutil
 import subprocess
 import sys
@@ -93,7 +94,6 @@ class ConsensusTests(unittest.TestCase):
             self.run_case(remmax=["--threads", "2"])
 
     def test_remmax_fit_controls_evidence_even_with_a_small_p(self):
-        import json
         flags = ("--remmax", "pairs", "--remmax-audit", "audit")
         hdr = ("SNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tP\tBH_FDR_FullSet\tSIG_BONF\tSIG_BH_FDR\t"
                "EXPLORATORY_1E8\tVARIANCE_FIT\n")
@@ -280,6 +280,10 @@ class ConsensusTests(unittest.TestCase):
         shutil.copy(self.tmp / "phe", out / "Stage02_Phenotype/traits.clean.tsv")
         (sig / "gemma_lmm.T.sig.tsv").write_text(HDR)
         (fast3 / "fast3_qtn.sig.tsv").write_text(HDR + "x\t1\t200000\tNA\tfast3_qtn\t4\n")
+        (fast3 / "fast3_qtn.withheld.tsv").write_text("SNP\tMODEL\tLOD\tReason\n")
+        (fast3 / "fast3_qtn_audit.json").write_text(json.dumps(dict(
+            model="fast3_qtn", fit_notes=[], result_status="TABLE", evidence="ELIGIBLE",
+            min_lod=4, n_sig=1, n_withheld_lod=0)))
         (qei / "qei_hits.tsv").write_text("SNP\tCHR\tBP\tCLASS\tTarget_Trait\tQEI_Supported\tP\tSTAT\tSIGNIFICANCE\n"
                                            "x\t1\t200000\tQEI_Sheet\tT\tYes\t0.001\t8\t**\n")
         folder = out / "traits/T/no_bpea/Stage08_Consensus"
