@@ -26,7 +26,7 @@
 在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.6.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v460_release
+cd ~/population_snp/rice_gwas_v460_final
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -150,7 +150,9 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage10 的 `ricepilaf_boundary_ties.tsv` 列出评分截断处全部同分基因。总分相同时按基因 ID 升序，固定取前 N。该次序没有生物学优先含义。
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
-- 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。核对 `calibration.tsv`、`chromosome_sums.tsv` 与 Fast3 审计表。`full` 在空模型阶段也会打印软件自带抽样的上限提示，该次抽样的方差比不参与扫描。若正式拟合有提示，需另行判断。变异系数非有限或最终方差比的有限分量绝对值达到 10¹² 时也会提示。`NO_QTN` 只在软件明确报告无命中且完整扫描通过核验后出现。若软件代入 50% 遗传力（H2_DEFAULTED）或最终方差比非有限（GAMMA_NONFINITE），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
+- Stage05 为 Fast3 QTN 准备表型时减去实测均值并保留缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。若样本方差不超过 0.1，Fast3VmrMLM 3.0 会自行做秩逆正态变换，审计和报告标记 `RANK_INT`。该模型的效应请按变换后的尺度解释。
+- `HE_FALLBACK` 表示 Fast3 的空模型改用了 HE 回归。软件用独立的 `HEseed` 抽取 1,000 对材料估计方差分量。更换这批材料对仍可能改变模型结果，需另看去除 Fast3 的对照。
+- 核对 `calibration.tsv`、`chromosome_sums.tsv` 与 Fast3 审计表。`full` 在空模型阶段也会打印软件自带抽样的上限提示，该次抽样的方差比不参与扫描。若正式拟合有提示，需另行判断。变异系数非有限或最终方差比的有限分量绝对值达到 10¹² 时也会提示。`NO_QTN` 只在软件明确报告无命中且完整扫描通过核验后出现。若软件代入 50% 遗传力（H2_DEFAULTED）或最终方差比非有限（GAMMA_NONFINITE），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
 - 用打乱的表型作对照时，Fast3 也可能检出多个达到阈值的标记。优先检查移除该模型后区间能否保留。Stage08 用同一套规则去除 Fast3 后重新划区，查看 `Fast3_Sensitivity.tsv` 中消失、拆分、代表位点及等级变化。Stage14 在固定的一级区间上做逐模型复核。若需改变正式入选范围，用独立站点配置关闭该模型后另建批次重跑。
 - Stage11 的 `MONOMORPHIC_OTHER` 表示共同样本中对照只剩一组。相应条件检验 P 为 NA，只能解读不含该对照的基线。
 - Stage12 图 2 和图 3 按区间和基因分别展示。条目较多时，PNG 预览第一页，PDF 包含所有页。图 3 的点为各组实测均值，括号里是人数。比较调整群体结构和亲缘关系后的关联请查 `Top_Gene_Haplotype_Contrasts.tsv`。

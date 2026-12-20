@@ -4,7 +4,11 @@ import re
 
 
 NOTICES = {
-    "HE_FALLBACK": "软件用 HE 回归拟合混合模型，需结合方差估计和其他模型复核。",
+    "HE_FALLBACK": (
+        "空模型改用 HE 回归，HEseed 控制另一次有放回的材料对抽样。"
+        "它会影响方差分量，全量标记校准无法消除这种敏感性。请复核去除 Fast3 后的区间和其他模型。"
+    ),
+    "RANK_INT": "Fast3 内部进行了秩逆正态变换。该模型效应以变换后的尺度表示，不能直接按表型原单位解读。",
     "H2_DEFAULTED": "HE 估计不可用，软件代入了 50% 遗传力。本模型的命中仅供诊断。",
     "GAMMA_FEW_MARKERS": "至少一类可用于全量校准的标记少于原抽样起点 200，需审查可估计标记数。",
     "GAMMA_CHR_SENSITIVE": "至少一类方差比对去除单条染色体敏感，详见全量校准表。该提示不改变 LOD 阈值。",
@@ -50,6 +54,9 @@ def fit_notes(log):
     notes = []
     if "use he regression to fit mlm" in summary or "he regression was used for fitting mlm" in summary:
         notes.append("HE_FALLBACK")
+    # Fast3 3.0 spells this "nomalization". It can transform even when invNormalize is FALSE.
+    if re.search(r"(?im)^\s*perform the inverse nor?malization for\s+", text):
+        notes.append("RANK_INT")
     # An out-of-range HE estimate and a failed HE fit use different messages.
     # Estimating 0.5 from data is distinct from substituting it.
     if re.search(r"\b(?:reset the heritability|heritability was set) to be 50\s*%", summary):

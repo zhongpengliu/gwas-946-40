@@ -68,7 +68,7 @@ def fit_summary(manifest):
             message += f"原始筛选报告 {manifest['remmax_reported_pairs']} 对标记。"
         messages.append(message + "\n")
     if "DISABLED" not in manifest["fast3_fit_notes"]:
-        messages.append("- Fast3 QTN 输入已减去该性状在有测值材料中的均值，保留原单位和缺失位置。\n")
+        messages.append("- 写入 Fast3 QTN 表型文件时已减去实测均值，保留缺失位置。\n")
         messages.append("- Fast3 的初筛 P 值用于筛选。LOD 命中未作全基因组多重检验校正，需要独立证据。去掉 Fast3 后重新合并的结果见 Stage08_Consensus/Fast3_Sensitivity.tsv。\n")
     if manifest.get("fast3_calibration") == "full":
         messages.append("- Fast3 采用全量校准。分母为零或缺失必要分型的位点仅退出校准，扫描保留全体标记。\n")

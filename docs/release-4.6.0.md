@@ -16,12 +16,12 @@
 
 ## 一次性站点准备
 
-崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v460_release`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
+崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v460_final`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
 
 ```bash
 cd ~/population_snp
-git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v460_release
-cd rice_gwas_v460_release
+git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v460_final
+cd rice_gwas_v460_final
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_reference_msu7/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
@@ -73,6 +73,8 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 
 `--fast3-calibration full` 使用 Fast3VmrMLM 3.0 的空模型、原生逐位点方差比、扫描和联合估计。首次拟合仍执行软件内置的 200 个标记起始的预估。只沿用空模型，`PilotA`、`PilotD`、`PilotAD` 列和 `pilot_notes` 供对照。原抽样模式通过 `--fast3-calibration original` 单独建批。
 
+- 空模型有两种需单独核对的行为。Fast3VmrMLM 3.0 对有效观测的样本方差不超过 0.1 的列自动做秩逆正态变换。日志中的 `Perform the inverse nomalization` 对应 `RANK_INT`。随意更换计量单位可能触发该规则。其他模型仍使用各自的输入。不要把这类 Fast3 效应和原量纲估计直接比较。
+- 软件可能在 AI-REML 路径未获可用解时回退到 HE 回归。原生 `HEseed` 默认 1，控制 1,000 对有放回的材料抽样。它与预估方差比的 `SetSeedGamma` 相互独立。全量校准只消除后者对方差比的抽样影响。出现 `HE_FALLBACK` 时，应在 Stage08 核对移除该模型后的重新划区结果，另看其他模型的支持。原生内部方差分量不代替输入数据提供的外部 H²。
 - 按 BIM 顺序，以 16,384 行为块上限，并在染色体边界处分块。先用软件的 MAC 范围筛选，再按该性状有观测的分型核实可估计性。要求两类纯合型都有观测。三类模型还需要杂合型，两类纯合型计数不能相等，以免加性与显性交叉项的分母为零。
 - 原生例程每块取全部合格标记。固定块结束时软件仍可能打印迭代或 CV 字样。按类累加逐标记分量，除以实际使用的标记数。缺块、分量不全、活动分量非有限或无可估计标记时停止。正式扫描接收完整基因型输入，校准筛选不改变关联检验范围。
 - `calibration.tsv` 记录合格数、使用数、分量和依次移除一条染色体后的最大绝对变化。`chromosome_sums.tsv` 可用于独立复算。每类不足 200 个或去一条染色体后变化超过相应尺度的 5% 会提示复核。交叉项尺度取其绝对值与 √(A×D) 的较大值。提示不改变筛选阈值。

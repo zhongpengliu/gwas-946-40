@@ -29,6 +29,37 @@ class TraitNames(unittest.TestCase):
 
 
 class Calibration(unittest.TestCase):
+    def test_fast3_native_scale_and_he_are_reported_separately(self):
+        from workflow.fast3 import fit_notes, pilot_notes, usable
+        from workflow.scripts.stage12.write_final_report import fit_summary
+        from workflow.scripts.stage15.source import fast3_summary
+        from workflow.scripts.stage15.report import fit_warnings
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "fit.log"
+            # 3.0 writes "nomalization". Accept a corrected spelling as well.
+            for word in ("nomalization", "normalization"):
+                log.write_text("FAST3_PILOT_BEGIN\n"
+                               f"Perform the inverse {word} for  NewTrait\n"
+                               "The AIREML doesnot converged, use HE regression to fit MLM\n"
+                               "Iterations finished reach to 250 runs!\nFAST3_PILOT_END\n"
+                               "FAST3_FULL_CALIBRATION\nFAST3_QTN_DONE\n")
+                self.assertEqual(pilot_notes(log), ["GAMMA_ITERATION_LIMIT"])
+                self.assertCountEqual(fit_notes(log), ["HE_FALLBACK", "RANK_INT"])
+                evidence = dict(blup_variance_fit="DISABLED", remmax_variance_fit="DISABLED",
+                                fast3_result="TABLE", fast3_fit_notes=fit_notes(log),
+                                fast3_calibration="full", fast3_pilot_notes=pilot_notes(log),
+                                fast3_calibration_rows=[])
+                for msg in ("".join(fit_summary(evidence)),
+                            " ".join(fit_warnings("NewTrait", fast3_summary(evidence)))):
+                    self.assertIn("秩逆正态", msg)
+                    self.assertIn("HEseed", msg)
+                    self.assertIn("GAMMA_ITERATION_LIMIT", msg)
+            log.write_text("Perform the inverse nomalization for  NewTrait\nFAST3_QTN_DONE\n")
+            self.assertEqual(fit_notes(log), ["RANK_INT"])
+            self.assertTrue(usable(fit_notes(log)))
+            log.write_text("Start column named RANK_INT\nFAST3_QTN_DONE\n")
+            self.assertEqual(fit_notes(log), [])
+
     def test_fitted_and_discarded_warnings_are_separate(self):
         from workflow.fast3 import fit_notes, pilot_notes, usable
         with tempfile.TemporaryDirectory() as folder:
