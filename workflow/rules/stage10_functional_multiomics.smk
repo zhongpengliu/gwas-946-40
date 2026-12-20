@@ -36,6 +36,34 @@ rule s10_snpeff_build_db:
         """
 
 
+# Compute site-only annotations once per panel chromosome for all Stage15 views.
+# Separate files preserve the exact original Stage11 evidence domain.
+with open(config["input"]["chrom_map"]) as mapping:
+    PANEL_CHROM = {number: chrom for chrom, number in (line.split() for line in mapping if line.strip())}
+
+rule s10_annotate_panel:
+    input:
+        impl = f"{SCRIPTS}/stage10/annotate_panel.sh",
+        cfg = f"{S10_DB}/snpEff.config",
+        db = f"{S10_DB}/data/msu7/snpEffectPredictor.bin",
+        vcf = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
+        tbi = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
+    output:
+        ann = f"{S10_SNPEFF_DB}/panel/Chr{{number}}.ann.vcf.gz",
+        index = f"{S10_SNPEFF_DB}/panel/Chr{{number}}.ann.vcf.gz.tbi",
+    params:
+        chrom = lambda wc: PANEL_CHROM[wc.number],
+    log:
+        f"{LOG_DIR}/stage10/s10_panel_Chr{{number}}.log",
+    threads: 4
+    shell:
+        r"""
+        set -euo pipefail
+        bash {input.impl:q} {SIF:q} {BIND:q} {S10_DB:q} {input.vcf:q} \
+            {params.chrom:q} {output.ann:q} {threads} > {log:q} 2>&1
+        """
+
+
 # Extract trait-specific windows while the shared SnpEff database is built.
 rule s10_extract_tier12:
     input:

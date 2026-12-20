@@ -15,14 +15,15 @@ from workflow.scripts.stage12.delivery import (
 from workflow.scripts.stage13.candidate_review import FIELDS, COVERAGE, read_batch, summarize
 from workflow.scripts.stage13.combine import verify_table
 from workflow.scripts.stage14.audit_robustness import AUDIT_COLUMNS
+from workflow.scripts.stage08.sensitivity import read_sensitivity
 from workflow.tables import table, source_labels, gene_labels
 
 
 def configuration(run):
     file = run/"config/config.yaml"
     cfg = yaml.safe_load(file.read_bytes())
-    if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", VERSION):
-        raise ValueError("Unsupported source version. Provide a complete 4.4.0 or current batch.")
+    if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", "4.5.0", VERSION):
+        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0 or current batch.")
     if (run.parent.name != "runs" or cfg["project_dir"] != str(run.parent.parent)
             or cfg["output_dir"] != str(run/"output") or file.is_symlink()):
         raise ValueError("Source paths disagree with the original batch")
@@ -75,6 +76,14 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def fast3_summary(manifest):
+    result = manifest["fast3_result"]
+    mode = manifest.get("fast3_calibration", "original" if result != "DISABLED" else result)
+    return dict(Fast3=result, Fast3_Calibration=mode,
+                Fast3_Notes=",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",
+                Fast3_Pilot_Notes=",".join(manifest.get("fast3_pilot_notes", [])) or "NONE_REPORTED")
+
+
 class Batch:
     """Small validated tables and locations. Large scans are read only inside workers."""
 
@@ -83,6 +92,7 @@ class Batch:
         self.run = run
         self.preflight = preflight
         self.summaries = {}
+        self.fast3_regions = {}
         self.cfg = cfg
         self.out = run/"output"
         self.tag = analysis_tag(cfg)
@@ -159,8 +169,21 @@ class Batch:
         for key, value in required.items():
             if key not in manifest or manifest[key] != value:
                 raise ValueError(f"Stage12 source mismatch for {t}: {key}")
-        self.summaries[t] = dict(finemapping_counts(fine), **required["qtl_tier_counts"],
-                                 N_Candidates=len(genes), Fast3=manifest["fast3_result"],
+        if self.cfg["models"]["fast3_qtn"]:
+            fit = read_json(base.parent/"Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn_audit.json")
+            if (fit["fit_notes"] != manifest["fast3_fit_notes"] or fit["result_status"] != manifest["fast3_result"]
+                    or fit.get("calibration", "original") != self.cfg["fast3"].get("calibration", "original")
+                    or fit.get("calibration", "original") != manifest.get("fast3_calibration", "original")
+                    or fit.get("pilot_notes", []) != manifest.get("fast3_pilot_notes", [])
+                    or fit.get("calibration_rows", []) != manifest.get("fast3_calibration_rows", [])):
+                raise ValueError(f"Fast3 fit and delivery disagree for {t}")
+        changes = dict(Fast3_Lost="NA", Fast3_Changed="NA", Fast3_Tier12_Affected="NA")
+        if self.cfg["pipeline_version"]==VERSION:
+            self.fast3_regions[t], changes = read_sensitivity(consensus/"Fast3_Sensitivity.tsv", t, qtls)
+        self.summaries[t] = dict(finemapping_counts(fine), **changes, **required["qtl_tier_counts"],
+                                 N_Candidates=len(genes), **fast3_summary(manifest),
+                                 SuSiE_Solver=manifest.get("susie_solver", "original"),
+                                 SuSiE_Boundary_Ties=sum(len(w.get("boundary_ties", [])) for w in fine),
                                  REMMAX=manifest["remmax_variance_fit"], BLUP=manifest["blup_variance_fit"],
                                  RicePilaf_Ties=len(manifest["ricepilaf_boundary_ties"]))
         return [dict(Trait=t, **r) for r in delivered]

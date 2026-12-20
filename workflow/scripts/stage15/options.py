@@ -11,7 +11,7 @@ def items(value):
 
 
 def select_traits(value, names):
-    if value is None or value == "ALL":
+    if value is None or (value == "ALL" and value not in names):
         return list(names)
     selected = []
     for part in items(value):
@@ -30,7 +30,8 @@ def select_traits(value, names):
 
 
 MODULES = ("phenotype", "manhattan", "grid", "model_compare", "locus", "gene", "landscape",
-           "correlation", "effects", "differentiation", "pyramiding", "stacking", "audit", "tables")
+           "correlation", "effects", "differentiation", "pyramiding", "stacking", "audit", "tables",
+           "catalog", "forest", "panels", "supplement")
 
 
 @dataclass
@@ -47,10 +48,13 @@ class Choices:
     auto_top_loci: int = 1
     window_kb: int = 150
     locus_anchor: str = "local"
+    transcript_view: str = "both"
     label_style: str = "compact"
     tier_label_mins: str = "4,4.8,6,7"
     label_min_mlogp: float = None
     pin_labels: str = ""
+    forest_snps: str = ""
+    detail_genes: str = ""
     y_break: str = "auto"
     loci: str = ""
     hide_interchr_ld: bool = False
@@ -98,7 +102,13 @@ def custom_loci(raw, names, default_kb):
             parts = [str(entry[k]) for k in ("chr", "pos", "window_kb") if k in entry]
         else:
             parts = str(entry).split(":")
-            selected = [parts.pop(0)] if parts[0] in names else names
+            is_trait = len(parts) > 2 and parts[0] in names
+            if (is_trait and len(parts) == 3 and re.fullmatch(r"chr(?:[1-9]|1[0-2])", parts[0], re.I)
+                    and parts[1].isdigit() and 1 <= int(parts[1]) <= 12):
+                raise ValueError(f"Ambiguous locus {entry}. Use 2:3:120 for all traits or Chr2:Chr3:120 for one")
+            if is_trait and len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 12:
+                is_trait = not re.fullmatch(r"chr(?:[1-9]|1[0-2])", parts[0], re.I)
+            selected = [parts.pop(0)] if is_trait else names
         if len(parts) not in (2, 3) or not set(selected) <= set(names):
             raise ValueError(f"Use [Trait:]Chr:Position[:kb]: {entry}")
         chrom = int(parts[0].lower().removeprefix("chr"))
@@ -118,7 +128,7 @@ def choices(raw, names, enabled):
         raise ValueError(f"Unknown Stage 15 settings: {sorted(unknown)}")
     opts = Choices(**{"traits": None, "compare_models": enabled, **raw})
     opts.traits = select_traits(opts.traits, names)
-    opts.formats = subset(opts.formats, ["png", "pdf", "svg"], "formats")
+    opts.formats = subset(opts.formats, ["png", "pdf", "svg", "tif", "tiff", "jpg", "jpeg"], "formats")
     opts.tiers = [int(x) for x in subset(opts.tiers, ["1", "2", "3"], "tiers")]
     opts.plots = list(MODULES) if opts.plots == "all" else subset(opts.plots, MODULES, "plots")
     aliases = {"gemma": "gemma_lmm", "rmvp": "rmvp_mlm"}
@@ -127,6 +137,16 @@ def choices(raw, names, enabled):
     opts.model = aliases.get(opts.model, opts.model)
     opts.compare_models = [aliases.get(m, m) for m in items(opts.compare_models)]
     opts.compare_models = subset(opts.compare_models, enabled, "compare_models")
+    for key, modules in (("forest_snps", {"forest","panels"}), ("detail_genes", {"gene","panels"})):
+        raw_ids = getattr(opts,key)
+        ids = items(raw_ids) if raw_ids else []
+        if len(ids) != len(set(ids)) or any(not s or re.search(r"\s",s) for s in ids):
+            raise ValueError(f"Expected distinct nonempty IDs in {key}")
+        if ids and not modules.intersection(opts.plots):
+            raise ValueError(f"{key} requires one of {sorted(modules)}")
+        setattr(opts,key,ids)
+    if opts.transcript_view not in ("primary", "union", "both"):
+        raise ValueError("Choose primary, union or both for gene models")
     if opts.locus_anchor not in ("local", "model"):
         raise ValueError("Choose local or model for the LD anchor")
     if opts.model not in enabled or opts.label_style not in ("compact", "number"):

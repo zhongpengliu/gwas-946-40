@@ -62,6 +62,7 @@ if M_SW.get("fast3_qtn", True):
             prep = f"{SCRIPTS}/stage05/prep_fast3_pheno.py",
             wrapper = f"{SCRIPTS}/stage05/run_with_fast3_env.sh",
             fit = f"{SCRIPTS}/stage05/run_fast3_qtn.R",
+            calibration = f"{SCRIPTS}/stage05/fast3_calibration.R",
             standardize = f"{SCRIPTS}/stage05/standardize_fast3_qtn.py",
             fit_contract = f"{PROJ}/workflow/fast3.py",
             validation = f"{SCRIPTS}/stage05/stage05_io.py",
@@ -79,6 +80,7 @@ if M_SW.get("fast3_qtn", True):
         params:
             outdir = f"{T_S05}/fast3_qtn",
             env = RT["fast3_conda_env"],
+            calibration = config["fast3"]["calibration"],
             svpal = config["fast3"]["svpal"],
             svrad = config["fast3"]["svrad"],
             svmlod = config["fast3"]["svmlod"],
@@ -104,9 +106,9 @@ if M_SW.get("fast3_qtn", True):
             export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
             bash {input.wrapper:q} {input.fit:q} \
                 {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv "$raw" \
-                {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} >> {log} 2>&1
+                {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} {params.calibration} >> {log} 2>&1
             {HOST_PY} {input.standardize:q} \
-                --outdir "$raw" --bim {input.bim} --min-lod {params.svmlod} --trait {wildcards.trait:q} \
+                --outdir "$raw" --calibration {params.calibration} --bim {input.bim} --min-lod {params.svmlod} --trait {wildcards.trait:q} \
                 --fit-log {log:q} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "FAST3_QTN_OK" > {output.done}

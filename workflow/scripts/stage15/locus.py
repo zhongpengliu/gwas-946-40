@@ -13,13 +13,14 @@ from .manhattan import thresholds
 from .style import (GOLD, LIGHT, MODEL, PURPLE, RED, SLATE, TEAL, boxes, display_p,
                     empty, plt, save, title)
 from .workbook import workbook
+from .transcripts import draw_transcripts
 
 
 SEED_FIELDS = "Group Taxa Name Code Subspecies Subpop Value Lead_GT".split()
 ALLELE_FIELDS = "Stratum Group N_A2A2 Mean_A2A2 N_A1A1 Mean_A1A1 MW_P Shown".split()
 INDEX_FIELDS = """Trait QTL_ID Type CHR Requested_BP Left_BP Right_BP Model Lead_SNP Lead_BP Lead_P
 Rep_SNP Anchor Local_Peak_SNP Local_Peak_BP Model_Peak_SNP Model_Peak_BP Peaks_Differ
-Lead_In_QTL N_Markers Status Directory""".split()
+Lead_In_QTL N_Markers Status Directory SnpEff_Source SnpEff_Coverage_50kb""".split()
 
 
 def genotypes(meta, y, calls, a1, a2):
@@ -89,7 +90,7 @@ def allele_axes(left, right, selected, alleles, seed):
     right.set_title("Within groups    ·    Two-sided Mann–Whitney tests, unadjusted", fontsize=9)
 
 
-def gene_axis(ax, genes, lead, variants, *, local=True):
+def gene_axis(ax, genes, lead, variants, *, local=True, primary=False):
     if not genes:
         empty(ax, "No corresponding MSU7 genes in this interval")
         return
@@ -111,9 +112,11 @@ def gene_axis(ax, genes, lead, variants, *, local=True):
         color = TEAL if forward else SLATE
         ax.plot([lo, hi], [y, y], color=color, lw=1.25)
         ax.scatter([hi if forward else lo], [y], marker=">" if forward else "<", s=34, color=color)
-        for left, right in g["exons"]:
+        for left, right in g["primary_exons" if primary else "exons"]:
             ax.add_patch(Rectangle((left/1000, y-.13), (right-left+1)/1000, .26, facecolor=color, lw=0))
         for i, m in enumerate(variants.get(gid, [])):
+            if primary and m["Transcript_Role"] != "Primary":
+                continue
             if not g["Start"] <= m["BP"] <= g["End"]:
                 continue
             x, height = m["BP"]/1000, y+.27+.115*(i % 2)
@@ -122,7 +125,10 @@ def gene_axis(ax, genes, lead, variants, *, local=True):
             ax.scatter(x, height, color=col, s=11, zorder=5)
     ax.set_yticks(range(len(genes)), labels, fontsize=7.5)
     ax.ticklabel_format(axis="x", useOffset=False)
-    ax.set_xlabel("Position (kb)    ·    All annotated exons    ·    Red pins HIGH, orange pins MODERATE", fontsize=8)
+    caption = "Primary transcript" if primary else "All annotated exons"
+    if any(g.get("SnpEff_Coverage")!="FULL" for g in genes):
+        caption += "  ·  Incomplete SnpEff coverage"
+    ax.set_xlabel(f"Position (kb)    ·    {caption}    ·    Red pins HIGH, orange pins MODERATE", fontsize=8)
     ax.spines["left"].set_visible(False)
     ax.tick_params(axis="y", length=0)
 
@@ -199,6 +205,8 @@ def locus_pack(job, seq, batch, atlas, panel, scan, evidence, genes, changes, ro
     group_rows, selected = contrasts(geno)
     nearby = local_genes(genes, c, bp, atlas)
     featured = [r for r in nearby if r["Role"] == "Gene_track"]
+    info.update(SnpEff_Source=changes.source, SnpEff_Coverage_50kb=changes.status(c,bp-50000,bp+50000))
+    changes = changes.annotate(nearby, bp)
     vrows = [m for g in nearby for m in changes.get(g["Gene_ID"], [])]
     workbook(folder/"Locus_Genes_and_ExtremeSeeds.xlsx", [
         ("01_Local_Genes_50kb", GENE_FIELDS, nearby), ("02_Extreme_High_Low_Seeds", SEED_FIELDS, extremes(geno)),
@@ -215,7 +223,8 @@ def locus_pack(job, seq, batch, atlas, panel, scan, evidence, genes, changes, ro
     regional(fig, fig.add_subplot(gs[0, :]), panel, scan, idx, lead, ld, lo, hi, batch.qc, other, anchor)
     genes_ax = fig.add_subplot(gs[1, :])
     genes_ax.set_title("Nearest gene models within 50 kb of the peak")
-    gene_axis(genes_ax, featured, bp, changes)
+    gene_axis(genes_ax, featured, bp, changes, primary=opts.transcript_view=="primary")
     allele_axes(fig.add_subplot(gs[2, 0]), fig.add_subplot(gs[2, 1]), selected, alleles, batch.cfg["random_seed"])
     save(fig, folder/"Fig_Locus_DeepDive", opts)
+    draw_transcripts(featured, changes, t, snp, folder, opts)
     return info

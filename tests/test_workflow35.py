@@ -1,6 +1,5 @@
 """Controller & manifest regression tests without Slurm or project data."""
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -170,7 +169,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.assertIn("delta=2.00", parse_haplotype_summary(strat)["q", "g"])
 
     def test_cross_trait_manifest_consistency(self):
-        record = dict(config_sha256="base", pipeline_version="4.5.0", use_bpea=True, trait="t1",
+        record = dict(config_sha256="base", pipeline_version="4.6.0", use_bpea=True, trait="t1",
                       downstream_tag="run", effective_config_sha256="1" * 64, env_versions="Not_Recorded_Before_Run")
         key = verify_manifest(record, "base", "t1", "run")
         record["trait"] = "t2"
@@ -198,10 +197,12 @@ class WorkflowControllerTest(unittest.TestCase):
             self.assertEqual(run.stdout.strip(), expected)
             self.assertEqual(run.returncode == 0, bool(state))
 
-    @unittest.skipUnless(shutil.which("snakemake") and
-                         importlib.util.find_spec("snakemake_executor_plugin_cluster_generic"),
-                         "Snakemake cluster-generic plugin unavailable")
+    @unittest.skipUnless(shutil.which("snakemake"), "Snakemake unavailable")
     def test_profile_detects_param_changes(self):
+        # The executable may run in a different Python environment than this test process.
+        help_text = subprocess.check_output(["snakemake","--help"],text=True,timeout=30)
+        if "cluster-generic" not in help_text:
+            self.skipTest("Snakemake launcher lacks the cluster-generic plugin")
         # Exercise real metadata and launcher-like options using a tiny local rule.
         (self.d / "Snakefile").write_text(
             'rule example:\n    output: "done"\n    params: x=config["threshold"]\n    shell: "echo {params.x} > {output}"\n')

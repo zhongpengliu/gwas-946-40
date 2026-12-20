@@ -42,7 +42,7 @@ def model_diagnostics(args, models):
         blup = audit["variance_fit"]
         if audit["model"] != "blupmrllm" or blup not in ("CONVERGED", "NOT_CONVERGED", "UNVERIFIED"):
             raise ValueError("Invalid BLUPmrMLM fit audit")
-    result = "DISABLED"
+    result, mode, pilot, rows = "DISABLED", "DISABLED", [], []
     if args.fast3_audit:
         audit = json.loads(Path(args.fast3_audit).read_text())
         notes = audit["fit_notes"]
@@ -50,10 +50,18 @@ def model_diagnostics(args, models):
             raise ValueError("Invalid Fast3 fit audit")
         if not usable(notes) and audit.get("n_sig") != 0:
             raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")
+        mode = audit.get("calibration", "original")
+        pilot = audit.get("pilot_notes", [])
+        rows = audit.get("calibration_rows", [])
+        if (mode not in ("original", "full") or (mode == "full") != bool(rows)
+                or not isinstance(pilot, list) or set(pilot) - NOTICES.keys()
+                or (mode == "original" and pilot)):
+            raise ValueError("Invalid Fast3 calibration audit")
         result = audit["result_status"]
         if result not in ("NO_QTN", "TABLE") or (result == "NO_QTN" and audit["n_sig"] != 0):
             raise ValueError("Inconsistent Fast3 result status")
-    return {"fast3_result": result, "remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
+    return {"fast3_calibration": mode, "fast3_pilot_notes": pilot, "fast3_calibration_rows": rows,
+            "fast3_result": result, "remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
             "blup_variance_fit": blup, "fast3_fit_notes": notes}
 
 
@@ -91,6 +99,8 @@ def main():
         raise ValueError("Stage 00 record does not belong to this batch")
     preflight = read_preflight(args.env_json, identity["config_sha256"], identity["use_bpea"])
     fits = model_diagnostics(args, cfg["models"])
+    if cfg["models"]["fast3_qtn"] and fits["fast3_calibration"] != cfg["fast3"]["calibration"]:
+        raise ValueError("Fast3 calibration differs from the selected mode")
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     ph = json.loads(Path(args.pheno_json).read_text(encoding="utf-8"))
     if set(ph["phenotype_qc_by_trait"]) != set(identity["batch_traits"]):

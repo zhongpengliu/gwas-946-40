@@ -16,7 +16,7 @@ def add_options(parser):
     def option(key, **kwargs):
         group.add_argument("--"+key, dest="plot_"+key.replace("-", "_"), default=argparse.SUPPRESS, **kwargs)
 
-    option("source-run", type=Path, help="Read a completed batch in place, including v4.4.0")
+    option("source-run", type=Path, help="Read a completed batch in place, including v4.4.0 and v4.5.0")
     option("out-dir", type=Path, help="A new folder outside the input batch")
     option("job-name", help="New directory name in figures/")
     option("version", choices=("no_bpea", "with_bpea"), help="Check the source mode")
@@ -25,7 +25,7 @@ def add_options(parser):
     option("plots", help="all or a comma-separated selection of " + ", ".join(MODULES))
     option("traits", help="Column names or one-based positions and ranges")
     for key in ("tiers", "formats", "model", "compare-models", "label-style", "tier-label-mins",
-                "pin-labels", "y-break", "loci", "higher", "lower"):
+                "pin-labels", "y-break", "loci", "higher", "lower", "forest-snps", "detail-genes"):
         option(key)
     for key in ("threads", "max-labels", "grid-cols", "auto-top-loci", "window-kb", "dpi"):
         option(key, type=int)
@@ -35,6 +35,7 @@ def add_options(parser):
                 "no-candidate-labels"):
         option(key, action="store_true")
     option("label-min-mlogp", type=float)
+    option("transcript-view", choices=("primary","union","both"))
     option("locus-anchor", choices=("local", "model"),
            help="LD for automatic windows uses the local peak (v2) or the Manhattan model peak")
 

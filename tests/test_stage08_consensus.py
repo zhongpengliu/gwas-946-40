@@ -55,6 +55,32 @@ class ConsensusTests(unittest.TestCase):
         self.assertEqual(len(rows), n_qtl)
         return rows[0]
 
+    def test_fast3_sensitivity_rebuilds_intervals_without_changing_the_main_result(self):
+        fast = "y\t1\t590000\tNA\tfast3_qtn\t5\n"
+        flags = ["--out-fast3-sensitivity", "compare"]
+        full = self.run_case(b=fast)
+        self.assertEqual(full, self.run_case(b=fast, remmax=flags))
+        with (self.tmp / "compare").open() as f:
+            row, = csv.DictReader(f, delimiter="\t")
+        from workflow.scripts.stage08.sensitivity import read_sensitivity
+        rows, summary = read_sensitivity(self.tmp/"compare", "T", [full])
+        self.assertEqual((len(rows),summary["Fast3_Changed"]), (1,1))
+        with self.assertRaises(ValueError):
+            read_sensitivity(self.tmp/"compare", "T", [dict(full, Start="1")])
+        control = self.run_case(b="")
+        self.assertEqual(row["Change"], "CHANGED")
+        self.assertEqual(row["End"], full["End"])
+        self.assertEqual(row["Without_End"], control["End"])
+        self.assertEqual(row["Without_Rep_SNP"], control["Rep_SNP"])
+        self.run_case("", fast, remmax=flags)
+        with (self.tmp / "compare").open() as f:
+            row, = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((row["Change"], row["Without_QTL_ID"]), ("LOST", "NA"))
+        self.run_case(remmax=flags)
+        with (self.tmp / "compare").open() as f:
+            row, = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((row["Change"], row["Fast3_QTN"]), ("UNCHANGED", "No"))
+
     def test_parallel_marker_lookup_matches_serial_and_rejects_duplicated_qc(self):
         self.run_case()
         outputs = ["master", "win", "intervals", "epi", "env", "hit.tsv"]

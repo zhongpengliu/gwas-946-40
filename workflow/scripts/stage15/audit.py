@@ -97,6 +97,10 @@ def conditional(ev, ids, opts, folder):
 
 
 def audit(batch, opts, contents, peaks, folder):
+    if batch.fast3_regions:
+        from workflow.scripts.stage08.sensitivity import HEADER
+        write_tsv(folder/"Fast3_Sensitivity.tsv", HEADER,
+                  [r for t in opts.traits for r in batch.fast3_regions[t]])
     subset = [r for r in batch.robust if r["Trait"] in opts.traits and include(r, opts)]
     regions = peak_audit(subset, peaks)
     write_tsv(folder/"QTL_Review.tsv", batch.audit_fields+BEST_FIELDS, regions)

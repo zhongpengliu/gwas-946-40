@@ -22,10 +22,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.models import Z_LD_LIMIT
 from workflow.scripts.stage09.matched_ld import load_model
+from workflow.scripts.stage09.variance_profile import fit_profile, boundary_ties, stable_sets
 
 
-PIP_HEADER = "SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\n"
-CS_HEADER = "cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\n"
+PIP_HEADER = "SNP\tCHR\tPOS\tBETA\tSE\tz\tPIP\tcs_id\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\tPIP_Full\n"
+CS_HEADER = "cs_id\tSNP\tCHR\tPOS\tPIP\tz\tconverged\tEffect_Allele\tOther_Allele\tz_input\tSuSiE_Input\tPIP_Full\n"
 
 
 def phenotype_panel(fam_path, trait_path, expected_n):
@@ -198,17 +199,24 @@ def fit_susie(solver, z, ld, n, args, window):
     try:
         # Each window runs in its own process, or serially.
         with redirect_stdout(output):
-            for limit in (100, 300):
-                fit = solver(z, float(args.meansq), n, int(args.L), LD=ld, pi0=None,
-                             est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
-                             maxiter=limit, PIP_tol=1e-3, verbose=False)
-                if explicit_convergence(fit):
-                    break
+            if getattr(args, "solver", "original") == "profile":
+                limit = 300
+                fit = fit_profile(solver, z, ld, n, int(args.L), float(args.meansq), limit)
+            else:
+                for limit in (100, 300):
+                    fit = solver(z, float(args.meansq), n, int(args.L), LD=ld, pi0=None,
+                                 est_ssq=True, est_sigmasq=True, est_tausq=True, method=args.method,
+                                 maxiter=limit, PIP_tol=1e-3, verbose=False)
+                    if explicit_convergence(fit):
+                        break
     finally:
         messages = output.getvalue().splitlines()
         for line in messages:
             print(f"[Stage09 {window}] {line}", flush=True)
-    return fit, limit, [line for line in messages if line.strip().startswith("WARNING:")]
+    warnings = [line for line in messages if line.strip().startswith("WARNING:")]
+    if warnings and getattr(args, "solver", "original") == "profile":
+        fit["converged"] = False
+    return fit, limit, warnings
 
 
 def digest(path):
@@ -297,6 +305,7 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None)
         raw_path = bpref.with_suffix(".raw")
         base = {"window": wname, "QTL_ID": qid, "chrom": ch, "start_bp": st, "end_bp": en,
                 "input_mode": args.input_mode,
+                "solver": getattr(args, "solver", "original"),
                 "source_batch": global_fp_parts.get("source_batch"),
                 "phenotype_file": Path(args.trait_file).name,
                 "n_samples": n_samples, "sample_hash": sample_hash, "cache_fingerprint": expected_fp}
@@ -345,6 +354,11 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None)
         pip = 1.0 - np.prod(1.0 - pip_mat, axis=1)
         cs_list = si.cred(pip_mat, coverage=args.coverage, purity=args.purity, LD=LD, dedup=True)
 
+        names = [sid for sid, _ in meta_list]
+        raw_ties = boundary_ties(pip_mat, cs_list, names, args.coverage)
+        if base["solver"] == "profile":
+            keys = [(int(gm["BP"]), sid) for sid, gm in meta_list]
+            cs_list = stable_sets(pip_mat, cs_list, X, keys, args.coverage)
         conv_str = "Yes" if converged else "No"
         cs_of = [""] * len(pip)
         win_cs = []
@@ -352,11 +366,11 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None)
             for j in cs_snps:
                 if not 0 <= j < len(pip):
                     raise ValueError(f"Invalid credible-set index for {wname}: {j}")
-                cs_of[j] = f"CS{c_idx}"
+                cs_of[j] += ("," if cs_of[j] else "") + f"CS{c_idx}"
                 sid, gm = meta_list[j]
                 win_cs.append(
                     f"CS{c_idx}\t{sid}\t{gm['CHR']}\t{gm['BP']}\t{pip[j]:.6g}\t{wald[j]:.6g}"
-                    f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\t{z[j]:.17g}\t{args.input_mode}\n"
+                    f"\t{conv_str}\t{gm['A1']}\t{gm['A2']}\t{z[j]:.17g}\t{args.input_mode}\t{pip[j]:.17g}\n"
                 )
 
         # Keep unconverged estimates local for audit. Aggregate files are formal only.
@@ -367,7 +381,7 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None)
                 row_str = (
                     f"{sid}\t{gm['CHR']}\t{gm['BP']}\t{gm['BETA']}\t{gm['SE']}\t{wald[j]:.6g}"
                     f"\t{pip[j]:.6g}\t{formal_cs}\t{conv_str}\t{gm['A1']}\t{gm['A2']}"
-                    f"\t{z[j]:.17g}\t{args.input_mode}\n"
+                    f"\t{z[j]:.17g}\t{args.input_mode}\t{pip[j]:.17g}\n"
                 )
                 fp.write(row_str)
         if not converged:
@@ -384,7 +398,9 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None)
             "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
             "max_pip": float(np.max(pip)),
             "converged": converged, "maxiter_used": used_maxiter,
-            "solver_warnings": warnings,
+            "solver_warnings": warnings, "solver_diagnostics": fit.get("diagnostics"),
+            "boundary_ties": boundary_ties(pip_mat, cs_list, names, args.coverage),
+            "upstream_boundary_ties": raw_ties,
             **{key: float(fit[key]) if fit.get(key) is not None and np.isfinite(fit[key]) else None
                for key in ("sigmasq", "tausq")},
             "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
@@ -413,12 +429,15 @@ def main():
     p.add_argument("--L", type=int, default=5)
     p.add_argument("--coverage", type=float, default=0.95)
     p.add_argument("--purity", type=float, default=0.5)
+    p.add_argument("--solver", choices=("profile", "original"), default="profile")
     p.add_argument("--method", choices=("MLE", "moments"), default="MLE")
     p.add_argument("--meansq", type=float, default=1.0)
     p.add_argument("--min-maf", type=float, default=0.01)
     p.add_argument("--out-dir", required=True)
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    if args.solver == "profile" and args.method != "MLE":
+        p.error("profile requires MLE. For moments use --solver original")
     if args.workers < 1:
         p.error("workers must be positive")
     if not np.isfinite(args.meansq) or args.meansq <= 0:
@@ -481,7 +500,9 @@ def main():
         "\n".join(f"{fid}:{iid}" for fid, iid in non_miss_iids).encode("utf-8")
     ).hexdigest()[:16]
     global_fp_parts = {
-        "schema_ver": "matched_inputs_1",
+        "schema_ver": "matched_inputs_2",
+        "solver": args.solver,
+        "solver_code": digest(Path(__file__).with_name("variance_profile.py")),
         "source_batch": args.batch,
         "input_mode": args.input_mode,
         "runner_sha256": digest(Path(__file__)),

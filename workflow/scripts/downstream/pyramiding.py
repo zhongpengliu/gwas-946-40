@@ -234,7 +234,8 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
         audit["Status"] = "OK"
         pyramiding_scores["{}_EliteN(/{})".format(t, n_used_loci)] = fav_int
         pyramiding_scores["{}_CalledLoci".format(t)] = called_cnt.astype(int)
-        pyramiding_scores["{}_Pheno".format(t)] = y_all.round(3)
+        pyramiding_scores["{}_Continuous_Score".format(t)] = fav_scaled
+        pyramiding_scores["{}_Pheno".format(t)] = y_all
 
         slope, intercept, r_val, p_val, _ = stats.linregress(df_p["fav_scaled"], df_p["y"])
 
@@ -326,6 +327,7 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
             "亚种": pyramiding_scores["亚种"].values,
             "Z编号": pyramiding_scores["Z编号"].values,
             "Elite_Alleles": fav_int.values,
+            "Continuous_Score": fav_scaled.values,
             "Called_Loci": called_cnt.astype(int).values,
             "Total_Loci": n_used_loci,
             "Phenotype": y_all.values,
@@ -344,6 +346,7 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
                 "亚种": rr["亚种"],
                 "Z编号": rr["Z编号"],
                 "Elite_Alleles_Carried": int(rr["Elite_Alleles"]),
+                "Continuous_Score": float(rr["Continuous_Score"]),
                 "Total_Independent_QTLs": int(rr["Total_Loci"]),
                 "Phenotype_Value": "{:.3f}".format(float(rr["Phenotype"])),
             })
@@ -367,7 +370,7 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
     pyramiding_scores.index.name = "Taxa"
     cols_tp = [
         "Breeding_Trait", "Target_Direction", "Rank", "Taxa", "品种名", "亚种", "Z编号",
-        "Elite_Alleles_Carried", "Total_Independent_QTLs", "Phenotype_Value"
+        "Elite_Alleles_Carried", "Continuous_Score", "Total_Independent_QTLs", "Phenotype_Value"
     ]
     return pyramiding_scores, cols_tp, top_parents_rows, cv_audit_rows, panels
 

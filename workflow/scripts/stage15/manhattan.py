@@ -10,6 +10,7 @@ from matplotlib.path import Path
 from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Bbox
 
+from .catalog_view import KEYS as CATALOG_KEYS
 from .genome import CENTER, SPAN
 from .peaks import KEYS, WARN, Scale
 from .style import INK, LIGHT, MODEL, RED, SLATE, fit_line, plt, save, title, write_tsv
@@ -24,11 +25,15 @@ STYLE = dict(zip(KEYS, [
 ]))
 
 
-def legend(opts, bonf, eff, records=None):
+STYLE["Catalog"] = (RED, RED, "*", 162, "Catalog overlap · interval peak")
+STYLE["TierA"] = ("#2467ab", "#2467ab", "D", 59, "Tier A · midpoint ±150 kb")
+
+
+def legend(opts, bonf, eff, records=None, catalog=False):
     counts = Counter(r["Plot_Tier_Key"] for r in records or [] if r["Status"] == "OK")
     handles = []
-    for i, key in enumerate(KEYS):
-        if min(i+1, 3) not in opts.tiers or (key == WARN and (opts.hide_interchr_ld or
+    for i, key in enumerate(CATALOG_KEYS if catalog else KEYS):
+        if (not catalog and min(i+1, 3) not in opts.tiers) or (key == WARN and (opts.hide_interchr_ld or
                 (records is not None and not counts[key]))):
             continue
         _, color, marker, area, name = STYLE[key]
@@ -43,6 +48,12 @@ def chosen(peaks, opts, count):
     selected = []
     for r in peaks:
         if opts.no_labels or r["Status"] != "OK":
+            continue
+        if r["Plot_Tier_Key"] in CATALOG_KEYS:
+            if (pins and not r["Pinned"]) or (opts.no_candidate_labels and r["Kind"]=="TierA"):
+                continue
+            selected.append((CATALOG_KEYS.index(r["Kind"]), -r["Model_Peak_mlogP"],
+                             int(r["Model_Peak_GX"]), r["Label"], r))
             continue
         priority = KEYS.index(r["Plot_Tier_Key"])
         score = r["Model_Peak_mlogP"]
@@ -155,14 +166,15 @@ def panel(ax, tr, opts, bonf, eff, *, small=False, count=10, peak=None):
                    s=size, lw=0, zorder=-7+code)
     ax.axhline(scale(bonf), color=RED, ls="--", lw=.95, zorder=.5)
     ax.axhline(scale(eff), color=SLATE, ls=":", lw=1., zorder=.5)
-    for key in reversed(KEYS):
+    keys = CATALOG_KEYS if tr.catalog else KEYS
+    for key in reversed(keys):
         rows = [r for r in tr.peaks if r["Status"] == "OK" and r["Plot_Tier_Key"] == key]
         if not rows:
             continue
         _, color, marker, size, _ = STYLE[key]
         ax.scatter([r["Model_Peak_GX"] for r in rows], [scale(r["Model_Peak_mlogP"]) for r in rows],
                    color=color, marker=marker, s=size*(.56 if small else 1.), edgecolors="white", lw=.7,
-                   zorder=9-KEYS.index(key))
+                   zorder=9-keys.index(key))
     return place_labels(ax, tr, scale, opts, bonf, eff, count, small), scale.split
 
 
@@ -186,16 +198,20 @@ def single(tr, qc, atlas, dest):
     b, e = thresholds(qc)
     suffix = "".join(map(str, opts.tiers))
     stem = dest/"02_Single_Trait_Manhattans"/f"{tr.trait}_{tr.model}_T{suffix}_Manhattan"
+    if tr.catalog:
+        stem = dest/"11_Catalog"/f"{tr.trait}_rMVP_Manhattan"
     fig, ax = plt.subplots(figsize=(14.8, 5.55))
     fig.subplots_adjust(left=.055, right=.99, bottom=.105, top=.769)
     rows, split = panel(ax, tr, opts, b, e, count=opts.max_labels)
     info = f"{tr.n:,} markers     λGC = {tr.lam:.3f}    {tr.gate}"
     if split:
         info += f"     //   Scale changes above {split:g}"
-    if not opts.no_candidate_labels and any(r.get("TierA_Genes") for r in tr.peaks):
+    if tr.catalog:
+        info += "     Positional annotations only    ·    observed P ≤ 0.01"
+    elif not opts.no_candidate_labels and any(r.get("TierA_Genes") for r in tr.peaks):
         info += "     A · catalog-unmatched candidate in this region"
     title(fig, f"{atlas.title(tr.trait)}    |    {MODEL[tr.model]}", info)
-    fig.legend(handles=legend(opts, b, e, tr.peaks), loc="upper left", bbox_to_anchor=(.047, .89),
+    fig.legend(handles=legend(opts, b, e, tr.peaks, tr.catalog), loc="upper left", bbox_to_anchor=(.047, .89),
                ncol=6, columnspacing=1.6, fontsize=8.7)
     write_key(ax, rows, opts, 178)
     key_table(stem, rows)
@@ -215,7 +231,7 @@ def multi(tracks, qc, opts, stem, heading, compare=False):
                         wspace=.19, hspace=.86 if opts.label_style == "number" else .52)
     headline = fig.text(.055, 1-.1/height, heading, fontsize=13, weight="bold", va="top")
     fit_line(headline, fig.bbox.width*.90)
-    fig.legend(handles=legend(opts, b, e), loc="upper left", bbox_to_anchor=(.047, 1-.39/height),
+    fig.legend(handles=legend(opts, b, e, catalog=tracks[0].catalog), loc="upper left", bbox_to_anchor=(.047, 1-.39/height),
                ncol=6, columnspacing=1.7, fontsize=8.5)
     cap = max(float(t.y.max()) for t in tracks) if compare else None
     key = []
@@ -235,17 +251,22 @@ def multi(tracks, qc, opts, stem, heading, compare=False):
 
 
 def grids(tracks, batch, opts, dest):
-    folder = dest/"03_Multi_Trait_Grids"
+    catalog = tracks[0].catalog
+    model = tracks[0].model
+    folder = dest/("11_Catalog" if catalog else "03_Multi_Trait_Grids")
     group = list(tracks)
     size = max(12, opts.grid_cols) if opts.grid_cols != 1 else 6
     for start in range(0, len(group), size):
         page = group[start:start+size]
-        multi(page, batch.qc, opts, folder/f"Grid_{start//size+1:02d}_{opts.model}",
-              f"{MODEL[opts.model]}    |    Traits {start+1}–{start+len(page)} of {len(group)}")
+        multi(page, batch.qc, opts, folder/f"Grid_{start//size+1:02d}_{model}",
+              f"{MODEL[model]}    |    Traits {start+1}–{start+len(page)} of {len(group)}")
     if len(group) > 12:
         def evidence(tr):
+            if catalog:
+                return tuple(-sum(r["Kind"]==k for r in tr.peaks) for k in CATALOG_KEYS)+(-float(tr.y.max()), tr.trait)
             return tuple(-sum(r["Evidence_Tier"] == k and r["Status"] == "OK"
                               for r in tr.peaks) for k in KEYS[:2])+(-float(tr.y.max()), tr.trait)
         best = sorted(group, key=evidence)[:12]
-        multi(best, batch.qc, opts, folder/f"Summary_Top12_{opts.model}",
-              f"{MODEL[opts.model]}    |    Twelve traits ranked by Tier 1 count, Tier 2 count and highest peak")
+        criteria = "displayed catalog and Tier A peaks" if catalog else "Tier 1 count, Tier 2 count"
+        multi(best, batch.qc, opts, folder/f"Summary_Top12_{model}",
+              f"{MODEL[model]}    |    Twelve traits ranked by {criteria} and highest peak")

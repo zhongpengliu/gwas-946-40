@@ -62,7 +62,7 @@ class Stage15(unittest.TestCase):
         self.assertEqual(chosen.formats, ["pdf"])
         for bad in [dict(xx=1), dict(loci="Set:Chr1:0"), dict(traits="Mass", loci="Set:Chr1:4"),
                     dict(model="emmax"), dict(tiers=[1, 2, 4]), dict(max_labels=-2),
-                    dict(dpi=0), dict(y_break="nan"), dict(plots="unknown"), dict(formats="jpg")]:
+                    dict(dpi=0), dict(y_break="nan"), dict(plots="unknown"), dict(formats="psd")]:
             with self.assertRaises(ValueError):
                 choices(bad, keys, enabled)
 
@@ -529,7 +529,7 @@ class Stage15(unittest.TestCase):
         opts = SimpleNamespace(traits=["Grain"])
         r = {"Gene_ID":"A", "QTL_ID":"region", "Trait":"Grain", "Priority_Class":"Novel_Strong_TierB",
              "BH_Planned":"0.7", "Evidence_Dimensions_Met":"2"}
-        rows = [dict(r, Gene_ID="B", Priority_Class="Known_Positive_Control"), r]
+        rows = [dict(r, Gene_ID="B", Priority_Class="Catalog_Hit"), r]
         supplement(batch, opts, [{"Trait":"Grain"}], [], rows, [], (["Trait"],[]), (["Taxa"],[]), self.out, regions=[])
         book = load_workbook(self.out/"Integrated_Evidence.xlsx", read_only=True)
         self.addCleanup(book.close)

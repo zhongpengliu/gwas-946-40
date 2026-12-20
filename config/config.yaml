@@ -81,6 +81,7 @@ models:
   ricepilaf: true
   conditional_lmm: true
 fast3:
+  calibration: full  # 全部可估计标记。original 仅用于复核软件原抽样
   svpal: 0.01
   svrad: 20000
   svmlod: 3
@@ -118,6 +119,7 @@ magma:
   source_model: gemma_lmm
   mode: chromosome  # 12 条染色体分批，串行全基因组扫描选 serial
 finemapping:
+  solver: profile  # 方差分量剖面似然。original 使用原 SuSiE-inf 求解器
   input_mode: matched  # 用相同的 GEMMA 零模型调整表型和分型。复核原方法时选 wald
   susie_source_model: gemma_lmm
   L: 5

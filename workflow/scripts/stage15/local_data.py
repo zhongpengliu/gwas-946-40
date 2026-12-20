@@ -15,8 +15,8 @@ from .genome import LENGTH
 from .peaks import KEYS
 
 
-GENE_FIELDS = "Role Gene_ID Known_Symbol CHR Start End Strand Dist_to_Lead_kb Is_TE Note".split()
-VARIANT_FIELDS = "Gene_ID CHR BP SNP Impact Effect Change".split()
+GENE_FIELDS = "Role Gene_ID Known_Symbol CHR Start End Strand Dist_to_Lead_kb Is_TE Note Primary_Transcript Transcript_Count SnpEff_Coverage SnpEff_Source".split()
+VARIANT_FIELDS = "Gene_ID CHR BP SNP REF ALT Impact Effect Change Transcript Transcript_Role Distance_From_Anchor_BP".split()
 
 
 def select_lead(bp, p, center):
@@ -69,7 +69,7 @@ def target_loci(t, peaks, opts):
     return targets
 
 
-def gene_models(gff, windows):
+def gene_models(gff, windows, wanted=()):
     """Read gene, transcript and exon records for requested intervals. Resolve exon Parent IDs."""
     by_chr = defaultdict(list)
     for c, lo, hi in windows:
@@ -92,29 +92,42 @@ def gene_models(gff, windows):
             if len(cols) < 9 or cols[2] not in ("gene", "mRNA", "transcript", "exon"):
                 continue
             chrom = cols[0].lower().removeprefix("chr")
-            if not chrom.isdigit() or int(chrom) not in regions:
+            if not chrom.isdigit() or (not wanted and int(chrom) not in regions):
                 continue
             c, left, right = int(chrom), int(cols[3]), int(cols[4])
             raw = dict(v.split("=", 1) for v in cols[8].split(";") if "=" in v)
             gid = raw.get("ID")
             if cols[2] == "gene":
-                if not any(left <= hi and right >= lo for lo, hi in regions[c]):
+                if gid not in wanted and not any(left <= hi and right >= lo for lo, hi in regions.get(c, ())):
                     continue
                 if not gid or gid in genes:
                     raise ValueError(f"Invalid or duplicate gene in GFF3: {gid}")
                 note = unquote(raw.get("Note", ""))
                 te = bool(re.search(r"transpos|retroelement|retroviral", note, re.I))
                 genes[gid] = dict(Gene_ID=gid, CHR=c, Start=left, End=right, Strand=cols[6],
-                                  Note=note, Is_TE=te, exons=set())
+                                  Note=note, Is_TE=te, exons=set(), transcripts={})
             elif cols[2] in ("mRNA", "transcript") and raw.get("Parent") in genes:
+                if not gid or gid in parents:
+                    raise ValueError(f"Invalid or duplicate transcript ID: {gid}")
                 parents[gid] = raw["Parent"]
+                genes[raw["Parent"]]["transcripts"][gid] = set()
             elif cols[2] == "exon":
                 for transcript in raw.get("Parent", "").split(","):
                     gene = parents.get(transcript, transcript)
                     if gene in genes:
                         genes[gene]["exons"].add((left, right))
+                        if transcript in parents:
+                            genes[gene]["transcripts"][transcript].add((left,right))
     for gene in genes.values():
         gene["exons"] = sorted(gene["exons"])
+        transcripts = gene.pop("transcripts")
+        primary = next((tx for tx in transcripts if tx.endswith(".1")), next(iter(transcripts), ""))
+        gene["Primary_Transcript"] = primary or "NA"
+        gene["Transcript_Count"] = len(transcripts)
+        gene["primary_exons"] = sorted(transcripts[primary]) if primary else gene["exons"]
+    missing = set(wanted) - genes.keys()
+    if missing:
+        raise ValueError(f"Unknown requested genes: {sorted(missing)}")
     return genes
 
 
@@ -148,35 +161,3 @@ def posterior(batch, t, panel):
                 raise ValueError(f"Stage09 alleles disagree with BIM: {row['SNP']}")
             results[row["QTL_ID"]].append(row)
     return results, conv
-
-
-def mutations(batch, t, expected, panel):
-    """Use the same gene identifier and impact criterion as gene_triangulation.read_functional."""
-    path = batch.base(t)/"Stage10_Functional_MultiOmics/snpeff/tier12_all.ann.vcf"
-    variants = defaultdict(dict)
-    with path.open() as f:
-        for line in f:
-            if line.startswith("#"):
-                continue
-            chrom, pos, sid, ref, alt, _, _, info = line.rstrip().split("\t", 8)[:8]
-            c = int(chrom.lower().removeprefix("chr"))
-            m = re.search(r"ANN=([^;\s]+)", info)
-            if not m:
-                continue
-            for entry in m.group(1).split(","):
-                fields = entry.split("|")
-                if len(fields) < 5 or fields[2] not in ("HIGH", "MODERATE"):
-                    continue
-                gid = fields[4]
-                i = panel.index(sid, c, pos)
-                if {ref, alt} != {panel.a1[i], panel.a2[i]}:
-                    raise ValueError(f"SnpEff alleles disagree with BIM: {sid}")
-                fields += [""]*11
-                if sid in variants[gid] and variants[gid][sid]["Impact"] == "HIGH":
-                    continue
-                variants[gid][sid] = dict(Gene_ID=gid, CHR=c, BP=int(pos), SNP=sid, Impact=fields[2],
-                                          Effect=fields[1], Change=fields[10] or fields[9])
-    for r in expected:
-        if len(variants[r["Gene_ID"]]) != int(r["N_High_Mod"]):
-            raise ValueError(f"Stage10/11 mutation count differs for {t} {r['Gene_ID']}")
-    return {gid: list(items.values()) for gid, items in variants.items()}

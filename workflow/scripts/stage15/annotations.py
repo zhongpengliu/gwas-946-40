@@ -30,6 +30,9 @@ def catalog(path):
             raise ValueError(f"No MSU gene records found in {path}")
     else:
         result = by_key(path, "MSUID", ["Known_Symbol", "Known_Traits", "CHR", "Start", "Stop"])
+    # Only import catalog fields. Never merge arbitrary columns into the association record.
+    fields = "MSUID Known_Symbol Known_Traits CHR Start Stop RAPID Known_Annotation_CN RiceData_URL".split()
+    result = {gid: {k: row.get(k, "") for k in fields} for gid, row in result.items()}
     for gene in result.values():
         coords = [gene[k] for k in ("CHR", "Start", "Stop")]
         if any(coords) and not all(coords):
@@ -43,9 +46,13 @@ def catalog(path):
     return result
 
 
+def aliases(gene):
+    names = re.split(r"[;|；,，]", gene.get("Known_Symbol") or "")
+    return [s.strip() for s in names if s.strip() and s.strip() != "-"] or [gene["MSUID"]]
+
+
 def short_symbol(gene):
-    symbol = re.split(r"[;|；]", gene.get("Known_Symbol") or "")[0].strip()
-    return symbol if symbol and symbol != "-" else gene["MSUID"]
+    return aliases(gene)[0]
 
 
 class Atlas:
@@ -98,6 +105,6 @@ class Atlas:
         restrict = self.meta.get(trait, {}).get("Category") and not self.opts.all_known_genes
         hits = sorted(self.near(q), key=lambda g: (not self.matches(trait, g),
                       abs((g["Start"]+g["Stop"])//2-bp), g["MSUID"]))
-        names = dict.fromkeys(short_symbol(g) for g in hits)
+        names = dict.fromkeys(symbol for g in hits for symbol in aliases(g))
         shown = dict.fromkeys(short_symbol(g) for g in hits if not restrict or self.matches(trait, g))
         return "; ".join(shown), "; ".join(names)

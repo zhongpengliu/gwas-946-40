@@ -4,7 +4,7 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.5.0"
+VERSION = "4.6.0"
 Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product bound
 # MAGMA v1.10 requires this many observed samples for --pval N= in either mode.
 MAGMA_MIN_N = 50
@@ -69,6 +69,19 @@ def validate_models(cfg):
         raise ValueError("finemapping.input_mode must be matched or wald")
     if fine["input_mode"] == "matched" and fine["susie_source_model"] != "gemma_lmm":
         raise ValueError("Matched fine mapping requires gemma_lmm. For other source models select --finemap-mode wald.")
+    legacy = cfg.get("pipeline_version", VERSION) in ("4.4.0", "4.5.0")
+    # Reading an older delivery must preserve its effective configuration for the Stage12 check.
+    if not legacy:
+        fine.setdefault("solver", "original" if fine.get("method") == "moments" else "profile")
+    if fine.get("solver", "original") not in ("profile", "original"):
+        raise ValueError("finemapping.solver must be profile or original")
+    if fine.get("solver") == "profile" and fine.get("method", "MLE") == "moments":
+        raise ValueError("Use --finemap-solver original with the moments estimator")
+    if switches["fast3_qtn"] and isinstance(cfg.get("fast3"), dict):
+        if not legacy:
+            cfg["fast3"].setdefault("calibration", "full")
+        if cfg["fast3"].get("calibration", "original") not in ("full", "original"):
+            raise ValueError("fast3.calibration must be full or original")
     fine.setdefault("coverage", .95)
     gemma = cfg.setdefault("gemma", {})
     if not isinstance(gemma, dict) or gemma.setdefault("mode", "chromosome") not in ("chromosome", "serial"):

@@ -14,8 +14,15 @@ KNOWN_FIELDS = """Trait QTL_ID Evidence_Tier CHR Rep_SNP Rep_BP Min_P MSUID Know
 Start Stop Distance_kb Known_Traits Trait_Category_Match Known_Annotation_CN In_Selected_Candidates
 Max_PIP QK_Net_Contrast_P BH_Planned RiceData_URL""".split()
 EXTRA = """CHR Start End Strand Priority_Class QTL_Has_Known_Gene Nearby_Known_Genes
-Major_Hap_Effect_Summary Coding_Changes MAGMA_P""".split()
+Major_Hap_Effect_Summary Coding_Changes MAGMA_P Catalog_Hit Catalog_Symbol Catalog_Traits
+Trait_Category_Match Independent_Validation Scoring_Annotation_Coverage""".split()
 CANDIDATE_FIELDS = FIELDS + EXTRA
+
+
+def category_match(atlas, trait, gene):
+    if not gene or not atlas.meta.get(trait, {}).get("Category") or not gene.get("Known_Traits"):
+        return "Not_assessed"
+    return "Yes" if atlas.matches(trait, gene) else "No"
 
 
 def mutation_label(changes):
@@ -78,8 +85,9 @@ class Evidence:
                 if kg["Start"] and kg["Stop"]:
                     distance = max(0, kg["Start"]-bp, bp-kg["Stop"])/1000
                 record = {k: q[k] for k in ("Trait", "QTL_ID", "Evidence_Tier", "Rep_SNP", "Rep_BP", "Min_P")}
-                record.update(kg, CHR=q["CHR"], Distance_kb=distance,
-                              Trait_Category_Match="Yes" if atlas.matches(t, kg) else "No",
+                record.update({k: kg.get(k, "") for k in ("MSUID", "Known_Symbol", "RAPID", "Start", "Stop",
+                               "Known_Traits", "Known_Annotation_CN", "RiceData_URL")}, CHR=q["CHR"], Distance_kb=distance,
+                              Trait_Category_Match=category_match(atlas,t,kg),
                               In_Selected_Candidates="Yes" if top else "No", Max_PIP=ref.get("Max_PIP", "NA"),
                               QK_Net_Contrast_P=top.get("QK_Net_Contrast_P", "NA"), BH_Planned=top.get("BH_Planned", "NA"))
                 self.known.append(record)
@@ -96,7 +104,12 @@ class Evidence:
                                    parse_float(r["BH_Planned"]), int(r["Evidence_Dimensions_Met"]),
                                    int(r["N_High_Mod"])) if atlas.known else "No_Catalog"
             label = "Yes" if symbols[qid] else ("No" if atlas.known else "NA")
-            self.candidates.append(dict(r, CHR=g["CHR"], Start=g["Start"], End=g["End"], Strand=g["Strand"],
+            catalog = atlas.known.get(gid,{})
+            self.candidates.append(dict(r, Catalog_Hit="Yes" if catalog else ("No" if atlas.known else "NA"),
+                                        Catalog_Symbol=catalog.get("Known_Symbol","-"),
+                                        Catalog_Traits=catalog.get("Known_Traits","-"),
+                                        Trait_Category_Match=category_match(atlas,t,catalog),
+                                        Independent_Validation="Not_assessed", CHR=g["CHR"], Start=g["Start"], End=g["End"], Strand=g["Strand"],
                                         Priority_Class=group, QTL_Has_Known_Gene=label, MAGMA_P=g["MAGMA_P"],
                                         Nearby_Known_Genes="; ".join(symbols[qid]) or "-",
                                         Major_Hap_Effect_Summary=summary.get((qid, gid), "NA"),
@@ -104,7 +117,10 @@ class Evidence:
 
     def annotate_variants(self, variants):
         for row in self.candidates:
-            row["Coding_Changes"] = mutation_label(variants.get(row["Gene_ID"], []))
+            coverage = variants.scored.status(int(row["CHR"]), int(row["Start"]), int(row["End"]))
+            row["Scoring_Annotation_Coverage"] = coverage
+            scored = list(variants.ranked[row["Gene_ID"]].values())
+            row["Coding_Changes"] = mutation_label(scored) if scored or coverage=="FULL" else "Incomplete_coverage"
 
 
 def describe_regions(regions, qtls, known, candidates, atlas):

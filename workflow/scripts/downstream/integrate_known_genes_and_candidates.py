@@ -5,7 +5,7 @@ Downstream integration for a single batch.
 1. Clean & deduplicate user's known rice functional gene list (sheet "汇总").
 2. Cross-annotate all traits' Tier 1/2 QTLs (physical interval overlap) and prioritized candidate genes (exact MSUID match).
 3. Integrate Stage 04 lambda QC, Stage 10 snpEff HIGH/MODERATE coding mutations, Stage 11 haplotype Q+K contrasts & stratified means.
-4. Classify positive controls vs. ranked novel star candidates (distinguishing pure novel QTLs vs. known-gene-bearing QTLs).
+4. Report catalogue matches alongside ranked candidates (distinguishing pure novel QTLs vs. known-gene-bearing QTLs).
 5. Cluster cross-trait pleiotropic Tier 1/2 QTL hotspots.
 6. Export 5 TSVs + 1 styled multi-sheet Excel workbook + 1 Chinese Markdown summary report.
 
@@ -423,7 +423,7 @@ def global_haplotype_fdr(contrasts):
 def priority_class(known, p, global_q, dimensions, n_high_mod):
     # Historical class IDs are part of the TSV interface consumed by plotting.
     if known:
-        return "Known_Positive_Control"
+        return "Catalog_Hit"
     annotated = dimensions >= 2 and n_high_mod >= 1
     if annotated and p is not None and global_q is not None and global_q < 0.05:
         return "Novel_Star_TierA"
@@ -837,7 +837,7 @@ def main():
             "Key_Coding_Mutations": snpeff_by_trait.get(t, {}).get(gid, "-"),
             "MSU7_Note": r.get("MSU7_Note", ""),
             "RiceData_URL": kg["RiceData_URL"] if is_known else "-",
-            "_sort_class": {"Novel_Star_TierA": 0, "Novel_Strong_TierB": 1, "Known_Positive_Control": 2, "Novel_Standard_TierC": 3}[pclass],
+            "_sort_class": {"Novel_Star_TierA": 0, "Novel_Strong_TierB": 1, "Catalog_Hit": 2, "Novel_Standard_TierC": 3}[pclass],
             "_sort_pure": 0 if qtl_has_known == "No" else 1,
             "_sort_tier": 0 if tier == "Tier 1" else 1,
             "_sort_qk": qk_p if qk_p is not None else 1.0,

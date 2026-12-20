@@ -132,7 +132,9 @@ def initialize(args, run):
     (run / "config/config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
     print(f"{run} | input_rows={len(rows)} traits={len(traits)} study_size={total}")
     print("Selected:", ", ".join(traits))
-    print("SuSiE-inf input:", cfg["finemapping"]["input_mode"])
+    print("SuSiE-inf input:", cfg["finemapping"]["input_mode"], "solver:", cfg["finemapping"]["solver"])
+    if cfg["models"]["fast3_qtn"]:
+        print("Fast3 calibration:", cfg["fast3"]["calibration"])
     print("Enabled:", ", ".join(k for k, v in cfg["models"].items() if v))
 
 
@@ -227,6 +229,10 @@ def main():
                       help="Score by chromosome (default) or in one serial genome-wide run")
     init.add_argument("--finemap-mode", choices=("matched", "wald"),
                       help="Use a common GEMMA null model (default) or compare Wald z with unadjusted LD")
+    init.add_argument("--finemap-solver", choices=("profile", "original"),
+                      help="Fit the MLE along a variance ratio (default) or run upstream SuSiE-inf")
+    init.add_argument("--fast3-calibration", choices=("full", "original"),
+                      help="Use all supported ratios (default) or reproduce Fast3 3.0 sampling")
     init.add_argument("--bpea", action=argparse.BooleanOptionalAction, default=None)
     stage = commands.add_parser("step", allow_abbrev=False,
                                 help="Run one stage without scheduling earlier or later stages")

@@ -84,7 +84,7 @@ class TestSuSieInputs(unittest.TestCase):
 
         def estimate(*args, **kwargs):
             print(warning)
-            return {"PIP": [[.8], [.2]], "converged": True, "sigmasq": .2, "tausq": .6}
+            return {"PIP": [[.8000000123], [.1999999877]], "converged": True, "sigmasq": .2, "tausq": .6}
 
         solver.susie.side_effect = estimate
         solver.cred.return_value = [[0, 1]]
@@ -97,6 +97,10 @@ class TestSuSieInputs(unittest.TestCase):
         with patch.dict(sys.modules, {"susieinf": solver}), patch.object(subprocess, "run", plink):
             meta = runner.fit_window(w, variants, args=args, global_fp_parts={"sample_hash": "fixed"},
                                      non_miss_iids=[("F", "I"), ("F", "J")])
+        with (self.root/"by_window/w/snp_pip.tsv").open() as f:
+            row = next(csv.DictReader(f,delimiter="\t"))
+            self.assertEqual(row["PIP"], "0.8")
+            self.assertEqual(float(row["PIP_Full"]), .8000000123)
         self.assertAlmostEqual(meta["z_ld_ratio"], 900.)
         self.assertEqual(meta["phenotype_file"], "trait.Height.txt")
         self.assertEqual(meta["status"], "OK")
@@ -166,7 +170,7 @@ class TestSuSieInputs(unittest.TestCase):
         K = np.diag(np.arange(1., 17.))
         np.savetxt(d / "K", K)
         np.savetxt(d / "C", np.column_stack([np.ones(16), np.arange(16)%3]))
-        argv = ["susie", "--bfile", str(d / "geno"), "--qc-json", str(d / "qc"),
+        argv = ["susie", "--solver", "original", "--bfile", str(d / "geno"), "--qc-json", str(d / "qc"),
                 "--trait-file", str(self.trait), "--windows-tsv", str(d / "windows"),
                 "--gwas-tsv", str(d / "gwas"), "--susie-dir", str(d), "--out-dir", str(d),
                 "--plink", "plink", "--kin", str(d / "K"), "--covariates", str(d / "C"),
@@ -221,7 +225,7 @@ class TestSuSieInputs(unittest.TestCase):
         (d / "windows").write_text("name\tQTL_ID\tchrom\tstart\tend\nw\tq\t1\t20\t30\n")
         (d / "gwas").write_text("SNP\tCHR\tBP\tA1\tA2\tBETA\tSE\n"
                                 "a\t1\t20\tC\tA\t2\t1\nb\t1\t30\tA\tG\t3\t1\n")
-        argv = ["susie", "--bfile", str(d / "geno"), "--qc-json", str(d / "qc"),
+        argv = ["susie", "--solver", "original", "--bfile", str(d / "geno"), "--qc-json", str(d / "qc"),
                 "--trait-file", str(self.trait), "--windows-tsv", str(d / "windows"),
                 "--gwas-tsv", str(d / "gwas"), "--susie-dir", str(d), "--out-dir", str(d),
                 "--plink", "plink", "--input-mode", "wald"]
@@ -244,6 +248,7 @@ class TestSuSieInputs(unittest.TestCase):
             row = next(csv.DictReader(pips.read_text().splitlines(), delimiter="\t"))
             self.assertEqual((row["Effect_Allele"], row["BETA"], row["z"]), ("A", "-2.0", "-2"))
             self.assertEqual((row["z_input"], row["SuSiE_Input"]), ("-2", "wald"))
+            self.assertEqual(list(csv.DictReader(pips.read_text().splitlines(),delimiter="\t"))[1]["cs_id"],"CS1,CS2")
             before = pips.read_bytes(), cs.read_bytes()
             runner.main()
             self.assertEqual(solver.susie.call_count, 1)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import math
 import re
 import sys
 import zipfile
@@ -12,7 +14,7 @@ from xml.etree import ElementTree as ET
 from stage05_io import one_file, write_lod_results
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.fast3 import fit_notes, usable
+from workflow.fast3 import fit_notes, pilot_notes, usable
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -79,6 +81,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--outdir", required=True, type=Path)
     p.add_argument("--fit-log", type=Path)
+    p.add_argument("--calibration", choices=("original","full"), default="original")
     p.add_argument("--trait", help="Expected phenotype in the Fast3 filenames")
     p.add_argument("--bim", required=True)
     p.add_argument("--min-lod", required=True, type=float)
@@ -102,6 +105,19 @@ def main():
         raise ValueError("Fast3 workbook and scan must match the selected trait")
     log = args.fit_log.read_text(encoding="utf-8", errors="replace") if args.fit_log else ""
     lines = log.splitlines()
+    calibration = []
+    if (args.calibration == "full") != ("FAST3_FULL_CALIBRATION" in lines):
+        raise ValueError("Fast3 mode differs from the calibration log")
+    if args.calibration == "full":
+        with (args.outdir / "calibration.tsv").open() as stream:
+            calibration = list(csv.DictReader(stream, delimiter="\t"))
+        if not calibration or len({row["Class"] for row in calibration}) != len(calibration):
+            raise ValueError("Missing or duplicate Fast3 calibration classes")
+        for row in calibration:
+            if (row["Class"] not in {"2", "3"} or not 0 < int(row["Used"]) <= int(row["Eligible"])
+                    or not all(math.isfinite(float(row[k])) for k in ("A", "D", "AD"))
+                    or float(row["A"]) <= 0 or (row["Class"] == "3" and float(row["D"]) <= 0)):
+                raise ValueError(f"Invalid Fast3 calibration row: {row}")
     calls = [(i, match[1]) for i, line in enumerate(lines)
              if (match := re.fullmatch(r"\s*No QTN is detected in\s+(\S+)\s+trait!\s*", line))]
     if empty or calls:
@@ -111,6 +127,9 @@ def main():
     write_lod_results(args, "fast3_qtn", iter(rows), mid, {
         "result_status": "NO_QTN" if empty else "TABLE",
         "fit_notes": notes,
+        "calibration": args.calibration,
+        "calibration_rows": calibration,
+        "pilot_notes": pilot_notes(args.fit_log),
         "xlsx": str(xlsx),
         "sheets": {k: max(0, len(v) - 1) for k, v in sheets.items()},
         "selected_q_sheet": qsheet,

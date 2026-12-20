@@ -7,6 +7,7 @@ from matplotlib.lines import Line2D
 from scipy import stats
 
 from workflow.scripts.downstream.shared_regions import summarize_anchor
+from .peaks import p_order
 from .genome import CENTER, OFFSET, SPAN
 from .style import RED, GOLD, SLATE, TEAL, boxes, display_p, empty, plt, save, title, write_tsv
 
@@ -152,7 +153,7 @@ def shared_regions(qtls, family):
         families = list(dict.fromkeys(map(family, traits)))
         if len(traits) < 2:
             continue
-        top = min(items, key=lambda q: (float(q["Min_P"]), q["Rep_SNP"], int(q["Rep_BP"])))
+        top = min(items, key=lambda q: (p_order(q["Min_P"]), q["Rep_SNP"], int(q["Rep_BP"])))
         records.append(dict(Hotspot_ID=f"H{len(records)+1:02d}", CHR=c, Start=lo, End=hi, N_QTLs=len(items),
                             N_Traits=len(traits), Traits_Raw="; ".join(traits), N_Trait_Families=len(families),
                             Trait_Families="; ".join(families), Anchor_SNP=top["Rep_SNP"], Anchor_BP=top["Rep_BP"],
@@ -163,7 +164,7 @@ def shared_regions(qtls, family):
 def label_regions(ax, regions, group):
     # Show at most fourteen labels per page. The table retains every shared interval.
     visible = [h for h in regions if set(h["Traits_Raw"].split("; ")) & set(group)]
-    top = sorted(visible, key=lambda h: (-h["N_Traits"], float(h["Best_Min_P"])))[:14]
+    top = sorted(visible, key=lambda h: (-h["N_Traits"], p_order(h["Best_Min_P"])))[:14]
     if len(visible) > 14:
         top = [h for h in top if h["N_Traits"] >= 4]
     for h in visible:

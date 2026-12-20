@@ -48,6 +48,8 @@ def manifest_identity(cfg, path, digest):
         "random_seed": cfg["random_seed"],
         "susie_coverage": cfg["finemapping"]["coverage"],
         "susie_input": cfg["finemapping"]["input_mode"],
+        **({"susie_solver": cfg["finemapping"].get("solver","profile")}
+           if cfg.get("pipeline_version", VERSION) == VERSION else {}),
         "enabled_models": sorted(name for name, enabled in cfg["models"].items() if enabled),
         "susie_source_model": cfg["finemapping"]["susie_source_model"],
         "study_wide_n_traits": consensus.get("study_wide_n_traits", len(traits)),
@@ -113,6 +115,8 @@ def window_notes(meta, settings):
             or (status in ("OK", "NOT_CONVERGED")) != (p >= 2)
             or (status == "EMPTY_REGION" and p != 0)):
         raise ValueError("Invalid SuSiE fit status or marker count")
+    if meta.get("solver", "original") != settings.get("solver", "original"):
+        raise ValueError("SuSiE solver differs from run settings")
     if p < 2:
         return [status]
     ratio = meta.get("z_ld_ratio")
@@ -126,6 +130,16 @@ def window_notes(meta, settings):
         raise ValueError("Missing or invalid SuSiE warning record")
     if warnings:
         notes.append("SOLVER_WARNING")
+    if status == "OK" and meta.get("solver") == "profile":
+        d = meta.get("solver_diagnostics", {})
+        if (not isinstance(d, dict) or warnings
+                or not 2 <= d.get("stable_sweeps", 0) <= d.get("iterations", 0) <= 300
+                or not 0 <= d.get("pip_delta", 1) < 1e-3
+                or not 0 <= d.get("scaled_variance_delta", 1) < 1e-3
+                or not 0 <= d.get("max_projected_score", 1) <= 2e-5):
+            raise ValueError("Incomplete or inconsistent profile solver diagnostics")
+    if meta.get("boundary_ties") and status == "OK":
+        notes.append("CS_BOUNDARY_TIE")
     # Default bounds in susieinf.MLE. The moments estimator does not use them.
     scale = settings["meansq"]
     for field, limits in (("sigmasq", [(.2 * scale, "SIGMA_FLOOR"), (1.2 * scale, "SIGMA_CEILING")]),
@@ -168,7 +182,8 @@ def read_finemapping(windows, summary, trait, observed, settings, qtls, batch=No
                     or null_model not in (None, (ratio, rank)) or "Z_LD_MISMATCH" in notes):
                 raise ValueError(f"Invalid or inconsistent matched SuSiE inputs: {trait} {w['name']}")
             null_model = ratio, rank
-        records.append(dict(window=w["name"], QTL_ID=w["QTL_ID"], status=meta["status"],
+        records.append(dict(window=w["name"], **{k: meta[k] for k in
+                            ("solver", "solver_diagnostics", "boundary_ties") if k in meta}, QTL_ID=w["QTL_ID"], status=meta["status"],
                             z_ld_ratio=meta.get("z_ld_ratio"), notes=notes,
                             null_vg_over_ve=meta.get("null_vg_over_ve"), n_covariates=meta.get("n_covariates")))
     return records

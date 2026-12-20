@@ -18,6 +18,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.tables import source_labels
+from workflow.scripts.stage08.sensitivity import write_fast3_sensitivity
 from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS, remmax_fit
 
 
@@ -43,6 +44,7 @@ def parse_args():
     p.add_argument("--qei", default="")
     p.add_argument("--remmax", default="")
     p.add_argument("--remmax-audit", default="")
+    p.add_argument("--out-fast3-sensitivity")
     p.add_argument("--out-master", required=True)
     p.add_argument("--out-windows", required=True)
     p.add_argument("--out-bed", required=True)
@@ -314,12 +316,8 @@ def read_marker_map(prefix, wanted):
     return bim_coords, offsets, m_total, bim_pos_by_chr
 
 
-def main():
-    args = parse_args()
-    cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
-    source = source_labels(cfg, args.trait)
+def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
     ccfg = cfg["consensus"]
-    qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
     bonf_p = float(qc["bonf_p"])
     p_eff = float(qc.get("p_eff", bonf_p))
     study_n_traits = int(ccfg.get("study_wide_n_traits", max(1, len(cfg.get("traits", {}).get("gwas_traits", [])))))
@@ -336,8 +334,6 @@ def main():
 
     seed_pad = int(ccfg["seed_pad_bp"])
     merge_gap = int(ccfg["merge_gap_bp"])
-    max_win_bp = int(ccfg["max_finemap_window_bp"])
-    max_win_snps = int(ccfg["max_finemap_snps"])
     min_hom = int(ccfg["qc_min_hom_minor"])
     max_r2_inter = float(ccfg["qc_max_interchr_r2"])
     samechr_r2_cut = float(ccfg.get("samechr_high_ld_r2", 0.30))
@@ -346,22 +342,6 @@ def main():
     qei_pad = int(ccfg["qei_match_pad_bp"])
     overrides = ccfg.get("region_overrides", []) or []
 
-    camp_a_raw = [h for p in args.camp_a_sigs for h in load_std_sig(p, CAMP_A_MODELS)]
-    camp_b_raw = [h for p in args.camp_b_sigs for h in load_std_sig(p, CAMP_B_MODELS)]
-    wanted = {h["SNP"] for h in camp_a_raw + camp_b_raw} | {ov.get("rep_snp") for ov in overrides}
-
-    # Keep the large position list in this process. The worker returns only candidate QC.
-    if args.threads > 1 and wanted:
-        with ProcessPoolExecutor(max_workers=1) as pool:
-            qc_rows = pool.submit(read_variant_qc, args.var_stats, wanted)
-            bim_coords, offsets, m_total, bim_pos_by_chr = read_marker_map(args.bfile, wanted)
-            vstats = qc_rows.result()
-    else:
-        vstats = read_variant_qc(args.var_stats, wanted)
-        bim_coords, offsets, m_total, bim_pos_by_chr = read_marker_map(args.bfile, wanted)
-
-    gt = count_variants(args, offsets, m_total, vstats, min_hom)
-    hits = screen_hits(args, cfg, qc, camp_a_raw + camp_b_raw, bim_coords, gt)
     # Only eligible markers may form or enlarge a region or support another lead.
     camp_a_raw = [h for h in hits if h["GT_QC"] == "PASS" and h["MODEL"] in CAMP_A_MODELS]
     camp_b_raw = [h for h in hits if h["GT_QC"] == "PASS" and h["MODEL"] in CAMP_B_MODELS]
@@ -631,6 +611,45 @@ def main():
             q["N_Linked_CampA_Bonf"], q["N_Linked_CampA_Peff"], q["N_Linked_CampB"]
         ):
             q["Evidence_Tier"] = "Tier 2"
+
+    return qtls
+
+
+def main():
+    args = parse_args()
+    cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+    source = source_labels(cfg, args.trait)
+    ccfg = cfg["consensus"]
+    qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
+    bonf_p = float(qc["bonf_p"])
+    seed_pad = int(ccfg["seed_pad_bp"])
+    max_win_bp = int(ccfg["max_finemap_window_bp"])
+    max_win_snps = int(ccfg["max_finemap_snps"])
+    min_hom = int(ccfg["qc_min_hom_minor"])
+    overrides = ccfg.get("region_overrides", []) or []
+
+    camp_a_raw = [h for p in args.camp_a_sigs for h in load_std_sig(p, CAMP_A_MODELS)]
+    camp_b_raw = [h for p in args.camp_b_sigs for h in load_std_sig(p, CAMP_B_MODELS)]
+    wanted = {h["SNP"] for h in camp_a_raw + camp_b_raw} | {ov.get("rep_snp") for ov in overrides}
+
+    # Keep the large position list in this process. The worker returns only candidate QC.
+    if args.threads > 1 and wanted:
+        with ProcessPoolExecutor(max_workers=1) as pool:
+            qc_rows = pool.submit(read_variant_qc, args.var_stats, wanted)
+            bim_coords, offsets, m_total, bim_pos_by_chr = read_marker_map(args.bfile, wanted)
+            vstats = qc_rows.result()
+    else:
+        vstats = read_variant_qc(args.var_stats, wanted)
+        bim_coords, offsets, m_total, bim_pos_by_chr = read_marker_map(args.bfile, wanted)
+
+    gt = count_variants(args, offsets, m_total, vstats, min_hom)
+    hits = screen_hits(args, cfg, qc, camp_a_raw + camp_b_raw, bim_coords, gt)
+    qtls = infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt)
+    if args.out_fast3_sensitivity:
+        reduced = [h for h in hits if h["MODEL"] != "fast3_qtn"]
+        control = qtls if len(reduced) == len(hits) else infer_regions(
+            args, cfg, qc, reduced, bim_coords, vstats, gt)
+        write_fast3_sensitivity(args.out_fast3_sensitivity, args.trait, qtls, control)
 
     # Single-elevation Stage 04 back-mounting & Env_Specific_SingleLocus_Peaks
     env_traits = {}

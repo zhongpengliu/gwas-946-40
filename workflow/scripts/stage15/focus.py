@@ -12,6 +12,7 @@ from .locus import (ALLELE_FIELDS, INDEX_FIELDS, allele_axes, contrasts, gene_ax
 from .manhattan import thresholds
 from .style import GOLD, MODEL, PURPLE, RED, SLATE, TEAL, display_p, empty, plt, save, title, write_tsv
 from .workbook import workbook
+from .transcripts import draw_transcripts
 
 
 PIP_FIELDS = "window QTL_ID SNP CHR POS PIP cs_id converged Effect_Allele Other_Allele SuSiE_Input".split()
@@ -126,6 +127,7 @@ def gene_pack(q, batch, atlas, panel, scan, ev, points, models, changes, folder)
     geno = genotypes(atlas.samples, batch.values[t], panel.dosages([rep])[0], *alleles)
     rows, selected = contrasts(geno)
     hap = [r for r in ev.haps if r["QTL_ID"] == qid]
+    changes = changes.annotate(genes, bp)
     annotations = [m for gid in track_ids for m in changes.get(gid, [])]
     write_tsv(folder/"Window_PIP.tsv", PIP_FIELDS, points)
     workbook(folder/"Gene_Evidence.xlsx", [
@@ -145,10 +147,11 @@ def gene_pack(q, batch, atlas, panel, scan, ev, points, models, changes, folder)
     top.set_xlim(lo/1e6, hi/1e6)
     ax = fig.add_subplot(gs[2, :])
     ax.set_title("Selected genes and nearest additional catalog match    ·    Gene-scale view", fontsize=9)
-    gene_axis(ax, genes, bp, changes, local=False)
+    gene_axis(ax, genes, bp, changes, local=False, primary=atlas.opts.transcript_view=="primary")
     allele_axes(fig.add_subplot(gs[3, 0]), fig.add_subplot(gs[3, 1]), selected, alleles, batch.cfg["random_seed"])
     haplotypes(fig.add_subplot(gs[4, :]), candidates, hap)
     save(fig, folder/"FineMapping_and_Haplotypes", atlas.opts)
+    draw_transcripts(genes, changes, t, q["Rep_SNP"], folder, atlas.opts)
 
 
 def draw_regions(batch, atlas, ev, qtls, panel, scan, peaks, changes, dest):

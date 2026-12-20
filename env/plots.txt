@@ -5,3 +5,5 @@ scipy>=1.10
 pandas>=2
 matplotlib>=3.7
 openpyxl>=3.1
+pysam>=0.22
+Pillow>=9

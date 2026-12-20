@@ -7,7 +7,9 @@ import pandas as pd
 from scipy import stats
 
 from workflow.tables import table
-from .style import INK, TEAL, boxes, display_p, empty, plt, save, write_tsv
+from .peaks import p_order
+from .materials import material_calls
+from .style import INK, TEAL, boxes, display_p, empty, fit_line, plt, save, write_tsv
 
 
 def fit_effect(y, x, covariates):
@@ -111,7 +113,7 @@ def automatic_groups(batch, atlas, panel, qtls):
         y = batch.values[t].to_numpy()
         group = dict(traits=[t], test={}, adjust={}, stack={})
         selected = []
-        for r in sorted((r for r in qtls if r["Trait"] == t), key=lambda r: float(r["Min_P"])):
+        for r in sorted((r for r in qtls if r["Trait"] == t), key=lambda r: p_order(r["Min_P"])):
             c, pos = int(r["CHR"]), int(r["Rep_BP"])
             if any(c == k and abs(pos-p) < 1_000_000 for k, p in selected):
                 continue
@@ -183,10 +185,44 @@ def marker_tests(group, spec, batch, panel, opts, ix, gt, folder):
     forest(rows, group, notes, opts, folder)
 
 
+def haplotype_counts(frame, snps, traits):
+    """Unphased multilocus genotypes. Never infer a crossover from a genotype combination."""
+    subset = frame[["GT:"+s for s in snps]]
+    complete = subset.ne("NA").all(axis=1)
+    if not complete.any():
+        return []
+    groups = subset.loc[complete].agg(" | ".join, axis=1)
+    rows = []
+    for marker_class, members in frame.loc[complete].groupby(groups):
+        for t in traits:
+            values = members["Trait:"+t].dropna()
+            rows.append(dict(Genotypes=marker_class, Called=len(members), Trait=t, N_Trait=len(values),
+                             Mean=values.mean() if len(values) else "NA",
+                             Median=values.median() if len(values) else "NA"))
+    return rows
+
+
+def stack_axis(ax, name, counts, y, loci, pooled, seed):
+    labels, data = [], []
+    for k in range(loci+1):
+        v = y[(counts == k) & np.isfinite(y)]
+        if len(v):
+            labels.append(str(k))
+            data.append(v)
+    p = stats.kruskal(*data).pvalue if len(data) > 1 and np.ptp(np.concatenate(data)) else None
+    if data:
+        boxes(ax, labels, data, seed)
+        fit_line(ax.set_title(f"{name}    ·    Kruskal–Wallis P={display_p(p)}", fontsize=10),ax.bbox.width*.98)
+        ax.set(xlabel=f"Target homozygotes among {loci} loci", ylabel="Phenotype" if not pooled
+               else "Mean of selected traits")
+    else:
+        empty(ax, "No complete observations")
+
+
 def combinations(batch, atlas, panel, qtls, dest, marker_groups):
     opts = atlas.opts
     selected = marker_groups or automatic_groups(batch, atlas, panel, qtls)
-    manifest = []
+    manifest, stacks = [], {}
     for name, spec in selected.items():
         folder = dest/name
         ix = {s: panel.index(s) for k in ("stack", "test", "adjust") for s in spec[k]}
@@ -200,6 +236,11 @@ def combinations(batch, atlas, panel, qtls, dest, marker_groups):
                     raise ValueError(f"Unknown allele {al} at {snp}")
                 manifest.append(dict(Group=name, Traits=",".join(spec["traits"]), SNP=snp, Role=k, Allele=al,
                                      A1=panel.a1[ix[snp]], A2=panel.a2[ix[snp]]))
+        folder.mkdir(parents=True,exist_ok=True)
+        calls = material_calls(atlas.samples,batch.values[spec["traits"]],panel,gt)
+        calls.to_csv(folder/"Material_Genotypes.tsv",sep="\t",mode="x",na_rep="NA")
+        write_tsv(folder/"Genotype_Classes.tsv","Genotypes Called Trait N_Trait Mean Median".split(),
+                  haplotype_counts(calls, list(ix), spec["traits"]))
         if spec["test"]:
             marker_tests(name, spec, batch, panel, opts, ix, gt, folder)
         if not spec["stack"]:
@@ -209,22 +250,11 @@ def combinations(batch, atlas, panel, qtls, dest, marker_groups):
         counts = stack_count(np.array([gt[s] for s in chosen]), targets)
         values = batch.values[spec["traits"]]
         y = values.mean(axis=1, skipna=False).to_numpy()
-        labels, data = [], []
-        for k in range(len(chosen)+1):
-            v = y[(counts == k) & np.isfinite(y)]
-            if len(v):
-                labels.append(str(k))
-                data.append(v)
-        p = stats.kruskal(*data).pvalue if len(data) > 1 and np.ptp(np.concatenate(data)) else None
-        fig, ax = plt.subplots(figsize=(6, 3.7))
-        if data:
-            boxes(ax, labels, data, batch.cfg["random_seed"])
-            ax.set_title(f"{name}    ·    Kruskal–Wallis P={display_p(p)}", fontsize=10)
-            ax.set(xlabel=f"Target homozygotes among {len(chosen)} loci", ylabel="Phenotype" if values.shape[1] == 1
-                   else "Mean of selected traits")
-        else:
-            empty(ax, "No complete observations")
+        stacks[name] = (counts,y,len(chosen),values.shape[1]>1,batch.cfg["random_seed"])
+        fig, ax = plt.subplots(figsize=(6,3.7))
+        stack_axis(ax,name,*stacks[name])
         save(fig, folder/"Stacking", opts)
         frame = pd.DataFrame({"Taxa": batch.samples, "N_Target_Hom": counts, "Phenotype": y})
         frame.to_csv(folder/"Counts.tsv", sep="\t", index=False, mode="x", na_rep="NA")
     write_tsv(dest/"Marker_Groups.tsv", "Group Traits Role SNP Allele A1 A2".split(), manifest)
+    return stacks

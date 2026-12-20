@@ -39,7 +39,12 @@ def save(fig, stem, opts):
         for ext in opts.formats:
             filename = Path(str(stem)+"."+ext)
             with filename.open("xb") as file:
-                fig.savefig(file, format=ext, dpi=opts.dpi, bbox_inches="tight", pad_inches=.15)
+                options = {}
+                if ext in ("tif","tiff"):
+                    options["pil_kwargs"] = {"compression": "tiff_lzw"}
+                if ext in ("jpg","jpeg"):
+                    options["pil_kwargs"] = {"quality": 95, "subsampling": 0}
+                fig.savefig(file, format=ext, dpi=opts.dpi, bbox_inches="tight", pad_inches=.15, **options)
     finally:
         plt.close(fig)
 

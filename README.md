@@ -1,12 +1,14 @@
-# 水稻定量性状 GWAS · v4.5.0
+# 水稻定量性状 GWAS · v4.6.0
 
 在已部署的崖州湾账号下，复用同一套水稻基因型时，只需准备一张新表型表和一个未用过的批次名。默认采用 926 份材料的独立面板。每次只执行指定阶段，完成后停止。
 
-**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0 批次。已有的 Stage13 继续负责候选检验校正。
+**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0 和 v4.5.0 批次。已有的 Stage13 继续负责候选检验校正。
 
-默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.5.0.md#分阶段并行策略)。
+默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.6.0.md#分阶段并行策略)。
 
-**精细定位默认使用配套计算。** Stage09 按同一 GEMMA 零模型调整表型与分型，在相同样本上计算输入统计量和 LD。它会影响可信集、基因排序和后续候选校正。新批次不要沿用其他输入方式生成的候选名单或校正值。
+**Fast3 默认按染色体分块校准。** 使用有测值材料中可估计的标记汇总方差比。Stage08 另算一份去除 Fast3 后的区间对照，Stage12 与 Stage15 分开显示预估提示和正式校准诊断。
+
+**精细定位默认使用配套计算和一维方差求解。** Stage09 按同一 GEMMA 零模型调整表型与分型，在相同样本上计算输入统计量和 LD。它会影响可信集、基因排序和后续候选校正。新批次不要沿用其他输入方式生成的候选名单或校正值。
 
 ## 1. 填写表型表
 
@@ -14,16 +16,17 @@
 
 - 面板内材料都要有行，未测的格子写 `NA`。面板外材料只计入排除统计。若需分析面板外材料，先复核基因型和样本质控，另建面板。
 - 性状名最多 100 个字符，用英文字母开头，其余只用英文字母、数字、下划线，例如 `Height_2026` 和 `GrainWidth_BLUP`。列名不可重复，避开首列名及 `Taxa`、`NA`、`NaN`、`Inf`、`Infinity`、`TRUE`、`FALSE`、`NULL`，这些名称不区分大小写。
+- 避免以同一字符或片段连续重复 20 次或更多次结尾，Snakemake 会拒绝这种通配符。初始化时会明确提示更名。
 - R 会改写 `if`、`else`、`repeat`、`while`、`function`、`for`、`in`、`next`、`break`、`NA_integer_`、`NA_real_`、`NA_complex_`、`NA_character_` 这些列名。请换成有实际含义的名称，例如用 `NextYear` 代替 `next`。
 - 每个性状在质控后的面板内至少需要 50 份有效观测，且数值有变异。这是必需模型 MAGMA v1.10 的 `--pval N=` 下限。面板外观测不能补足人数。统计功效还取决于样本量、等位基因频率、群体结构和缺失模式。
 - 负数默认作为测值。使用数字标记缺测时需明确指定代码。若不同列采用不同编码，请先整理为 `NA`。
 
 ## 2. 创建批次
 
-在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.5.0.md)。
+在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.6.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v450
+cd ~/population_snp/rice_gwas_v460
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -39,6 +42,8 @@ cd ~/population_snp/rice_gwas_v450
 | 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
 | MAGMA 串行对照 | `--magma-mode serial`，仅影响 Stage07。默认 `chromosome` |
 | GEMMA 串行对照 | `--gemma-mode serial`，仅改变 Stage04 的扫描方式。默认 `chromosome` |
+| Fast3 对照 | `--fast3-calibration original` 使用 Fast3VmrMLM 3.0 抽样，默认 `full` 使用完整可估计标记 |
+| 方差求解对照 | `--finemap-solver original` 用原 SuSiE-inf 方差求解。默认 `profile`。选择矩估计时使用 `original` |
 | 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
 | 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
 | 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 15 |
@@ -87,9 +92,9 @@ sbatch slurm/stage.sbatch height_01 04
 | 05 | 多位点模型和 BLINK Kansas 来源记录 | 04 |
 | 06 | REMMAX 和可选 BPEA | 04 |
 | 07 | MAGMA 基因水平统计 | 04 |
-| 08 | 各性状共识区间、分级和 QC | 04–06 |
+| 08 | 各性状共识区间、分级、QC 和 `Fast3_Sensitivity.tsv` | 04–06 |
 | 09 | 精细定位、可选条件模型与缺失敏感性 | 08 |
-| 10 | SnpEff、RicePilaf | 08 |
+| 10 | SnpEff 一、二级区间和分染色体注释、RicePilaf | 08 |
 | 11 | 候选、单倍型、同样本比较 | 07–10 |
 | 12 | 按性状的报告、图和 `AllTraits_*.tsv` | 00–11 |
 | 13 | `Stage13_Candidates/Candidates.tsv`、`Trait_Coverage.tsv` | 08、11 |
@@ -137,7 +142,7 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 ## 如何读候选结果
 
 - 先看 Stage12 的 `SuSiE_Input`、`SuSiE_Converged`、`SuSiE_Windows` 和 `SuSiE_Notes`。有提示时看对应的性状报告及 Stage09 的 `susie_summary.json`。PIP 已收敛的窗口仍可能有方差更新警告。没有可信集不等于没有遗传效应。
-- Stage09 位点表保留单点模型的 `BETA`、`SE` 和 `z`。精细定位实际输入见 `z_input` 和 `SuSiE_Input`。[方法和诊断](docs/release-4.5.0.md#精细定位输入与对照)说明两种模式、异常处理及适用范围。Stage13 的候选表、覆盖表均标明方法，跨批汇总只接受相同分析设置。
+- Stage09 位点表保留单点模型的 `BETA`、`SE` 和 `z`。实际输入见 `z_input` 和 `SuSiE_Input`。正式候选计算使用六位有效数字的 `PIP`，另有 `PIP_Full` 便于复算。`cs_id` 可含多个可信集，边界并列见 `susie_summary.json` 的 `boundary_ties`。[方法和诊断](docs/release-4.6.0.md#精细定位输入与对照)说明两种模式、异常处理及适用范围。Stage13 的候选表、覆盖表均标明方法，跨批汇总只接受相同分析设置。
 - Stage12 报告列出候选末位与紧随其后的同分基因。个别窗口的 PIP 对数值精度敏感，若两者主要靠很小的 PIP 差异分出先后，实验前请复核 Stage11 全部基因表和其他独立证据。
 
 - Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
@@ -145,8 +150,8 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage10 的 `ricepilaf_boundary_ties.tsv` 列出评分截断处全部同分基因。总分相同时按基因 ID 升序，固定取前 N。该次序没有生物学优先含义。
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
-- 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。Fast3 改用 HE 回归或达到迭代上限时，报告会提示复核。变异系数非有限或最终方差比的有限分量绝对值达到 10¹² 时也会提示。`NO_QTN` 只在软件明确报告无命中且完整扫描通过核验后出现。若软件代入 50% 遗传力（H2_DEFAULTED）或最终方差比非有限（GAMMA_NONFINITE），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
-- 用打乱的表型作对照时，Fast3 也可能检出多个达到阈值的标记。优先检查移除该模型后区间能否保留。Stage14 只在固定的一级区间上做逐模型复核。若要重新划区，可在单独的站点配置中将 `models.fast3_qtn` 设为 `false`，初始化新批次后按相同步骤独立分析。
+- 只有 Stage05 的 Fast3 QTN 输入按性状减去实测均值，保留原单位和缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。核对 `calibration.tsv`、`chromosome_sums.tsv` 与 Fast3 审计表。`full` 在空模型阶段也会打印软件自带抽样的上限提示，该次抽样的方差比不参与扫描。若正式拟合有提示，需另行判断。变异系数非有限或最终方差比的有限分量绝对值达到 10¹² 时也会提示。`NO_QTN` 只在软件明确报告无命中且完整扫描通过核验后出现。若软件代入 50% 遗传力（H2_DEFAULTED）或最终方差比非有限（GAMMA_NONFINITE），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。
+- 用打乱的表型作对照时，Fast3 也可能检出多个达到阈值的标记。优先检查移除该模型后区间能否保留。Stage08 用同一套规则去除 Fast3 后重新划区，查看 `Fast3_Sensitivity.tsv` 中消失、拆分、代表位点及等级变化。Stage14 在固定的一级区间上做逐模型复核。若需改变正式入选范围，用独立站点配置关闭该模型后另建批次重跑。
 - Stage11 的 `MONOMORPHIC_OTHER` 表示共同样本中对照只剩一组。相应条件检验 P 为 NA，只能解读不含该对照的基线。
 - Stage12 图 2 和图 3 按区间和基因分别展示。条目较多时，PNG 预览第一页，PDF 包含所有页。图 3 的点为各组实测均值，括号里是人数。比较调整群体结构和亲缘关系后的关联请查 `Top_Gene_Haplotype_Contrasts.tsv`。
 - Stage13 的 `N_High_Mod` 为功能变异数，`N_Func_P` 为有有效 P 值的变异数。`Func_Var_Status` 区分 NO_VARIANTS、NO_VALID_P、PARTIAL 和 OK。只有确实观察到的 P 值才参与取最小值。
@@ -161,4 +166,4 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[版本说明及站点准备](docs/release-4.5.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。
+[版本说明及站点准备](docs/release-4.6.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。

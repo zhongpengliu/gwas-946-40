@@ -9,6 +9,7 @@ rule s09_susie_inf_finemap:
     input:
         trait_file = f"{S02_OUT}/traits_by_name/trait.{{trait}}.txt",
         impl = f"{SCRIPTS}/stage09/run_susie_inf_psd.py",
+        solver = f"{SCRIPTS}/stage09/variance_profile.py",
         model_impl = f"{SCRIPTS}/stage09/matched_ld.py",
         gemma_reader = f"{SCRIPTS}/stage04/standardize_gwas.py",
         kin = f"{S03_OUT}/kinship/kinship.sXX.txt" if S09_MATCHED else [],
@@ -38,6 +39,7 @@ rule s09_susie_inf_finemap:
         L = config["finemapping"]["L"],
         cov = config["finemapping"]["coverage"],
         pur = config["finemapping"]["purity"],
+        solver = config["finemapping"]["solver"],
         method = config["finemapping"]["method"],
         meansq = config["finemapping"]["meansq"],
         min_maf = config["finemapping"]["min_maf"],
@@ -62,7 +64,7 @@ rule s09_susie_inf_finemap:
             --trait-file "{input.trait_file}" \
             --susie-dir {params.susie_dir} --plink {HOST_PLINK} \
             --L {params.L} --coverage {params.cov} --purity {params.pur} \
-            --method {params.method} --meansq {params.meansq} --min-maf {params.min_maf} \
+            --solver {params.solver} --method {params.method} --meansq {params.meansq} --min-maf {params.min_maf} \
             --out-dir {params.outdir} > {log} 2>&1
         """
 

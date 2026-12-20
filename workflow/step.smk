@@ -64,6 +64,7 @@ elif STEP == "s10":
     include: "rules/stage10_functional_multiomics.smk"
     targets = expand(f"{T_S10}/{{product}}", trait=GWAS_TRAITS,
                      product=["snpeff/tier12_all.ann.vcf", "ricepilaf/ricepilaf.done"])
+    targets += expand(f"{S10_SNPEFF_DB}/panel/Chr{{number}}.ann.vcf.gz.tbi", number=list(PANEL_CHROM))
 
 elif STEP == "s11":
     include: "rules/stage11_gene_haplotype_valid.smk"

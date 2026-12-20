@@ -34,7 +34,8 @@ class TestDelivery(unittest.TestCase):
         config = yaml.safe_load(self.cfg.read_text())
         self.traits = ["Height", "Height_BLUP"]
         config["random_seed"] = 77
-        config["finemapping"].update(coverage=.9, susie_source_model="rmvp_mlm", input_mode="wald")
+        config["fast3"]["calibration"] = "original"
+        config["finemapping"].update(solver="original", coverage=.9, susie_source_model="rmvp_mlm", input_mode="wald")
         config["traits"]["gwas_traits"] = self.traits
         config["consensus"]["study_wide_n_traits"] = len(self.traits)
         self.cfg.write_text(yaml.safe_dump(config))
@@ -360,7 +361,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
             self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])
-            self.assertEqual(mf["pipeline_version"], "4.5.0")
+            self.assertEqual(mf["pipeline_version"], "4.6.0")
             self.assertEqual(mf["fast3_result"], "NO_QTN")
             self.assertEqual(mf["single_locus_qc"]["gemma_lmm"]["N_Invalid"], 5)
             self.assertEqual(mf["n_top_genes"], 1)
@@ -379,7 +380,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
             for value in ("90%", "MAGMA 使用 gemma_lmm", "批次随机种子为 `77`", "面板随机种子为 `2026`"):
                 self.assertIn(value, report.read_text())
-            self.assertIn("v4.5.0", report.read_text())
+            self.assertIn("v4.6.0", report.read_text())
             self.assertIn("计划性状数为 2", report.read_text())
             self.assertNotIn("MAF >= 0.05", report.read_text())
             self.assertNotIn("bpea", mf["enabled_models"])

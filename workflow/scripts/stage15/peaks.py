@@ -14,6 +14,11 @@ WARN = "Tier 3_InterChrLD"
 KEYS = ("Tier 1", "Tier 2", "Tier 3", WARN)
 
 
+def p_order(value):
+    """A LOD-only region lacks a marginal P. Sort after observed values without filling it in."""
+    return math.inf if value=="NA" else float(value)
+
+
 def add_candidates(peaks, candidates):
     """Annotate only the same trait and QTL. Do not infer gene scores from proximity."""
     by_region = {}
@@ -100,6 +105,7 @@ class Track:
     lam: float
     gate: str
     n: int
+    catalog: bool = False
 
 
 def track(batch, panel, scan, opts, atlas, t, model, qtls):

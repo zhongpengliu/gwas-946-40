@@ -240,7 +240,11 @@ if models["blink"]:
 if models["fast3_qtn"]:
     wrapper = Path(cfg["project_dir"]) / "workflow/scripts/stage05/run_with_fast3_env.sh"
     conda_jobs.append(("Fast3VmrMLM", conda_command("fast3_conda_env", "bash", str(wrapper), "-e",
-                'library(Fast3VmrMLM); cat("FAST3_OK=TRUE")'), None))
+                'library(Fast3VmrMLM); stopifnot(as.character(packageVersion("Fast3VmrMLM"))=="3.0",'
+                'all(c("fitNULLMLM_Fast3V_NCII","Fast3VmrMLM_Waldtest_NCII","Fast3VmrMLM_EbayesEM_NCII",'
+                '"setgeno_preKin_NCII","closeGenoFile_plink_preKin_NCII","getn_elements_preKin_NCII",'
+                '"getMACVec_preKin_NCII","VarianceRatio_preKin_NCII") %in% getNamespaceExports("Fast3VmrMLM")));'
+                'cat("FAST3_OK=TRUE")'), None))
 
 if models["blupmrllm"]:
     code = ('library(mrMLM); library(gaston); library(abess); library(BEDMatrix); library(data.table); '

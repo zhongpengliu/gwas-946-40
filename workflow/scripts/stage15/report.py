@@ -139,9 +139,25 @@ def locus_warnings(dest):
         diff = sum(r["Peaks_Differ"] == "True" for r in rows)
         outside = sum(r["Lead_In_QTL"] == "False" for r in rows)
         missing = sum(r["Status"] == "NO_MARKER" for r in rows)
+        partial = sum(r.get("SnpEff_Coverage_50kb") == "PARTIAL" for r in rows)
+        absent = sum(r.get("SnpEff_Coverage_50kb") == "NONE" for r in rows)
+        if partial or absent:
+            warnings.append(f"{path.parent.name} · LD 参照点两侧各 50 kb 内，SnpEff 注释覆盖不全 {partial} 个，"
+                            f"未覆盖 {absent} 个。空表无法排除功能变异。")
         if diff or outside or missing:
             warnings.append(f"{path.parent.name} · 局部峰与模型峰不同 {diff} 个，LD 参照点在区间外 {outside} 个，"
                             f"无可用位点 {missing} 个。位置和参照规则见 Loci.tsv。")
+    return warnings
+
+
+def fit_warnings(trait, row):
+    from workflow.fast3 import NOTICES
+    warnings = []
+    for note in row["Fast3_Notes"].split(","):
+        if note not in ("NONE_REPORTED", "DISABLED"):
+            warnings.append(f"{trait} · Fast3 · {note} · {NOTICES[note]}")
+    if row["Fast3_Pilot_Notes"] != "NONE_REPORTED":
+        warnings.append(f"{trait} · Fast3 原抽样方差比未用于扫描。预估提示 {row['Fast3_Pilot_Notes']}")
     return warnings
 
 
@@ -164,6 +180,11 @@ def index(batch, atlas, qc_rows, dest):
             notes = [values[k] for k in ("Count_Match", "Lambda_Gate") if values[k] != "PASS"]
             if notes:
                 warnings.append(f"{t} · {m} · {' / '.join(notes)}")
+        summary = batch.summaries[t]
+        warnings.extend(fit_warnings(t, summary))
+        if summary["Fast3_Lost"] != "NA" and (summary["Fast3_Lost"] or summary["Fast3_Changed"]):
+            warnings.append(f"{t} · 移除 Fast3 后 {summary['Fast3_Lost']} 个原区间消失，"
+                            f"{summary['Fast3_Changed']} 个区间变化。合计影响 {summary['Fast3_Tier12_Affected']} 个一、二级区间。")
         if batch.summaries[t]["SuSiE_Notes"] not in ("NONE_REPORTED", "NO_WINDOWS"):
             warnings.append(t+" · "+batch.summaries[t]["SuSiE_Notes"])
     records = [f"# {batch.run.name} · Stage15 v{VERSION}", "",

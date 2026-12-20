@@ -9,6 +9,7 @@ rule s08_build_qtl_consensus:
         impl = f"{SCRIPTS}/stage08/build_qtl_consensus.py",
         config_file = "config/config.yaml",
         pheno = f"{S02_OUT}/traits.clean.tsv",
+        sensitivity = f"{SCRIPTS}/stage08/sensitivity.py",
         helper = f"{SCRIPTS}/stage08/trait_hit_qc.py",
         qc_json = f"{S01_OUT}/qc_metrics.json",
         var_stats = f"{S01_OUT}/03.variant_qc/variant_qc_stats.tsv",
@@ -23,6 +24,7 @@ rule s08_build_qtl_consensus:
         remmax_audit = f"{T_S06}/remmax/remmax_audit.json" if M_SW["remmax"] else [],
     output:
         hit_qc = f"{T_S08}/Candidate_Hit_QC.tsv",
+        fast3 = f"{T_S08}/Fast3_Sensitivity.tsv",
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
         windows = f"{T_S08}/tier12_windows.tsv",
         bed = f"{T_S08}/tier12_all.bed",
@@ -54,7 +56,7 @@ rule s08_build_qtl_consensus:
             --qei "{input.qei}" \
             --remmax "{input.remmax}" \
             --remmax-audit "{input.remmax_audit}" \
-            --out-master {output.master} \
+            --out-master {output.master} --out-fast3-sensitivity {output.fast3:q} \
             --out-windows {output.windows} \
             --out-bed {output.bed} \
             --out-epi-pairs {output.epi_pairs} \

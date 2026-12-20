@@ -43,6 +43,9 @@ def validate_traits(traits):
     for name in traits:
         if len(name) > 100:
             raise ValueError("Use at most 100 characters per trait name for model output filenames")
+        # Match Snakemake's suffix check before any cluster work is submitted.
+        if re.search(r"(.+)\1{19,}$", name):
+            raise ValueError(f"Rename {name!r}: Snakemake rejects periodic suffixes repeated 20 or more times")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or name.upper() in reserved or name in r_keywords:
             raise ValueError(f"Invalid trait name {name!r}. Use a letter followed by letters, digits or _ "
                              "and avoid Taxa and R reserved names such as NA, TRUE, if or NA_real_.")

@@ -6,6 +6,8 @@ import re
 NOTICES = {
     "HE_FALLBACK": "软件用 HE 回归拟合混合模型，需结合方差估计和其他模型复核。",
     "H2_DEFAULTED": "HE 估计不可用，软件代入了 50% 遗传力。本模型的命中仅供诊断。",
+    "GAMMA_FEW_MARKERS": "至少一类可用于全量校准的标记少于原抽样起点 200，需审查可估计标记数。",
+    "GAMMA_CHR_SENSITIVE": "至少一类方差比对去除单条染色体敏感，详见全量校准表。该提示不改变 LOD 阈值。",
     "GAMMA_ITERATION_LIMIT": "方差比估计达到迭代上限，需复核仅由 Fast3 支持的信号。",
     "GAMMA_CV_NONFINITE": "方差比的变异系数出现非有限值，需结合最终方差比及其他模型复核。",
     "GAMMA_EXTREME": "最终方差比中有绝对值达到 10¹² 的有限分量。此为数值诊断，请核对去掉 Fast3 后的区间与分级。",
@@ -15,6 +17,27 @@ NOTICES = {
 
 def usable(notes):
     return not {"H2_DEFAULTED", "GAMMA_NONFINITE"}.intersection(notes)
+
+
+def split_fit(text):
+    """The native null fit also runs its own marker pilot. Its covariance fit stays in use."""
+    lines = text.splitlines()
+    tagged = ["FAST3_PILOT_BEGIN", "FAST3_PILOT_END", "FAST3_FULL_CALIBRATION"]
+    if not any(t in lines for t in tagged):
+        return "", text
+    if not all(lines.count(t) == 1 for t in tagged):
+        raise ValueError("Incomplete Fast3 full calibration log")
+    start, end, full = (lines.index(t) for t in tagged)
+    if not start < end < full < lines.index("FAST3_QTN_DONE"):
+        raise ValueError("Fast3 calibration log out of order")
+    return "\n".join(lines[start+1:end]), "\n".join(lines[full:])
+
+
+def pilot_notes(log):
+    if log is None:
+        return []
+    pilot, _ = split_fit(log.read_text(encoding="utf-8", errors="replace"))
+    return ratio_notes(pilot)
 
 
 def fit_notes(log):
@@ -31,7 +54,21 @@ def fit_notes(log):
     # Estimating 0.5 from data is distinct from substituting it.
     if re.search(r"\b(?:reset the heritability|heritability was set) to be 50\s*%", summary):
         notes.append("H2_DEFAULTED")
-    if "iterations finished reach to" in summary:
+    _, active = split_fit(text)
+    notes.extend(ratio_notes(active))
+    for line in active.splitlines():
+        if line.startswith("FAST3_DIAGNOSTIC "):
+            note = line.split(" ", 1)[1]
+            if note not in NOTICES:
+                raise ValueError(f"Unknown Fast3 diagnostic {note}")
+            if note not in notes:
+                notes.append(note)
+    return notes
+
+
+def ratio_notes(text):
+    notes = []
+    if "iterations finished reach to" in text.lower():
         notes.append("GAMMA_ITERATION_LIMIT")
 
     # A CV can be undefined even when all final ratios are finite.

@@ -74,6 +74,12 @@ def load_site(args):
         cfg["models"]["bpea"] = args.bpea
     if getattr(args, "finemap_mode", None) is not None:
         cfg["finemapping"]["input_mode"] = args.finemap_mode
+    if getattr(args, "finemap_solver", None) is not None:
+        cfg["finemapping"]["solver"] = args.finemap_solver
+    if getattr(args, "fast3_calibration", None) is not None:
+        if not cfg["models"].get("fast3_qtn") or not isinstance(cfg.get("fast3"), dict):
+            raise ValueError("Fast3 calibration requires an enabled Fast3 model and settings")
+        cfg["fast3"]["calibration"] = args.fast3_calibration
     for tool in ("gemma", "magma"):
         mode = getattr(args, f"{tool}_mode", None)
         if mode is not None:

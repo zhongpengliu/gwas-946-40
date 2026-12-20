@@ -8,6 +8,19 @@ from workflow.scripts.downstream.pyramiding import allele_frequencies, score_tab
 from .style import GOLD, INK, PURPLE, RED, SLATE, TEAL, empty, plt, save, write_tsv
 
 
+def material_calls(samples, traits, panel, dosages):
+    """Retain every sample including missing phenotypes, with genotype oriented to BIM A1."""
+    if not samples.index.equals(traits.index):
+        raise ValueError("Material and phenotype sample order differs")
+    genotypes = {}
+    for sid, values in dosages.items():
+        i = panel.index(sid)
+        a, b = panel.a1[i], panel.a2[i]
+        labels = {2:f"{a}/{a}", 1:f"{a}/{b}", 0:f"{b}/{b}"}
+        genotypes["GT:"+sid] = [labels.get(g,"NA") for g in values]
+    return pd.concat([samples, traits.add_prefix("Trait:"), pd.DataFrame(genotypes,index=samples.index)],axis=1)
+
+
 def representative_matrix(panel, qtls, samples):
     snps = list(dict.fromkeys(q["Rep_SNP"] for q in qtls))
     indices = [panel.index(s) for s in snps]
@@ -56,6 +69,35 @@ def plot_frequencies(rows, ind, jap, opts, folder):
     save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
 
 
+def score_axis(ax, t, panels, result, atlas):
+    if t not in panels:
+        ax.set_title(t)
+        empty(ax, result["Status"].replace("_", " ").capitalize())
+        return
+    score = panels[t]
+    slope, intercept = score.slope, score.intercept
+    agg = score.observations.groupby("n_fav")["y"].agg(["count", "mean", "sem"])
+    agg = agg[agg["count"] >= 5]
+    direction = atlas.direction(t)
+    ax.set_title(f"{t}   ·   {direction}\n{score.n_loci} loci     R² {score.correlation**2:.3f}     "
+                 f"5-fold R² {result['CV5_Signed_R2']}", fontsize=9)
+    if agg.empty:
+        empty(ax, "No score groups with ≥5 observations")
+        return
+    x = agg.index.to_numpy()
+    ax.errorbar(x, agg["mean"], yerr=agg["sem"], capsize=4, lw=1.6, marker="o",
+                color=TEAL if direction != "lower" else RED)
+    ax.plot(x, intercept+slope*x, color=SLATE, ls="--", lw=.9)
+    for value, row in agg.iterrows():
+        top = max(intercept+slope*value, row["mean"]+row["sem"])
+        ax.annotate(f"n={int(row['count'])}", xy=(value, top), xytext=(0, 6),
+                    ha="center", textcoords="offset points", fontsize=7.5, color=INK)
+    ax.margins(x=.12, y=.24)
+    ax.set_xticks(x)
+    ax.grid(axis="y", color="#e5ebee")
+    ax.set(xlabel="Rounded groups  ·  dashed fit uses continuous scores", ylabel="Phenotype mean ± SE")
+
+
 def plot_scores(panels, audit, atlas, folder):
     data = {r["Trait"]: r for r in audit}
     opts = atlas.opts
@@ -66,36 +108,16 @@ def plot_scores(panels, audit, atlas, folder):
         fig, axes = plt.subplots(nr, cols, squeeze=False, figsize=(5.45*cols, 4.1*nr))
         fig.subplots_adjust(wspace=.3, hspace=.57)
         for ax, t in zip(axes.flat, group):
-            result = data[t]
-            if t not in panels:
-                ax.set_title(t)
-                empty(ax, result["Status"].replace("_", " ").capitalize())
-                continue
-            score = panels[t]
-            slope, intercept = score.slope, score.intercept
-            agg = score.observations.groupby("n_fav")["y"].agg(["count", "mean", "sem"])
-            agg = agg[agg["count"] >= 5]
-            direction = atlas.direction(t)
-            ax.set_title(f"{t}   ·   {direction}\n{score.n_loci} loci     R² {score.correlation**2:.3f}     "
-                         f"5-fold R² {result['CV5_Signed_R2']}", fontsize=9)
-            if agg.empty:
-                empty(ax, "No score groups with ≥5 observations")
-                continue
-            x = agg.index.to_numpy()
-            ax.errorbar(x, agg["mean"], yerr=agg["sem"], capsize=4, lw=1.6, marker="o",
-                        color=TEAL if direction != "lower" else RED)
-            ax.plot(x, intercept+slope*x, color=SLATE, ls="--", lw=.9)
-            for value, row in agg.iterrows():
-                top = max(intercept+slope*value, row["mean"]+row["sem"])
-                ax.annotate(f"n={int(row['count'])}", xy=(value, top), xytext=(0, 6),
-                            ha="center", textcoords="offset points", fontsize=7.5, color=INK)
-            ax.margins(x=.12, y=.24)
-            ax.set_xticks(x)
-            ax.grid(axis="y", color="#e5ebee")
-            ax.set(xlabel="Scaled allele score   ·   ≥70% called", ylabel="Phenotype mean ± SE")
+            score_axis(ax, t, panels, data[t], atlas)
         for ax in axes.flat[len(group):]:
             ax.set_axis_off()
         save(fig, folder/f"Allele_Accumulation_{first//9+1:02d}", opts)
+
+
+def score_columns(columns):
+    # Match the standalone summary field only. Composite_Elite_Index is a valid trait.
+    return ["Composite_Score" if key=="Composite_Elite_Index" else key.replace("_EliteN(/","_Score(/")
+            for key in columns]
 
 
 def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, workers):
@@ -107,8 +129,8 @@ def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, wo
         plot_frequencies(freq, ind, jap, opts, folder)
     if "differentiation" in opts.plots or "tables" in opts.plots:
         write_tsv(folder/"Subpop_Differentiation.tsv", diff_fields, freq)
-    if not set(opts.plots) & {"tables", "pyramiding"}:
-        return (diff_fields, freq), None
+    if not set(opts.plots) & {"tables", "pyramiding", "panels"}:
+        return (diff_fields, freq), None, None
 
     targets = [(t, t, -1 if atlas.direction(t) == "lower" else 1) for t in opts.traits]
     scores, fields, top, audit, panels = score_tables(qtls, batch.values.reset_index(), meta, geno, mapping,
@@ -123,9 +145,10 @@ def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, wo
     top = [{names.get(k, k): v for k, v in r.items()} for r in top]
     write_tsv(folder/"Top20_Accessions.tsv", fields, top)
     write_tsv(folder/"Pyramiding_5Fold_CV_Audit.tsv", list(audit[0]), audit)
-    scores.columns = [k.replace("EliteN(/", "Score(/").replace("Composite_Elite_Index", "Composite_Score")
-                      for k in scores.columns]
+    scores.columns = score_columns(scores.columns)
+    if not scores.columns.is_unique:
+        raise ValueError("Duplicate material summary columns")
     scores.to_csv(folder/"Allele_Scores_All.tsv", sep="\t", mode="x", na_rep="NA")
     if "pyramiding" in opts.plots:
         plot_scores(panels, audit, atlas, folder)
-    return (diff_fields, freq), (fields, top)
+    return (diff_fields, freq), (fields, top), (panels, audit)

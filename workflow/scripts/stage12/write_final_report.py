@@ -34,6 +34,7 @@ def finemapping_report(records):
         "SIGMA_CEILING": "残差方差达到估计上限。",
         "TAU_CEILING": "微效应方差达到估计上限。",
         "VARIANCE_UNAVAILABLE": "缺少有效的方差估计。",
+        "CS_BOUNDARY_TIE": "可信集截点两侧存在并列概率。集合外并列标记也需要复核。",
         "SOLVER_WARNING": "求解器在迭代中给出警告。即使最终 PIP 收敛，也请查看 Stage09 的 susie_summary.json 中该窗口的 solver_warnings。",
         "NOT_CONVERGED": "迭代未收敛，正式评分不采用该窗口的 PIP。",
         "EMPTY_REGION": "窗口没有可提取的标记。",
@@ -43,6 +44,10 @@ def finemapping_report(records):
         ratio = "NA" if r["z_ld_ratio"] is None else format(r["z_ld_ratio"], ".10g")
         lines.append(f"| {r['window']} | {r['QTL_ID']} | {r['status']} | {ratio} | {', '.join(r['notes'])} |\n")
     lines.append("\n")
+    for row in warned:
+        for tie in row.get("boundary_ties", []):
+            lines.append(f"- {row['window']} {tie['cs']} 集内并列 {', '.join(tie['inside'])}。"
+                         f"集外并列 {', '.join(tie['outside'])}。\n")
     for flag in sorted({flag for r in warned for flag in r["notes"]}):
         lines.append(f"- {flag} 表示{labels[flag]}\n")
     lines.append("\n尺度比用于检查输入相容性，不是 P 值。比值不超过 1 也不能证明 PIP 已校准。\n\n")
@@ -64,7 +69,15 @@ def fit_summary(manifest):
         messages.append(message + "\n")
     if "DISABLED" not in manifest["fast3_fit_notes"]:
         messages.append("- Fast3 QTN 输入已减去该性状在有测值材料中的均值，保留原单位和缺失位置。\n")
-        messages.append("- Fast3 的初筛 P 值用于筛选。最终 LOD 命中仍需独立证据，尤其要复核去掉该模型后等级下降的区间。\n")
+        messages.append("- Fast3 的初筛 P 值用于筛选。LOD 命中未作全基因组多重检验校正，需要独立证据。去掉 Fast3 后重新合并的结果见 Stage08_Consensus/Fast3_Sensitivity.tsv。\n")
+    if manifest.get("fast3_calibration") == "full":
+        messages.append("- Fast3 采用全量校准。分母为零或缺失必要分型的位点仅退出校准，扫描保留全体标记。\n")
+        for row in manifest["fast3_calibration_rows"]:
+            messages.append(f"- 第 {row['Class']} 类纳入 {row['Used']}/{row['Eligible']} 个校准标记。"
+                            f"加性 {row['A']}，显性 {row['D']}，交叉 {row['AD']}。\n")
+        if manifest["fast3_pilot_notes"]:
+            messages.append("- 原抽样预估有提示，预估方差比未用于扫描。"
+                            + ", ".join(manifest["fast3_pilot_notes"]) + "\n")
     if manifest["fast3_result"] == "NO_QTN":
         messages.append("- Fast3 扫描完整，软件明确报告未检出 QTN（NO_QTN）。\n")
     for note in manifest["fast3_fit_notes"]:
@@ -116,6 +129,8 @@ def main():
               f"SuSiE 使用 {mf['susie_source_model']} 的标记，可信集目标覆盖率为 {mf['susie_coverage']*100:g}%。"
               f"MAGMA 使用 {mf['magma_source_model']}。全量与稀疏面板的位点密度不同，应按区间和直接 LD 比较。\n\n")
 
+    solver = "一维剖面似然" if mf["susie_solver"] == "profile" else "SuSiE-inf 原求解器"
+    md.append(f"方差分量求解采用{solver}。\n\n")
     if mf["susie_input"] == "matched":
         md.append("**精细定位采用配套计算（matched）。** 使用同一 GEMMA 零模型和协变量调整分型与表型，"
                   "在同一批实测材料上计算相关矩阵和输入统计量。逐位点 GWAS 的效应和标准误另行保留。"
