@@ -267,17 +267,30 @@ class RicePilafTests(unittest.TestCase):
             lift.mkdir(parents=True)
             summary.mkdir(parents=True)
             (lift / "util.py").write_text(
+                "import pandas as pd\n"
+                "other_ref_genomes = {'Nipponbare':1, 'IR64':2}\n"
                 "def is_error(value): return False\n"
                 "def get_genomic_intervals_from_input(value): return value\n"
-                "def get_genes_in_Nb(value): return [], [value]\n")
+                "def get_genes_in_Nb(value):\n"
+                "    return pd.DataFrame({'OGI':['g']*3,'Name':['ref',value,'zzz']}), [value]\n"
+                "def get_genes_in_other_ref(ref, value):\n"
+                "    assert ref == 'IR64'\n"
+                "    return pd.DataFrame({'OGI':['g','g'], 'Name':['orth','orth']})\n")
             (summary / "util.py").write_text(
                 "from pathlib import Path\nimport pandas as pd\n"
-                "def make_summary_table(interval,genes,other,network,algorithm,size):\n"
+                "NULL_PLACEHOLDER='–'\n"
+                "def get_liftover_summary(rows):\n"
+                "    rows=list(rows)\n"
+                "    assert len(rows)==3 and all(set(r[2:])=={'orth'} for r in rows)\n"
+                "    return pd.DataFrame({'Name':[r[1] for r in rows],'lift':[1]*3})\n"
+                "def get_qtl_summary(value): return pd.DataFrame({'Name':['ref',value,'zzz'],'qtl':[1,1,0]})\n"
+                "def get_pubmed_summary(value): return pd.DataFrame({'Name':['ref',value,'zzz'],'lit':[0]*3})\n"
+                "def get_coexpression_summary(interval,genes,other,network,algorithm,size):\n"
                 "    assert Path('static/app_data').is_dir()\n"
                 "    assert not Path('static/temp').is_symlink()\n"
                 "    Path('static/temp').mkdir(exist_ok=True)\n"
                 "    Path('static/temp/private').touch()\n"
-                "    return pd.DataFrame({'Gene':['ref',genes[0],'zzz'],'score':[3,3,1]})\n")
+                "    return pd.DataFrame({'Name':['ref',genes[0],'zzz'],'score':[1,1,0]})\n")
             table = root / "windows"
             table.write_text("name\tQTL_ID\tchrom\tstart\tend\n"
                              "z\tq2\t12\t20\t40\na\tq1\t2\t30\t31\n")

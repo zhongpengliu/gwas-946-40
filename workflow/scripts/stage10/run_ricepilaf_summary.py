@@ -34,18 +34,57 @@ def prepare_worker(install, cache):
     os.chdir(work)
 
 
+def ortholog_rows(nipponbare, references, missing):
+    """Supply each Nipponbare gene and the union of its family's other-reference names.
+
+    RicePilaf counts distinct values in a set per gene. A many-to-many join multiplies
+    the rows across genomes but adds no names. Keep separate Nipponbare genes separate.
+    """
+    import pandas as pd
+
+    def pairs(table):
+        for group, name in table[["OGI", "Name"]].itertuples(index=False, name=None):
+            # An actual null key joins other nulls, separately from a literal placeholder.
+            yield None if pd.isna(group) else group, missing if pd.isna(name) else name
+
+    anchors = list(dict.fromkeys(pairs(nipponbare)))
+    relatives = {group: set() for group, _ in anchors}
+    for reference in references:
+        for group, name in pairs(reference):
+            if group in relatives and name != missing:
+                relatives[group].add(name)
+    for group, gene in anchors:
+        yield (missing if group is None else group, gene, *relatives[group])
+
+
+def interval_summary(interval, args):
+    """Retain the four original RicePilaf scores and the native join checks."""
+    from callbacks.lift_over.util import get_genes_in_Nb, get_genes_in_other_ref, other_ref_genomes
+    from callbacks.summary import util
+
+    nipponbare, genes = get_genes_in_Nb(interval)
+    others = (get_genes_in_other_ref(ref, interval) for ref in other_ref_genomes if ref != "Nipponbare")
+    rows = ortholog_rows(nipponbare, others, util.NULL_PLACEHOLDER)
+    lift = util.get_liftover_summary(rows)
+    qtl = util.get_qtl_summary(interval)
+    literature = util.get_pubmed_summary(interval)
+    network = util.get_coexpression_summary(interval, genes, [], args.network, args.algorithm, args.module_size)
+    summary = lift.merge(qtl, on="Name", how="left", validate="one_to_one")
+    summary = summary.merge(literature, on="Name", how="left", validate="one_to_one")
+    summary = summary.merge(network, on="Name", how="right", validate="one_to_one")
+    return summary.rename(columns={"Name": "Gene"})
+
+
 def score_interval(r, *, args, by_dir):
     import pandas as pd
-    from callbacks.lift_over.util import get_genes_in_Nb, get_genomic_intervals_from_input, is_error
-    from callbacks.summary.util import make_summary_table
+    from callbacks.lift_over.util import get_genomic_intervals_from_input, is_error
 
     name, qid = r["name"], r["QTL_ID"]
     interval = f"{chrom_to_nb(r['chrom'])}:{r['start']}-{r['end']}"
     out_tsv = by_dir / f"{name}.tsv"
     if is_error(get_genomic_intervals_from_input(interval)):
         raise ValueError(f"Invalid RicePilaf interval {interval}")
-    _nb, gids = get_genes_in_Nb(interval)
-    df = make_summary_table(interval, gids, [], args.network, args.algorithm, args.module_size).copy()
+    df = interval_summary(interval, args)
     if df["Gene"].isna().any() or df["Gene"].duplicated().any():
         raise ValueError(f"Missing or duplicate RicePilaf gene in {interval}")
     scores = df.drop(columns=["Gene"]).apply(pd.to_numeric, errors="coerce").fillna(0)
