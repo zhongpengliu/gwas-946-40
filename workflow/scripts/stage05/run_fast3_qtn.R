@@ -21,16 +21,28 @@ if (mode=="original") {
 } else {
     script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value=TRUE))
     source(file.path(dirname(normalizePath(script)),"fast3_calibration.R"))
-    # The exported fit includes a pilot. Keep its null model and log, replace only its ratios.
+    source(file.path(dirname(normalizePath(script)),"fast3_null.R"))
+    # Preserve the native fit as the comparison. Later AI failures use the package's HE routine.
+    kin <- file.path(fileOut,"preKinship.csv")
+    native_fit <- function(he=FALSE) {
+        dest <- fileOut
+        if (he) {
+            dest <- file.path(fileOut,"he_fallback","")
+            stopifnot(dir.create(dest))
+        }
+        fitNULLMLM_Fast3V_NCII(plinkFile=fileGen, phenoFile=filePhe, trait=1,
+            population="nature", covPedigree=FALSE, nThreads=nThreads, numMarkers=200,
+            outputPrefix=dest, SampleMarkersforGRM=FALSE, SampleMarkersforGRMNum=1e6,
+            intergenic=FALSE, boundary=0, HEregression=TRUE, HEregressionOnly=he,
+            KinshipDir=if (he) kin else NULL, filemidresult="NULL", pvalueGene=1.1)
+    }
     cat("FAST3_PILOT_BEGIN\n")
-    model <- fitNULLMLM_Fast3V_NCII(plinkFile=fileGen, phenoFile=filePhe, trait=1,
-        population="nature", covPedigree=FALSE, nThreads=nThreads, numMarkers=200,
-        outputPrefix=fileOut, SampleMarkersforGRM=FALSE, SampleMarkersforGRMNum=1e6,
-        intergenic=FALSE, boundary=0, HEregression=TRUE, filemidresult="NULL", pvalueGene=1.1)
+    original <- native_fit()
+    stopifnot(file.exists(kin))
+    model <- checked_null(original,kin,function() native_fit(TRUE),fileOut)
     cat("FAST3_PILOT_END\n")
-    stopifnot(file.exists(file.path(fileOut,"preKinship.csv")))
-    result <- calibrate_full(fileGen, filePhe, model, file.path(fileOut,"preKinship.csv"), nThreads)
-    report_calibration(result, model$varRatioTable, fileOut)
+    result <- calibrate_full(fileGen,filePhe,model,kin,nThreads)
+    report_calibration(result,original$varRatioTable,fileOut)
     model$varRatioTable <- result$table
 
     # Match the public 3.0 SNP wrapper, including settings that differ from subroutine defaults.

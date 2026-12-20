@@ -81,7 +81,10 @@ def fast3_summary(manifest):
     result = manifest["fast3_result"]
     mode = manifest.get("fast3_calibration", "original" if result != "DISABLED" else result)
     fallback = "DISABLED" if result == "DISABLED" else "NOT_RECORDED"
+    null = manifest.get("fast3_null_fit", {"decision": fallback})
     return dict(Fast3=result, Fast3_Calibration=mode,
+                Fast3_Null=null["decision"], Fast3_AI_Rounds=null.get("rounds", "NA"),
+                Fast3_AI_Change=null.get("change", "NA"), Fast3_AI_Status=null.get("status", "NA"),
                 Fast3_Evidence=manifest.get("fast3_evidence", fallback),
                 Fast3_N_Sig=manifest.get("fast3_n_sig", "NA"),
                 Fast3_Withheld_LOD=manifest.get("fast3_n_withheld_lod", "NA"),
@@ -178,7 +181,7 @@ class Batch:
             fit = read_json(base.parent/"Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn_audit.json")
             if self.cfg["pipeline_version"] == VERSION:
                 validate_evidence(fit)
-                if any(fit[k] != manifest.get("fast3_" + k) for k in ("evidence", "n_sig", "n_withheld_lod")):
+                if any(fit[k] != manifest.get("fast3_" + k) for k in ("evidence", "n_sig", "n_withheld_lod", "null_fit")):
                     raise ValueError(f"Fast3 admission counts differ for {t}")
             if (fit["fit_notes"] != manifest["fast3_fit_notes"] or fit["result_status"] != manifest["fast3_result"]
                     or fit.get("calibration", "original") != self.cfg["fast3"].get("calibration", "original")

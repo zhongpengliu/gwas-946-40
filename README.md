@@ -6,7 +6,7 @@
 
 默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.6.0.md#分阶段并行策略)。
 
-**Fast3 默认按染色体分块校准。** 使用有测值材料中可估计的标记汇总方差比。Stage08 另算一份去除 Fast3 后的区间对照，Stage12 与 Stage15 分开显示预估提示和正式校准诊断。
+**Fast3 默认逐轮核对空模型，再按染色体分块校准。** 保留更新前的方差分量，核对 AI-REML 收敛后使用有测值材料中可估计的标记汇总方差比。发生 HE 回退时保留扫描，命中仅供诊断。Stage08 另算一份去除 Fast3 后的区间对照，Stage12 与 Stage15 分开显示预估提示和正式校准诊断。
 
 **精细定位默认使用配套计算和一维方差求解。** Stage09 按同一 GEMMA 零模型调整表型与分型，在相同样本上计算输入统计量和 LD。默认要求每个效应的概率、边际 PIP 和缩放后的方差分量连续三轮变化均小于 10⁻⁷。它会影响可信集、基因排序和后续候选校正。新批次不要沿用其他输入方式生成的候选名单或校正值。
 
@@ -26,7 +26,7 @@
 在服务器的新版仓库根目录执行。未安装时先阅读[站点准备](docs/release-4.6.0.md)。
 
 ```bash
-cd ~/population_snp/rice_gwas_v460_final
+cd ~/population_snp/rice_gwas_v4_6_0
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -42,7 +42,7 @@ cd ~/population_snp/rice_gwas_v460_final
 | 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
 | MAGMA 串行对照 | `--magma-mode serial`，仅影响 Stage07。默认 `chromosome` |
 | GEMMA 串行对照 | `--gemma-mode serial`，仅改变 Stage04 的扫描方式。默认 `chromosome` |
-| Fast3 对照 | `--fast3-calibration original` 使用 Fast3VmrMLM 3.0 抽样，默认 `full` 使用完整可估计标记 |
+| Fast3 对照 | `--fast3-calibration original` 沿用原生空模型与抽样，仅作历史对照。默认 `full` 逐轮复核方差并使用全部可估计标记 |
 | 方差求解对照 | `--finemap-solver original` 用原 SuSiE-inf 方差求解。默认 `profile`。选择矩估计时使用 `original` |
 | 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
 | 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
@@ -151,6 +151,7 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
 - Stage05 为 Fast3 QTN 准备表型时减去实测均值并保留缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。若样本方差不超过 0.1，Fast3VmrMLM 3.0 会自行做秩逆正态变换，审计和报告标记 `RANK_INT`。该模型的效应请按变换后的尺度解释。
+- 在 `Fast3_Null`、`Fast3_AI_Rounds` 和 `Fast3_AI_Change` 核对空模型。`AI_CHECKED` 表示单独保存前一轮数值后，按原准则完成收敛检查。原生更新可同时改变旧值，导致过早停止。每次更新明细见 Fast3 原始结果子目录里的 `null_fit.tsv`。`HE_NATIVE` 和 `HE_AFTER_AI` 均只供诊断。`NATIVE_CONTROL` 只用于另建批次对照，可能受原生提前停止影响。
 - `HE_FALLBACK` 表示 Fast3 的空模型改用了 HE 回归。软件用独立的 `HEseed` 抽取 1,000 对材料估计方差分量。更换材料对仍可能改变结果。这种情况下，本性状 Fast3 的 LOD 命中仅供诊断，由其余模型决定正式共识。全量校准和原抽样对照都执行这条规则。单独出现 `RANK_INT` 不会排除命中。
 - 在 Stage12 汇总或 Stage15 表 S1 查看 `Fast3_Evidence`。当值为 `DIAGNOSTIC_ONLY` 时，送入 Stage08 的命中数 `Fast3_N_Sig` 为 0。保留的命中数见 `Fast3_Withheld_LOD`，位点、LOD 和原因保存在各表型 `Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn.withheld.tsv`。原始工作簿和全扫描仍保留。此时去掉 Fast3 的对照使用相同输入，结果一致不能证明模型稳定。
 - 核对 `calibration.tsv`、`chromosome_sums.tsv` 与 Fast3 审计表。`full` 在空模型阶段也会打印软件自带抽样的上限提示，该次抽样的方差比不参与扫描。若正式拟合有提示，需另行判断。变异系数非有限或最终方差比的有限分量绝对值达到 10¹² 时也会提示。`NO_QTN` 只在软件明确报告无命中且完整扫描通过核验后出现。若软件代入 50% 遗传力（H2_DEFAULTED）或最终方差比非有限（GAMMA_NONFINITE），该次命中只供诊断。Fast3 与 BLUPmrMLM 被留作诊断的 LOD 命中数见各自审计文件的 `n_withheld_lod`。

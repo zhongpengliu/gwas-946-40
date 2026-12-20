@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.fast3 import NOTICES, diagnostic_message
+from workflow.fast3 import NOTICES, diagnostic_message, null_message
 
 
 def finemapping_report(records):
@@ -70,6 +70,8 @@ def fit_summary(manifest):
     if "DISABLED" not in manifest["fast3_fit_notes"]:
         messages.append("- 写入 Fast3 QTN 表型文件时已减去实测均值，保留缺失位置。\n")
         messages.append("- Fast3 的初筛 P 值用于筛选。LOD 命中未作全基因组多重检验校正，需要独立证据。去掉 Fast3 后重新合并的结果见 Stage08_Consensus/Fast3_Sensitivity.tsv。\n")
+    if "fast3_null_fit" in manifest and manifest["fast3_null_fit"]["decision"] != "DISABLED":
+        messages.append("- Fast3 " + null_message(manifest["fast3_null_fit"]) + "\n")
     if manifest.get("fast3_evidence") == "DIAGNOSTIC_ONLY":
         messages.append("- **Fast3 仅供诊断（DIAGNOSTIC_ONLY）** " +
                         diagnostic_message(manifest["fast3_n_withheld_lod"]) + "\n")

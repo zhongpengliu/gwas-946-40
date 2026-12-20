@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 from stage05_io import one_file, write_lod_results
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.fast3 import NOTICES, diagnostic_message, exclusion_reasons, fit_notes, pilot_notes
+from workflow.fast3 import NOTICES, diagnostic_message, exclusion_reasons, fit_notes, null_message, null_record, pilot_notes
 
 NS = {
     "m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -107,9 +107,16 @@ def main():
     log = args.fit_log.read_text(encoding="utf-8", errors="replace") if args.fit_log else ""
     lines = log.splitlines()
     calibration = []
+    history = []
+    null_fit = {"decision": "NATIVE_CONTROL"}
     if (args.calibration == "full") != ("FAST3_FULL_CALIBRATION" in lines):
         raise ValueError("Fast3 mode differs from the calibration log")
     if args.calibration == "full":
+        with (args.outdir / "null_fit.tsv").open() as stream:
+            history = list(csv.DictReader(stream, delimiter="\t"))
+        null_fit = null_record(history, notes)
+        if [line.split()[1] for line in lines if line.startswith("FAST3_NULL ")] != [null_fit["decision"]]:
+            raise ValueError("Fast3 null-model log and history disagree")
         with (args.outdir / "calibration.tsv").open() as stream:
             calibration = list(csv.DictReader(stream, delimiter="\t"))
         if not calibration or len({row["Class"] for row in calibration}) != len(calibration):
@@ -132,6 +139,8 @@ def main():
         "evidence": "DIAGNOSTIC_ONLY" if reasons else "ELIGIBLE",
         "result_status": "NO_QTN" if empty else "TABLE",
         "fit_notes": notes,
+        "null_fit": null_fit,
+        "null_history": history,
         "calibration": args.calibration,
         "calibration_rows": calibration,
         "pilot_notes": pilot_notes(args.fit_log),
@@ -142,6 +151,7 @@ def main():
     write_lod_results(args, "fast3_qtn", iter(rows), mid, audit, eligible=not reasons, reasons=reasons)
     print(f"[Fast3] trait={trait} evidence={audit['evidence']} n_sig={audit['n_sig']} "
           f"n_withheld_lod={audit['n_withheld_lod']}")
+    print(f"[Fast3] {null_message(null_fit)}")
     for note in notes:
         if note in NOTICES:
             print(f"[Fast3] {note} {NOTICES[note]}")

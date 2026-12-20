@@ -90,9 +90,13 @@ def methods(batch, atlas, qc_rows):
     diagnostic = ", ".join(f"{r['Trait']} ({r['Fast3_Withheld_LOD']}, {r['Fast3_Notes']})" for r in qc_rows
                            if r.get("Fast3_Evidence") == "DIAGNOSTIC_ONLY")
     note_cn = note_en = ""
+    if any(r.get("Fast3_Null") == "AI_CHECKED" for r in qc_rows):
+        note_cn = "Fast3 的 AI-REML 使用每轮更新前保存的方差分量核对收敛，阈值为 0.02，最多 20 轮。"
+        note_en = ("Fast3 AI-REML convergence was checked against a separate copy of the previous variance "
+                   "components at each iteration, using a tolerance of 0.02 and a limit of 20 iterations. ")
     if diagnostic:
-        note_cn = f"以下表型的 Fast3 命中仅供诊断，未参与区间和分级。括号内列出命中数和拟合提示。{diagnostic}。"
-        note_en = (f"Fast3 calls were excluded from interval construction and tier assignment for "
+        note_cn += f"以下表型的 Fast3 命中仅供诊断，未参与区间和分级。括号内列出命中数和拟合提示。{diagnostic}。"
+        note_en += (f"Fast3 calls were excluded from interval construction and tier assignment for "
                    f"{diagnostic}. Parentheses give the number of withheld calls and fit flags.")
     scope = scope_text(batch.coverage, len(qc_rows))
     pc = batch.cfg["structure"]["pca_num_pcs"]
@@ -158,8 +162,12 @@ def locus_warnings(dest):
 
 
 def fit_warnings(trait, row):
-    from workflow.fast3 import NOTICES, diagnostic_message
+    from workflow.fast3 import NOTICES, diagnostic_message, null_message
     warnings = []
+    if row["Fast3_Null"] in ("HE_NATIVE", "HE_AFTER_AI", "NATIVE_CONTROL"):
+        info = dict(decision=row["Fast3_Null"], rounds=row["Fast3_AI_Rounds"],
+                    change=row["Fast3_AI_Change"], status=row["Fast3_AI_Status"])
+        warnings.append(f"{trait} · Fast3 · " + null_message(info))
     if row["Fast3_Evidence"] == "DIAGNOSTIC_ONLY":
         warnings.append(f"{trait} · Fast3 · DIAGNOSTIC_ONLY · " + diagnostic_message(row["Fast3_Withheld_LOD"]))
     for note in row["Fast3_Notes"].split(","):

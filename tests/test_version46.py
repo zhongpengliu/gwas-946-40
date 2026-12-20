@@ -28,6 +28,89 @@ class TraitNames(unittest.TestCase):
 
 
 
+class NullModel(unittest.TestCase):
+    def test_ai_preserves_the_start_and_all_stop_conditions(self):
+        import shutil
+        import subprocess
+        if not shutil.which("Rscript"):
+            self.skipTest("needs R")
+        source = Path(__file__).resolve().parents[1]/"workflow/scripts/stage05/fast3_null.R"
+        script = """
+        source(commandArgs(TRUE)[1])
+        old <- c(75,0)
+        updates <- list(c(62,.54),c(30,89),c(29.9,89.4))
+        i <- 0L
+        run <- ai_iterations(old,function(x) {
+            i <<- i+1L
+            updates[[i]]
+        })
+        stopifnot(nrow(run)==3,run$Change[1]>.96,run$Status[3]=="CONVERGED",
+                  all(run$Previous_G==c(0,.54,89)),all(old==c(75,0)))
+        constant <- function(cur) ai_iterations(c(1,0),function(x) cur)
+        stopifnot(constant(c(.7,0))$Status=="NONPOSITIVE_G",
+                  tail(constant(c(1,1e-5))$Status,1)=="SMALL_G",
+                  tail(constant(c(2,2))$Status,1)=="EQUAL",
+                  constant(c(3100,90))$Status=="LARGE",
+                  inherits(try(constant(c(1,NaN)),silent=TRUE),"try-error"))
+        oscillate <- ai_iterations(c(1,2),function(x) rev(x))
+        stopifnot(nrow(oscillate)==20,tail(oscillate$Status,1)=="ITERATION_LIMIT")
+        """
+        subprocess.run(["Rscript","--vanilla","-e",script,str(source)], check=True)
+
+    def test_null_history_requires_real_convergence_or_he(self):
+        from workflow.fast3 import null_summary
+        def row(i, old, new, status):
+            delta=max(abs(a-b)/(abs(a)+abs(b)+.02) for a,b in zip(old,new))
+            return dict(Round=i,Previous_E=old[0],Previous_G=old[1],E=new[0],G=new[1],
+                        Change=delta,Status=status)
+        a=row(1,(1,0),(.8,.1),"CONTINUE")
+        b=row(2,(.8,.1),(.8,.101),"CONVERGED")
+        self.assertEqual(null_summary([a,b],"AI_CHECKED",[])["rounds"],2)
+        he=row(1,(1,0),(.7,0),"NONPOSITIVE_G")
+        self.assertEqual(null_summary([he],"HE_NATIVE",["HE_FALLBACK"])["rounds"],1)
+        for rows,decision,notes in [
+              ([dict(a,Status="CONVERGED")],"AI_CHECKED",[]),
+              ([dict(a,Change=0),b],"AI_CHECKED",[]),
+              ([a,dict(b,Previous_E=.73)],"AI_CHECKED",[]),
+              ([he],"AI_CHECKED",[]),([], "AI_CHECKED",[]),
+              ([he],"HE_NATIVE",[]),([a,b],"AI_CHECKED",["HE_FALLBACK"]),
+              ([a,dict(b,G="NaN")],"AI_CHECKED",[])]:
+            with self.subTest(rows=rows),self.assertRaises(ValueError):
+                null_summary(rows,decision,notes)
+
+
+    def test_ai_checks_variances_used_for_scanning(self):
+        from workflow.fast3 import null_record
+        rows = [dict(Round=1,Previous_E=1,Previous_G=0,E=0.7,G=0.2,
+                     Change=0.2/0.22,Status="CONTINUE"),
+                dict(Round=2,Previous_E=0.7,Previous_G=0.2,E=0.69,G=0.2,
+                     Change=0.01/1.41,Status="CONVERGED")]
+        for r in rows:
+            r.update(Native_E=0.7,Native_G=0.2,Applied_E=0.69,Applied_G=0.2,Decision="AI_CHECKED")
+        self.assertEqual(null_record(rows,[])["applied"],[0.69,0.2])
+        for r in rows:
+            r["Applied_E"]=0.7
+        with self.assertRaisesRegex(ValueError,"wrong AI"):
+            null_record(rows,[])
+        for r in rows:
+            r["Decision"]="HE_AFTER_AI"
+        with self.assertRaisesRegex(ValueError,"after convergence"):
+            null_record(rows,["HE_FALLBACK"])
+
+    def test_ai_diagnostic_distinguishes_reference_and_checked_fit(self):
+        from workflow.fast3 import null_message
+        from workflow.scripts.stage15.source import fast3_summary
+        from workflow.scripts.stage15.report import fit_warnings
+        for label in ("HE_NATIVE","HE_AFTER_AI"):
+            fit = dict(decision=label, rounds=3, change=.19, status="NONPOSITIVE_G")
+            mf = dict(fast3_null_fit=fit,fast3_fit_notes=["HE_FALLBACK"],fast3_result="TABLE",
+                      fast3_evidence="DIAGNOSTIC_ONLY",fast3_n_sig=0,fast3_n_withheld_lod=13)
+            row = fast3_summary(mf)
+            self.assertEqual(row["Fast3_AI_Rounds"],3)
+            self.assertIn(null_message(fit), " ".join(fit_warnings("NewTrait",row)))
+        self.assertIn("提前",null_message({"decision":"NATIVE_CONTROL"}))
+
+
 class Calibration(unittest.TestCase):
     def test_fast3_native_scale_and_he_are_reported_separately(self):
         from workflow.fast3 import fit_notes, pilot_notes, usable

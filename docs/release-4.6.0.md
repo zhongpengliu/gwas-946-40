@@ -16,12 +16,12 @@
 
 ## 一次性站点准备
 
-崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v460_final`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
+崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v4_6_0`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
 
 ```bash
 cd ~/population_snp
-git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v460_final
-cd rice_gwas_v460_final
+git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v4_6_0
+cd rice_gwas_v4_6_0
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_reference_msu7/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
@@ -71,7 +71,17 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 
 ## Fast3 方差比与区间敏感性
 
-`--fast3-calibration full` 使用 Fast3VmrMLM 3.0 的空模型、原生逐位点方差比、扫描和联合估计。首次拟合仍执行软件内置的 200 个标记起始的预估。只沿用空模型，`PilotA`、`PilotD`、`PilotAD` 列和 `pilot_notes` 供对照。原抽样模式通过 `--fast3-calibration original` 单独建批。
+默认 `--fast3-calibration full` 先检查单表型、仅截距的定量空模型，再用可估计的全量标记校准方差比。保留原生逐位点计算、扫描和联合估计。内置预估从抽取 200 个标记起步，`PilotA`、`PilotD`、`PilotAD` 和 `pilot_notes` 只供对照。另建 `--fast3-calibration original` 批次可以保留原生空模型及抽样行为。它仍执行 HE 命中分流。两种模式的差异可能同时来自空模型和校准范围。
+
+### 检查空模型
+
+在本站 Fast3VmrMLM 3.0 中，编译后的 AI 更新会改写传入的方差向量。如果上一轮与本轮共享这个向量，软件可能读到变化量为 0，第一轮就停止。即便控制台没有收敛警告也可能发生。这个问题与方差比抽样的迭代上限分开处理。
+
+`fast3_null.R` 调用原包的定量计算函数，在每次更新前单独保存旧值。对两个分量分别计算 `abs(new-old)/(abs(new)+abs(old)+0.02)`，取较大者。沿用原阈值 0.02、上限 20 轮、PCG 上限 500 和容差 1e-5。达到 20 轮、遗传方差过小或两个分量按原规则相等时不能报告 AI 收敛。通过检查后，用同一方差对重算协方差、投影及加权残差。安装的 R 包保持原样。重新核对可改变方差、扫描、共识区间和下游候选。收敛检查不能保证找到了全局最优解。
+
+每个性状的 Fast3 输出目录中，`raw.*/null_fit.tsv` 保存更新前后的方差、相对变化、停止条件、原生和实际使用的方差对。`AI_CHECKED` 表示逐轮核验通过。`HE_NATIVE` 表示沿用原生 HE 回退，表内迭代是独立复算记录。`HE_AFTER_AI` 表示继续迭代后未获可用解，调用原包 HE 回归。两种 HE 情况都只保留诊断。另选 `original` 时标记 `NATIVE_CONTROL`，没有逐轮核验。Stage12 和 Stage15 在表中分列空模型状态、复核轮数、末次变化和正式入选资格。
+
+### 检查校准和命中
 
 - 空模型有两种需单独核对的行为。Fast3VmrMLM 3.0 对有效观测的样本方差不超过 0.1 的列自动做秩逆正态变换。日志中的 `Perform the inverse nomalization` 对应 `RANK_INT`。随意更换计量单位可能触发该规则。其他模型仍使用各自的输入。不要把这类 Fast3 效应和原量纲估计直接比较。
 - 软件可能在 AI-REML 路径未获可用解时回退到 HE 回归。原生 `HEseed` 默认 1，控制 1,000 对有放回的材料抽样。它与预估方差比的 `SetSeedGamma` 相互独立。全量校准只消除后者对方差比的抽样影响。出现 `HE_FALLBACK` 时，无论估计值是否在正常范围内，也无论选择 `full` 或 `original`，均保留扫描并将该性状的 Fast3 QTN 命中转作诊断。其他模型照常运行，其他性状单独判定。单独触发 `RANK_INT` 不改变资格。原生内部方差分量不代替输入数据提供的外部 H²。

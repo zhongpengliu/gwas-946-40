@@ -28,11 +28,80 @@ def usable(notes):
     return not exclusion_reasons(notes)
 
 
+def null_summary(rows, decision, notes):
+    """Check the saved AI recurrence, including the stop criterion, before admitting any calls."""
+    if decision not in {"AI_CHECKED", "HE_NATIVE", "HE_AFTER_AI"} or not 1 <= len(rows) <= 20:
+        raise ValueError("Missing or invalid Fast3 null-model history")
+    if decision.startswith("HE_") != ("HE_FALLBACK" in notes):
+        raise ValueError("Fast3 HE decision disagrees with the fit log")
+    previous = None
+    for i, row in enumerate(rows, 1):
+        start = float(row["Previous_E"]), float(row["Previous_G"])
+        end = float(row["E"]), float(row["G"])
+        if (int(row["Round"]) != i or (previous is not None and start != previous)
+                or not all(map(math.isfinite, (*start, *end))) or end[0] <= 0
+                or (i == 1 and (start[0] <= 0 or start[1] != 0))):
+            raise ValueError(f"Invalid Fast3 AI step {i}")
+        change = max(abs(a-b)/(abs(a)+abs(b)+0.02) for a, b in zip(start, end))
+        if not math.isclose(change, float(row["Change"]), rel_tol=1e-10, abs_tol=1e-12):
+            raise ValueError("Fast3 AI step size differs from the saved variance pair")
+        if (i < len(rows)) != (row["Status"] == "CONTINUE"):
+            raise ValueError("Incomplete Fast3 AI history")
+        if i < len(rows) and (end[1] <= 0 or change < .02 or max(end) > 2500):
+            raise ValueError("Fast3 AI continued after a stop condition")
+        previous = end
+    if decision == "AI_CHECKED" and (row["Status"] != "CONVERGED" or len(rows) >= 20
+                                      or end[1] <= 1e-4 or change >= .02):
+        raise ValueError("Fast3 variance pair failed its convergence check")
+    if decision == "HE_AFTER_AI" and row["Status"] == "CONVERGED":
+        raise ValueError("Unexpected HE regression after convergence")
+    return dict(decision=decision, rounds=len(rows), change=change, status=row["Status"])
+
+
+def null_record(rows, notes):
+    """The variance pair used for the scan must agree with the reported fit."""
+    if not rows:
+        raise ValueError("Missing Fast3 null-model history")
+    first = rows[0]
+    result = null_summary(rows, first["Decision"], notes)
+    fields = ["Native_E", "Native_G", "Applied_E", "Applied_G"]
+    if any(any(r[k] != first[k] for k in fields + ["Decision"]) for r in rows):
+        raise ValueError("Conflicting Fast3 null-model summaries")
+    if not all(math.isfinite(float(first[k])) and float(first[k]) > 0 for k in fields):
+        raise ValueError("Invalid Fast3 variance component")
+    native = [float(first["Native_" + s]) for s in ("E", "G")]
+    applied = [float(first["Applied_" + s]) for s in ("E", "G")]
+    if result["decision"] == "AI_CHECKED" and applied != [float(rows[-1][k]) for k in ("E", "G")]:
+        raise ValueError("Fast3 applied the wrong AI variance pair")
+    if result["decision"] == "HE_NATIVE" and applied != native:
+        raise ValueError("Fast3 native HE pair changed")
+    return dict(result, native=native, applied=applied)
+
+
+def null_message(fit):
+    decision = fit["decision"]
+    if decision == "NATIVE_CONTROL":
+        return "原生对照沿用软件自报的收敛状态，可能在第一轮提前结束。建议用全量模式作正式分析。"
+    if decision in {"DISABLED", "NOT_RECORDED"}:
+        return ""
+    if decision == "HE_NATIVE":
+        message = "原生空模型已转 HE，保留原拟合。"
+    elif decision == "HE_AFTER_AI":
+        message = "复核时 AI-REML 未得到可用解，转入原生 HE 回归。"
+    else:
+        message = "AI-REML 逐轮保留更新前的数值，按原阈值 0.02 检查收敛。"
+    return (message + f"复核 {fit['rounds']} 轮，末次相对变化 {fit['change']:.6g}（{fit['status']}）。"
+            "方差轨迹见 Stage05 的 raw 目录内 null_fit.tsv。")
+
+
 def validate_evidence(audit):
     """Check the admission decision independently of whether Fast3 found a QTN."""
     notes = audit["fit_notes"]
     if audit["model"] != "fast3_qtn" or not isinstance(notes, list) or set(notes) - NOTICES.keys():
         raise ValueError("Invalid Fast3 fit audit")
+    if audit.get("calibration") == "full":
+        if null_record(audit.get("null_history", []), notes) != audit.get("null_fit"):
+            raise ValueError("Fast3 null history differs from the fit summary")
     eligible = usable(notes)
     if not eligible and audit.get("n_sig") != 0:
         raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")

@@ -44,10 +44,12 @@ def model_diagnostics(args, models):
             raise ValueError("Invalid BLUPmrMLM fit audit")
     result, mode, pilot, rows = "DISABLED", "DISABLED", [], []
     evidence, n_sig, withheld = "DISABLED", 0, 0
+    null_fit = {"decision": "DISABLED"}
     if args.fast3_audit:
         audit = json.loads(Path(args.fast3_audit).read_text())
         notes = audit["fit_notes"]
         validate_evidence(audit)
+        null_fit = audit.get("null_fit", {"decision": "NATIVE_CONTROL"})
         evidence, n_sig, withheld = audit["evidence"], audit["n_sig"], audit["n_withheld_lod"]
         mode = audit.get("calibration", "original")
         pilot = audit.get("pilot_notes", [])
@@ -59,7 +61,8 @@ def model_diagnostics(args, models):
         result = audit["result_status"]
         if result not in ("NO_QTN", "TABLE") or (result == "NO_QTN" and audit["n_sig"] != 0):
             raise ValueError("Inconsistent Fast3 result status")
-    return {"fast3_evidence": evidence, "fast3_n_sig": n_sig, "fast3_n_withheld_lod": withheld,
+    return {"fast3_null_fit": null_fit,
+            "fast3_evidence": evidence, "fast3_n_sig": n_sig, "fast3_n_withheld_lod": withheld,
             "fast3_calibration": mode, "fast3_pilot_notes": pilot, "fast3_calibration_rows": rows,
             "fast3_result": result, "remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
             "blup_variance_fit": blup, "fast3_fit_notes": notes}

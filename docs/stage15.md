@@ -116,6 +116,7 @@ sbatch --cpus-per-task=4 slurm/stage.sbatch height_01 15 \
 
 ## 读图时核对
 
+- S1 的 `Fast3_Null`、`Fast3_AI_Rounds`、`Fast3_AI_Change` 报告空模型复算结果。`Fast3_Evidence` 为 `DIAGNOSTIC_ONLY` 时，`Fast3_Withheld_LOD` 只计诊断命中。图上区间和等级来自其余模型。
 - 首先核对 S1 和索引中的正式 Fast3 诊断、预估提示、去除模型后受影响区间数、精细定位求解器与边界并列。原始对照详见 `09_Audit/Fast3_Sensitivity.tsv`。v4.4.0 和 v4.5.0 旧批次无重新划区结果时用 NA 表示。
 - 本版 Stage10 为绘图建立按染色体索引的全量注释。Stage11 评分仍使用一、二级区间的注释。工作簿中的 `SnpEff_Source`、`SnpEff_Coverage` 与 S3 的 `Scoring_Annotation_Coverage` 分别说明两种范围。旧批次按可用的区间注释标明 FULL、PARTIAL 或 NONE。覆盖不完整时，空表不能排除功能变异。目录命中、性状类别相符与独立验证分列。目录里的额外统计字段不会写回候选记录。
 
