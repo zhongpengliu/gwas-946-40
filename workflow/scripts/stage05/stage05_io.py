@@ -164,6 +164,8 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible, reaso
         writer.writerows(selected)
     tmp_m = Path(args.out_manht + ".tmp")
     n_mid = 0
+    native = model == "fast3_qtn" and audit.get("calibration") == "full"
+    filtered = 0
     with intermediate.open(newline="", encoding="utf-8-sig") as f, tmp_m.open("w", encoding="utf-8") as g:
         reader = csv.reader(f)
         header = next(reader, [])
@@ -172,13 +174,25 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible, reaso
         if model == "blupmrllm":
             aliases.append("-log10(P) (BLUPmrMLM)")
         p = column(header, *aliases)
+        if native:
+            missing = column(header, "missingRate")
+            freq = column(header, "Freq_Alt")
+            wald = column(header, "Waldst")
         is_log = "log10" in header[p].lower()
         g.write("SNP\tCHR\tBP\tP\n")
         records = (row for row, _ in aligned_scan(reader, header, args.bim)) if model == "fast3_qtn" else reader
         for row in records:
             if not row:
                 continue
-            x = number(row[p], optional=not no_qtn)
+            x = number(row[p], optional=native or not no_qtn)
+            if native and x is None:
+                # Serial Fast3 keeps filtered rows, with no Wald statistic or P value.
+                rate = number(row[missing])
+                af = number(row[freq], optional=True)
+                if (not 0 <= rate <= 1 or not (rate > 0.15 or af in (0, 1))
+                        or number(row[wald], optional=True) is not None or row[sid].strip() in positions):
+                    raise ValueError(f"Unexplained missing or filtered Fast3 hit: {row[sid]}")
+                filtered += 1
             if x is None:
                 continue
             if x < 0 or (not is_log and x > 1):
@@ -187,7 +201,7 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible, reaso
             chrom, pos = coordinate(row[ch], row[bp])
             g.write(f"{row[sid]}\t{chrom}\t{pos}\t{max(pv, 1e-300):.10e}\n")
             n_mid += 1
-    if model == "fast3_qtn" and (not n_mid or (no_qtn and n_mid != n_panel)):
+    if model == "fast3_qtn" and (not n_mid or ((native or no_qtn) and n_mid + filtered != n_panel)):
         raise ValueError("Incomplete Fast3 intermediate statistics")
     if model == "fast3_qtn":
         with args.out_withheld.open("w", encoding="utf-8", newline="") as stream:
@@ -199,6 +213,8 @@ def write_lod_results(args, model, rows, intermediate, audit, *, eligible, reaso
     audit.update(model=model, n_sig=len(selected), min_lod=args.min_lod, n_below_lod=n_below,
                  panel_snps=n_panel, inter_csv=str(intermediate), n_manht=n_mid)
     if model == "fast3_qtn":
-        audit["n_midresult"] = n_mid
+        audit["n_midresult"] = n_panel
+        audit["screen_method"] = "native_serial_blocks" if native else "original_control"
+        audit["n_screen_filtered"] = n_panel - n_mid
     write_audit(args.out_audit, audit)
     print(f"[Stage05 {model}] n_sig={len(selected)} n_manht={n_mid} below_lod={n_below}")

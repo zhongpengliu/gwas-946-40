@@ -94,6 +94,10 @@ def methods(batch, atlas, qc_rows):
         note_cn = "Fast3 的 AI-REML 使用每轮更新前保存的方差分量核对收敛，阈值为 0.02，最多 20 轮。"
         note_en = ("Fast3 AI-REML convergence was checked against a separate copy of the previous variance "
                    "components at each iteration, using a tolerance of 0.02 and a limit of 20 iterations. ")
+    if any(r.get("Fast3_Screen") == "native_serial_blocks" for r in qc_rows):
+        note_cn += "Fast3 使用原生串行函数分块扫描，缺失率上限为 0.15，最小等位基因计数为 0.5。按全基因组顺序合并后统一筛选。"
+        note_en += ("The native serial Fast3 kernel screened marker blocks with a maximum missing rate of 0.15 "
+                    "and a minimum allele count of 0.5. Selection was applied once in genome-wide marker order. ")
     if diagnostic:
         note_cn += f"以下表型的 Fast3 命中仅供诊断，未参与区间和分级。括号内列出命中数和拟合提示。{diagnostic}。"
         note_en += (f"Fast3 calls were excluded from interval construction and tier assignment for "

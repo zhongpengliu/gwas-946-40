@@ -22,6 +22,7 @@ if (mode=="original") {
     script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value=TRUE))
     source(file.path(dirname(normalizePath(script)),"fast3_calibration.R"))
     source(file.path(dirname(normalizePath(script)),"fast3_null.R"))
+    source(file.path(dirname(normalizePath(script)),"fast3_scan.R"))
     # Preserve the native fit as the comparison. Later AI failures use the package's HE routine.
     kin <- file.path(fileOut,"preKinship.csv")
     native_fit <- function(he=FALSE) {
@@ -45,10 +46,7 @@ if (mode=="original") {
     report_calibration(result,original$varRatioTable,fileOut)
     model$varRatioTable <- result$table
 
-    # Match the public 3.0 SNP wrapper, including settings that differ from subroutine defaults.
-    chosen <- Fast3VmrMLM_Waldtest_NCII(plinkFile=fileGen, fitMLMFile=model,
-        Outdir=fileOut, svpal=svpal, svpal2=svpal*10, svrad=svrad, reselectNum=0,
-        cor_threshold=0, pvalueGene=1.1, scainngParallel=TRUE, nThreads=nThreads)
+    chosen <- scan_fast3(fileGen,model,fileOut,nThreads,svpal,svrad,result$markers)
     hits <- Fast3VmrMLM_EbayesEM_NCII(plinkFile=fileGen, fitMLMFile=model, trait=1,
         SelectIndex_C=chosen, nThreads=nThreads, svmlod=svmlod, EM_limit_Q=c(100,0),
         fileOut=fileOut, DrawPlot=FALSE)

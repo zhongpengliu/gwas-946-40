@@ -123,6 +123,7 @@ calibrate_full <- function(prefix, phenotype, model, kinship, threads) {
     if (is.null(sums) || sum(sums$Eligible)!=sum(eligible & classes>1))
         stop("Missing Fast3 calibration blocks")
     out <- pool_ratios(sums)
+    out$markers <- m
     # Match the native table layout for a constant-marker class, when present.
     if (any(classes==1) && nrow(out$summary)==2)
         out$table <- rbind(out$table,out$table[2,])

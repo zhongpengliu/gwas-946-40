@@ -151,6 +151,7 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
 - Stage05 为 Fast3 QTN 准备表型时减去实测均值并保留缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。若样本方差不超过 0.1，Fast3VmrMLM 3.0 会自行做秩逆正态变换，审计和报告标记 `RANK_INT`。该模型的效应请按变换后的尺度解释。
+- Fast3 默认用原生串行内核分块并行初筛，在全基因组范围一次选点。原生初筛的缺失率上限为 15%。用 Stage12 汇总或 Stage15 表 S1 的 `Fast3_Screen_Total`、`Fast3_Screen_Tested`、`Fast3_Screen_Filtered` 核对扫描总数、有效数和过滤数。原始 CSV 保留过滤行，绘图只用有效 P 值。`--fast3-calibration original` 用于复查历史结果，保留了软件原有的并行扫描差异。
 - 在 `Fast3_Null`、`Fast3_AI_Rounds` 和 `Fast3_AI_Change` 核对空模型。`AI_CHECKED` 表示单独保存前一轮数值后，按原准则完成收敛检查。原生更新可同时改变旧值，导致过早停止。每次更新明细见 Fast3 原始结果子目录里的 `null_fit.tsv`。`HE_NATIVE` 和 `HE_AFTER_AI` 均只供诊断。`NATIVE_CONTROL` 只用于另建批次对照，可能受原生提前停止影响。
 - `HE_FALLBACK` 表示 Fast3 的空模型改用了 HE 回归。软件用独立的 `HEseed` 抽取 1,000 对材料估计方差分量。更换材料对仍可能改变结果。这种情况下，本性状 Fast3 的 LOD 命中仅供诊断，由其余模型决定正式共识。全量校准和原抽样对照都执行这条规则。单独出现 `RANK_INT` 不会排除命中。
 - 在 Stage12 汇总或 Stage15 表 S1 查看 `Fast3_Evidence`。当值为 `DIAGNOSTIC_ONLY` 时，送入 Stage08 的命中数 `Fast3_N_Sig` 为 0。保留的命中数见 `Fast3_Withheld_LOD`，位点、LOD 和原因保存在各表型 `Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn.withheld.tsv`。原始工作簿和全扫描仍保留。此时去掉 Fast3 的对照使用相同输入，结果一致不能证明模型稳定。

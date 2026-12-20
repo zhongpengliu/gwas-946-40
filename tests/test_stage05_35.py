@@ -218,6 +218,8 @@ class MultiLocusAdapters(unittest.TestCase):
 
     def test_full_calibration_does_not_restore_he_hits(self):
         self.fast3()
+        (self.work / "midresult.csv").write_text("MarkerID,CHR,POS,Freq_Alt,missingRate,Waldst,pval\n"
+                                                "x,1,100,.05,.01,.002,.999\ny,1,200,.2,.04,23,.00001\n")
         (self.work / "fit").write_text("FAST3_PILOT_BEGIN\nHE regression was used for fitting MLM\nFAST3_NULL HE_NATIVE\n"
                                        "FAST3_PILOT_END\nFAST3_FULL_CALIBRATION\nFAST3_QTN_DONE\n")
         (self.work / "null_fit.tsv").write_text(

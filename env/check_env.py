@@ -243,7 +243,10 @@ if models["fast3_qtn"]:
                 'library(Fast3VmrMLM); stopifnot(as.character(packageVersion("Fast3VmrMLM"))=="3.0",'
                 'all(c("fitNULLMLM_Fast3V_NCII","Fast3VmrMLM_Waldtest_NCII","Fast3VmrMLM_EbayesEM_NCII",'
                 '"setgeno_preKin_NCII","closeGenoFile_plink_preKin_NCII","getn_elements_preKin_NCII",'
-                '"getMACVec_preKin_NCII","VarianceRatio_preKin_NCII") %in% getNamespaceExports("Fast3VmrMLM")));'
+                '"getMACVec_preKin_NCII","VarianceRatio_preKin_NCII","getCoefficients_preKin_NCII",'
+                '"getAIScore_q_preKin_NCII","fitglmmaiRPCG_q_preKin_NCII","getPy_preKin_NCII",'
+                '"setPLINKobjInCPP_NCII","closegenofile_R_NCII","openOutfile_single_NCII",'
+                '"mainMarkerInCPP_NCII","pSelect_cpp_NCII") %in% getNamespaceExports("Fast3VmrMLM")));'
                 'cat("FAST3_OK=TRUE")'), None))
 
 if models["blupmrllm"]:

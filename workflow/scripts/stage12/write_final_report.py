@@ -78,7 +78,12 @@ def fit_summary(manifest):
     elif manifest.get("fast3_evidence") == "ELIGIBLE":
         messages.append(f"- Fast3 有 {manifest['fast3_n_sig']} 条 LOD 命中送入 Stage08，仍需通过位点质控。\n")
     if manifest.get("fast3_calibration") == "full":
-        messages.append("- Fast3 采用全量校准。分母为零或缺失必要分型的位点仅退出校准，扫描保留全体标记。\n")
+        messages.append("- Fast3 采用全量校准。校准的可估计性与初筛的位点质控分别判断。\n")
+        scan = manifest.get("fast3_screen", {})
+        if scan.get("screen_method") == "native_serial_blocks":
+            messages.append(f"- 按 Fast3 原生串行函数分块扫描 {scan['n_midresult']} 行，合并后统一筛选。"
+                            f"软件按缺失率上限 0.15 和最小等位基因计数 0.5 等规则过滤 {scan['n_screen_filtered']} 行，"
+                            f"保留 {scan['n_manht']} 个有效 P 值。原始文件保留全部行。\n")
         for row in manifest["fast3_calibration_rows"]:
             messages.append(f"- 第 {row['Class']} 类纳入 {row['Used']}/{row['Eligible']} 个校准标记。"
                             f"加性 {row['A']}，显性 {row['D']}，交叉 {row['AD']}。\n")

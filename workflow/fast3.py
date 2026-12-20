@@ -6,7 +6,7 @@ import re
 
 NOTICES = {
     "HE_FALLBACK": (
-        "空模型改用 HE 回归，HEseed 控制另一次有放回的材料对抽样。"
+        "空模型改用 HE 回归，HEseed 控制另一次有放回的材料对抽样。原生更新对表型尺度和内部容差敏感，首轮归零不代表遗传方差为零。"
         "它会影响方差分量，全量标记校准无法消除这种敏感性。请核对其他模型的独立证据。"
     ),
     "RANK_INT": "Fast3 内部进行了秩逆正态变换。该模型效应以变换后的尺度表示，不能直接按表型原单位解读。",
@@ -81,7 +81,8 @@ def null_record(rows, notes):
 def null_message(fit):
     decision = fit["decision"]
     if decision == "NATIVE_CONTROL":
-        return "原生对照沿用软件自报的收敛状态，可能在第一轮提前结束。建议用全量模式作正式分析。"
+        return ("原生对照沿用软件自报的收敛状态，可能在第一轮提前结束。"
+                "3.0 原生并行入口与串行入口读取方差比和执行缺失过滤的方式有差异。仅用于复核旧结果。")
     if decision in {"DISABLED", "NOT_RECORDED"}:
         return ""
     if decision == "HE_NATIVE":
@@ -102,6 +103,14 @@ def validate_evidence(audit):
     if audit.get("calibration") == "full":
         if null_record(audit.get("null_history", []), notes) != audit.get("null_fit"):
             raise ValueError("Fast3 null history differs from the fit summary")
+    # Earlier audits have neither field. New summaries must account for every raw row.
+    if "screen_method" in audit or "n_screen_filtered" in audit:
+        fields = ("panel_snps", "n_midresult", "n_manht", "n_screen_filtered")
+        total, raw, tested, filtered = (audit.get(k) for k in fields)
+        method = "native_serial_blocks" if audit.get("calibration") == "full" else "original_control"
+        if (audit.get("screen_method") != method or any(type(audit.get(k)) is not int for k in fields)
+                or total != raw or tested <= 0 or filtered < 0 or tested + filtered != raw):
+            raise ValueError("Inconsistent Fast3 screen method or marker counts")
     eligible = usable(notes)
     if not eligible and audit.get("n_sig") != 0:
         raise ValueError("Fast3 diagnostic-only fit cannot contribute hits")
