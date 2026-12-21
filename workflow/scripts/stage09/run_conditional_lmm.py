@@ -16,6 +16,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.scripts.stage04.standardize_gwas import coord, gemma_counts, read_bim
+from workflow.scripts.stage09.split_checks import split_pairs, write_split
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -105,7 +106,7 @@ def gemma_p(value):
     return max(p, 1e-300)
 
 
-def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int) -> dict[str, tuple[str, float | None]]:
+def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int, markers=None) -> dict[str, tuple[str, float | None]]:
     """Compute same-model (GEMMA) baseline minimum P inside each QTL's local window [Start-pad, End+pad]."""
     out: dict[str, tuple[str, float | None]] = {q["QTL_ID"]: ("NA", None) for q in target_qtls}
     if not target_qtls:
@@ -117,6 +118,9 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
         en = int(float(q["End"])) + local_pad
         by_chr.setdefault(ch, []).append((q["QTL_ID"], st, en))
 
+    expected = {q["Rep_SNP"]: (str(q["CHR"]).lower().removeprefix("chr"), int(q["Rep_BP"]))
+                for q in target_qtls if markers and q["Rep_SNP"] in markers}
+    seen = set()
     with open(gwas_path, newline="", encoding="utf-8") as fh:
         rd = csv.DictReader(fh, delimiter="\t")
         if not {"SNP", "CHR", "BP", "P", "MODEL"} <= set(rd.fieldnames or []):
@@ -130,6 +134,11 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
             if None in row or None in row.values():
                 raise ValueError(f"Malformed GEMMA baseline at line {rd.line_num}")
             pv = gemma_p(row["P"])
+            if row["SNP"] in expected:
+                if expected[row["SNP"]] != (ch, int(row["BP"])) or row["SNP"] in seen:
+                    raise ValueError(f"Ambiguous GEMMA baseline for {row['SNP']}")
+                seen.add(row["SNP"])
+                markers[row["SNP"]] = pv
             if pv is None:
                 continue
             bp_i = int(row["BP"])
@@ -145,7 +154,7 @@ def load_gemma_baseline(gwas_path: str, target_qtls: list[dict], local_pad: int)
 EMPTY_SCAN = (0, 0, 0, "NA", None, "NA", None)
 
 
-def parse_gemma_assoc(label: Path, prefix: Path, observed: int, exclude_snp: str, local_lo: int, local_hi: int):
+def parse_gemma_assoc(label: Path, prefix: Path, observed: int, exclude_snp: str, local_lo: int, local_hi: int, markers=None):
     """Parse GEMMA cond.assoc.txt returning detailed counts & peaks AFTER excluding exclude_snp.
 
     Returns (n_total_snps, n_other_snps, n_local_snps, loc_top, loc_minp, chr_top, chr_minp).
@@ -182,6 +191,8 @@ def parse_gemma_assoc(label: Path, prefix: Path, observed: int, exclude_snp: str
             if rs == exclude_snp:
                 continue
             n_other += 1
+            if markers is not None and rs in markers:
+                markers[rs] = pv
             if chr_p is None or pv < chr_p:
                 chr_p, chr_top = pv, rs
             if local_lo <= ps <= local_hi:
@@ -222,6 +233,7 @@ def main():
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
     p.add_argument("--out", required=True)
+    p.add_argument("--out-split", help="Separate diagnostic table for reciprocal checks of split siblings")
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
     if args.workers < 1:
@@ -236,11 +248,13 @@ def main():
     gemma_miss = cfg["qc"]["gemma_miss"]
     anchors = fcfg.get("conditional_anchors", []) or []
 
-    targets = []
     with open(args.master_qtl, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            if r.get("Evidence_Tier") in cond_tiers:
-                targets.append(r)
+        qtls = list(csv.DictReader(fh, delimiter="\t"))
+    peers = split_pairs(qtls, cond_tiers) if args.out_split and enable else {}
+    targets = [q for q in qtls if q["Evidence_Tier"] in cond_tiers or q["QTL_ID"] in peers]
+    # Workers update disjoint per-condition dictionaries. No extra fit for an existing lead.
+    results = {qid: {r["Rep_SNP"]: None for r in group} for qid, group in peers.items()}
+    baseline = {snp: None for group in results.values() for snp in group}
 
     hdr = (
         "Mode\tQTL_ID\tEvidence_Tier\tChrom\tCondition_Covariate\tBaseline_MinP\t"
@@ -249,6 +263,8 @@ def main():
     )
     rows = [hdr]
     if not enable or not targets:
+        if args.out_split:
+            write_split(args.out_split, [], {}, {}, {}, 0)
         tmp = Path(args.out + ".tmp")
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text("".join(rows), encoding="utf-8")
@@ -269,7 +285,7 @@ def main():
     if len(positions) != len(targets) or len({q["QTL_ID"] for q in targets}) != len(targets):
         raise ValueError("Duplicate conditional QTL or lead")
     panel = read_leads(args.bfile, positions, fam_iids)
-    gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad)
+    gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad, baseline)
     prefix = ["singularity", "exec", "-B", args.bind, args.sif]
     has_dp = has_format_dp(prefix, args.raw_vcf) if anchors else False
 
@@ -329,7 +345,7 @@ def main():
 
             g_proc = run_gemma(c_bfile, args, cov_p, gemma_miss, len(pheno_ok_idx), "cond")
             peaks = EMPTY_SCAN if g_proc.returncode else parse_gemma_assoc(
-                tmpd / "cond", c_bfile, len(pheno_ok_idx), snp, local_lo, local_hi)
+                tmpd / "cond", c_bfile, len(pheno_ok_idx), snp, local_lo, local_hi, results.get(qid))
             n_total, n_other, n_local, loc_top, loc_p, chr_top, chr_p = peaks
             if g_proc.returncode != 0 or n_total == 0:
                 n_fail += 1
@@ -366,6 +382,9 @@ def main():
                     f"{fmt_p(base_gemma_p)}\t{n_local}\t{loc_top}\t{fmt_p(loc_p)}\t{chr_top}\t{fmt_p(chr_p)}\t"
                     f"OK\tSameModel_GEMMA_Local1Mb_Conditional_Diagnostic\n"
                 )
+
+            if tier not in cond_tiers:
+                return [], n_ok, n_fail
 
             # Anchor gene sensitivity check (raw Untyped indicator, only if polymorphic)
             for anc in anchors:
@@ -415,11 +434,14 @@ def main():
 
     n_ok = n_fail = 0
     with ThreadPoolExecutor(max_workers=min(args.workers, len(targets))) as pool:
-        for checks, success, failures in pool.map(fit_qtl, targets):
-            rows.extend(checks)
+        for q, (checks, success, failures) in zip(targets, pool.map(fit_qtl, targets)):
+            if q["Evidence_Tier"] in cond_tiers:
+                rows.extend(checks)
             n_ok += success
             n_fail += failures
 
+    if args.out_split:
+        write_split(args.out_split, targets, peers, baseline, results, len(pheno_ok_idx))
     tmp = Path(args.out + ".tmp")
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text("".join(rows), encoding="utf-8")

@@ -151,7 +151,7 @@ def main():
         md.append("**精细定位采用对照方法（wald）。** 逐位点效应除以标准误，再与原始分型 LD 配合使用。"
                   "两者的调整方式可能不同，请谨慎解读 PIP 和可信集。\n\n")
     md.append("## 二、预先规定的核心做法\n\n")
-    md.append(f"1. 先按物理距离合并区间。Tier 1 只计入与代表 SNP 相同或直接 LD 达到 r² ≥ {mf['tier1_min_lead_r2']} 的模型主峰。各模型共享样本，不能视作独立重复。\n")
+    md.append(f"1. 先保留物理合并区间，再按全体和有表型材料的直接 LD 区分局部信号。除固定代表外，各模型在每个信号内各提名一个主峰，优先选直接支持模型最多的代表。Tier 1 只计入与代表 SNP 相同或直接 LD 达到 r² ≥ {mf['tier1_min_lead_r2']} 的模型主峰。各模型共享样本，不能视作独立重复。\n")
     md.append("2. 对 Tier 1/2 区间开展精细定位，高缺失主峰用 GEMMA 在完整病例中复核。计分仅纳入明确收敛窗口的 PIP。\n")
     md.append("3. 结合 SuSiE、MAGMA、snpEff 和 RicePilaf 排序。完整常见纯合单倍型在检查可估计性后进行 Q+K 近似 F 检验，另列缺失敏感性分析。\n\n")
 
@@ -211,10 +211,13 @@ def main():
                       f"{row['Cutoff']} | {row['Selected']} |\n")
         md.append("\n")
 
+    md.append("代表位点的最小有效 P 值记为 Rep_P。区间最小值 Min_P 对应 Min_P_SNP，两者可能不同。"
+              "只有 LOD 的位点保留 NA。拆分表示可分开报告的关联信号，不能据此认定存在独立因果变异。"
+              "启用条件分析时，同一父区间的双向复核见 Stage09 的 split_signal_conditional.tsv。\n\n")
     if t12:
-        md.append("### 正文 `Tier 1 / Tier 2` 共识区间摘要\n\n| QTL_ID | CHR | Start-End | Rep_SNP | Min_P | 有表型人数 | 有表型且分型人数 | 较少纯合子人数 | Miss_Note | Regional CampA/B | Tier | Top Genes |\n|---|---:|---|---|---:|---:|---:|---:|---|---|---|---|")
+        md.append("### 正文 `Tier 1 / Tier 2` 共识区间摘要\n\n| QTL_ID | CHR | Start-End | Rep_SNP | Rep_P | Min_P_SNP | Min_P | 有表型人数 | 有表型且分型人数 | 较少纯合子人数 | Miss_Note | Regional CampA/B | Tier | Top Genes |\n|---|---:|---|---|---:|---|---:|---:|---:|---:|---|---|---|---|")
         for r in t12:
-            md.append(f"\n| {r['QTL_ID']} | {r['CHR']} | {r['Start']}-{r['End']} | {r['Rep_SNP']} | {r['Min_P']} | {r['N_Pheno']} | {r['N_Called_Pheno']} | {r['N_Hom_Minor_Pheno']} | {r['Miss_Audit_Note']} | {r['N_CampA']}/{r['N_CampB']} | {r['Evidence_Tier']} | {r.get('Top_Prioritized_Genes', '')} |")
+            md.append(f"\n| {r['QTL_ID']} | {r['CHR']} | {r['Start']}-{r['End']} | {r['Rep_SNP']} | {r['Rep_P']} | {r['Min_P_SNP']} | {r['Min_P']} | {r['N_Pheno']} | {r['N_Called_Pheno']} | {r['N_Hom_Minor_Pheno']} | {r['Miss_Audit_Note']} | {r['N_CampA']}/{r['N_CampB']} | {r['Evidence_Tier']} | {r.get('Top_Prioritized_Genes', '')} |")
         md.append("\n\n")
     else:
         md.append("_注：当前共有 `0` 个 `Tier 1 / Tier 2` 共识区间达标，详见 `Master_QTL_Consensus_with_Genes.tsv` 中保留的全部 `Tier 3` 探索区间。_\n\n")

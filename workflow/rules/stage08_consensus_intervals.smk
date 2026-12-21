@@ -10,6 +10,7 @@ rule s08_build_qtl_consensus:
         config_file = "config/config.yaml",
         pheno = f"{S02_OUT}/traits.clean.tsv",
         sensitivity = f"{SCRIPTS}/stage08/sensitivity.py",
+        signals = f"{SCRIPTS}/stage08/local_signals.py",
         helper = f"{SCRIPTS}/stage08/trait_hit_qc.py",
         qc_json = f"{S01_OUT}/qc_metrics.json",
         var_stats = f"{S01_OUT}/03.variant_qc/variant_qc_stats.tsv",

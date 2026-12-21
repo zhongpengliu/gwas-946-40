@@ -145,6 +145,7 @@ rule s09_lead_depth_and_complete_case:
 rule s09_conditional_lmm:
     input:
         impl = f"{SCRIPTS}/stage09/run_conditional_lmm.py",
+        split = f"{SCRIPTS}/stage09/split_checks.py",
         raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
         config_file = "config/config.yaml",
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
@@ -159,6 +160,7 @@ rule s09_conditional_lmm:
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
     output:
         summary = f"{T_S09}/conditional/conditional_lmm_summary.tsv",
+        split = f"{T_S09}/conditional/split_signal_conditional.tsv",
     wildcard_constraints:
         trait = TRAIT_REGEX,
     log:
@@ -180,5 +182,5 @@ rule s09_conditional_lmm:
             --q-gemma {input.q_gemma} --gemma-pheno {input.gemma_pheno} \
             --gwas-gemma {input.gwas_gemma} \
             --raw-vcf {input.raw_vcf} --sif {SIF} --bind {BIND} \
-            --out {output.summary} > {log} 2>&1
+            --out {output.summary} --out-split {output.split} > {log} 2>&1
         """

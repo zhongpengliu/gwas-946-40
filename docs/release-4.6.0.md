@@ -16,12 +16,12 @@
 
 ## 一次性站点准备
 
-崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v4_6_0_verified`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
+崖州湾已部署的账号直接进入 `~/population_snp/rice_gwas_v4_6_0_rc2`。首次安装时，在准备好的父目录下使用一个未被占用的目录名。以下示例与 README 的路径一致。
 
 ```bash
 cd ~/population_snp
-git clone --branch v4.6.0 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v4_6_0_verified
-cd rice_gwas_v4_6_0_verified
+git clone --branch v4.6.0-rc.2 https://github.com/zhongpengliu/gwas-946-40.git rice_gwas_v4_6_0_rc2
+cd rice_gwas_v4_6_0_rc2
 ```
 
 仓库提供源码、配置、虚构数据和测试。正式分型、实测表型、第三方工具、数据库均不随源码发布。请在有相应使用权限的站点准备资源。崖州湾默认读取 `~/population_snp/rice_gwas_reference_msu7/`，站点参数见 [config.yaml](../config/config.yaml)。在其他站点复制为 `config/site.local.yaml`，更新路径和分区，在初始化时传入 `--site config/site.local.yaml`。执行路径避免空格、引号和 shell 特殊字符。
@@ -99,6 +99,10 @@ Stage10 使用 MSU7 FASTA 和 GFF3 构建 SnpEff 数据库。该配置没有配�
 默认的 `full` 调用原生串行初筛内核。单工作进程直接走原生串行入口。多个工作进程按 BIM 顺序划分连续块，各自打开分型文件。恢复全局零基下标后，按原顺序合并未舍入的内存结果，最后在整个面板上一次性调用原有的位点选择和联合估计。没有在块内独立裁剪连锁区间。任一块出错、记录不全或最终坐标与 BIM 不符都会停止。
 
 Fast3 原生初筛的最大缺失率 0.15、最小 MAF 0、最小 MAC 0.5 和 `best_guess` 保持原值。面板质控默认缺失率上限 0.25，初筛可能进一步过滤标记。原始 `*_midresult.csv` 保留过滤行。仅允许缺失率超限或频率为 0 或 1、无 Wald 统计量且未列入联合估计命中的空 P 值。绘图表只含有效 P 值。检查 Stage12 汇总或 Stage15 表 S1 的 `Fast3_Screen_Total = Fast3_Screen_Tested + Fast3_Screen_Filtered`。这里的过滤与校准时判定哪些标记可以用于估计方差比是两件事。
+
+## v4.6.0-rc.2 局部信号
+
+[Stage08 分区与代表规则](stage08-signals.md)适用于所有新批次。新代表可能改变条件协变量、窗口、候选基因与校正分母。旧结果只供对照。请勿把旧版 Stage08 与新版的下游混用。
 
 ## 精细定位输入与对照
 

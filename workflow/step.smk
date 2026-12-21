@@ -57,7 +57,7 @@ elif STEP == "s09":
     if M_SW["ldblockshow"]:
         products.append("ldblock/ldblock_manifest.tsv")
     if M_SW["conditional_lmm"]:
-        products.append("conditional/conditional_lmm_summary.tsv")
+        products.extend(["conditional/conditional_lmm_summary.tsv", "conditional/split_signal_conditional.tsv"])
     targets = expand(f"{T_S09}/{{product}}", trait=GWAS_TRAITS, product=products)
 
 elif STEP == "s10":

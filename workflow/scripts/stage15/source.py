@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from workflow.models import VERSION, analysis_tag, validate_models
+from workflow.models import V46_SOURCES, analysis_tag, validate_models
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 from workflow.scripts.stage12.delivery import (
@@ -23,8 +23,8 @@ from workflow.tables import table, source_labels, gene_labels
 def configuration(run):
     file = run/"config/config.yaml"
     cfg = yaml.safe_load(file.read_bytes())
-    if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", "4.5.0", VERSION):
-        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0 or current batch.")
+    if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", "4.5.0", *V46_SOURCES):
+        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0, 4.6.0 or current batch.")
     if (run.parent.name != "runs" or cfg["project_dir"] != str(run.parent.parent)
             or cfg["output_dir"] != str(run/"output") or file.is_symlink()):
         raise ValueError("Source paths disagree with the original batch")
@@ -183,7 +183,7 @@ class Batch:
                 raise ValueError(f"Stage12 source mismatch for {t}: {key}")
         if self.cfg["models"]["fast3_qtn"]:
             fit = read_json(base.parent/"Stage05_MultiLocus_GWAS/fast3_qtn/fast3_qtn_audit.json")
-            if self.cfg["pipeline_version"] == VERSION:
+            if self.cfg["pipeline_version"] in V46_SOURCES:
                 validate_evidence(fit)
                 if any(fit[k] != manifest.get("fast3_" + k) for k in ("evidence", "n_sig", "n_withheld_lod", "null_fit")):
                     raise ValueError(f"Fast3 admission counts differ for {t}")
@@ -194,7 +194,7 @@ class Batch:
                     or fit.get("calibration_rows", []) != manifest.get("fast3_calibration_rows", [])):
                 raise ValueError(f"Fast3 fit and delivery disagree for {t}")
         changes = dict(Fast3_Lost="NA", Fast3_Changed="NA", Fast3_Tier12_Affected="NA")
-        if self.cfg["pipeline_version"]==VERSION:
+        if self.cfg["pipeline_version"] in V46_SOURCES:
             self.fast3_regions[t], changes = read_sensitivity(consensus/"Fast3_Sensitivity.tsv", t, qtls)
         self.summaries[t] = dict(finemapping_counts(fine), **changes, **required["qtl_tier_counts"],
                                  N_Candidates=len(genes), **fast3_summary(manifest),

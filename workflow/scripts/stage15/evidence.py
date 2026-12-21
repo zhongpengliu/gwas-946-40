@@ -10,7 +10,7 @@ from workflow.scripts.stage13.candidate_review import FIELDS, unique
 from .annotations import short_symbol
 
 
-KNOWN_FIELDS = """Trait QTL_ID Evidence_Tier CHR Rep_SNP Rep_BP Min_P MSUID Known_Symbol RAPID
+KNOWN_FIELDS = """Trait QTL_ID Evidence_Tier CHR Rep_SNP Rep_BP Rep_P Rep_P_Model Min_P Min_P_SNP Min_P_Model MSUID Known_Symbol RAPID
 Start Stop Distance_kb Known_Traits Trait_Category_Match Known_Annotation_CN In_Selected_Candidates
 Max_PIP QK_Net_Contrast_P BH_Planned RiceData_URL""".split()
 EXTRA = """CHR Start End Strand Priority_Class QTL_Has_Known_Gene Nearby_Known_Genes
@@ -85,6 +85,7 @@ class Evidence:
                 if kg["Start"] and kg["Stop"]:
                     distance = max(0, kg["Start"]-bp, bp-kg["Stop"])/1000
                 record = {k: q[k] for k in ("Trait", "QTL_ID", "Evidence_Tier", "Rep_SNP", "Rep_BP", "Min_P")}
+                record.update({k: q.get(k, "NA") for k in ("Rep_P", "Rep_P_Model", "Min_P_SNP", "Min_P_Model")})
                 record.update({k: kg.get(k, "") for k in ("MSUID", "Known_Symbol", "RAPID", "Start", "Stop",
                                "Known_Traits", "Known_Annotation_CN", "RiceData_URL")}, CHR=q["CHR"], Distance_kb=distance,
                               Trait_Category_Match=category_match(atlas,t,kg),

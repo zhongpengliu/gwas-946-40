@@ -56,6 +56,81 @@ class ConsensusTests(unittest.TestCase):
         self.assertEqual(len(rows), n_qtl)
         return rows[0]
 
+    def test_weak_secondary_peak_has_its_own_interval_and_no_borrowed_support(self):
+        # The left SNP is nominated by a single-locus model and FarmCPU.
+        # An unrelated, smaller P from the right SNP must not bind both peaks.
+        (self.tmp / "geno.bed").write_bytes(b"\x6c\x1b\x01" + b"\xfc"*10 + bytes(5) + b"\xff"*5)
+        self.run_case(b="x\t1\t200000\t3e-10\trmvp_farmcpu\t9\n"
+                               "y\t1\t590000\t1e-20\tfast3_qtn\t15\n", n_qtl=2)
+        with (self.tmp / "master").open() as f:
+            left, right = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((left["Rep_SNP"],left["Evidence_Tier"],left["End"]), ("x","Tier 1","300000"))
+        self.assertEqual((right["Rep_SNP"],right["Evidence_Tier"],right["Start"]), ("y","Tier 3","490000"))
+        self.assertEqual((left["CampB_Models"],right["CampB_Models"]), ("rmvp_farmcpu","fast3_qtn"))
+        self.assertEqual((left["Parent_Start"],right["Parent_End"]), ("100000","690000"))
+        self.assertEqual(left["Parent_Rep_SNP"],"y")
+        self.assertEqual(left["Signal_Status"],"SPLIT_LOW_LD")
+        with (self.tmp / "win").open() as f:
+            w, = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((w["QTL_ID"],w["start"],w["end"]),(left["QTL_ID"],"100000","300000"))
+
+    def test_direct_agreement_selects_rep_without_assigning_it_another_snps_p(self):
+        # Inside one neighborhood, three leads agree at x while y has the smallest P.
+        (self.tmp / "geno.bim").write_text("1 x 0 200000 A T\n1 y 0 250000 A G\n")
+        a = GEMMA + GEMMA.replace("gemma_lmm", "emmax") + GEMMA.replace("gemma_lmm", "rmvp_mlm")
+        b = "y\t1\t250000\t1e-30\tfast3_qtn\t28\n"
+        q = self.run_case(a, b)
+        self.assertEqual((q["Rep_SNP"], q["Evidence_Tier"]), ("x", "Tier 1"))
+        self.assertEqual((q["Min_P_SNP"], q["Parent_Rep_SNP"]), ("y", "y"))
+        self.assertEqual((float(q["Rep_P"]), float(q["Min_P"])), (1e-10, 1e-30))
+        self.assertEqual((q["N_Linked_CampA_Bonf"], q["N_Linked_CampB"]), ("3", "0"))
+        self.assertEqual(self.run_case("".join(reversed(a.splitlines(True))), b), q)
+
+    def test_keep_parent_for_missing_ld_discordant_ld_bpea_and_fixed_regions(self):
+        self.phenotypes(4)
+        self.assertEqual(self.run_case()["Signal_Status"], "REVIEW_LD_DISAGREEMENT")
+        self.phenotypes()
+        bed = self.tmp / "geno.bed"
+        # Both variants pass individual QC but their joint calls are invariant.
+        x = bytes(2) + b"\x55"*2 + b"\xff"*6
+        y = b"\x55"*2 + bytes(2) + b"\xff"*6
+        bed.write_bytes(b"\x6c\x1b\x01" + x + y)
+        (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\nx\t8\t0.2\t0.25\ny\t8\t0.2\t0.25\n")
+        self.assertEqual(self.run_case()["Signal_Status"], "REVIEW_MISSING_LD")
+        (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\nx\t10\t0\t0.25\ny\t20\t0\t0.5\n")
+        bed.write_bytes(b"\x6c\x1b\x01" + b"\xfc"*10 + bytes(5) + b"\xff"*5)
+        (self.tmp / "bpea").write_text("CHR\tSTART\tEND\n1\t275000\t510000\n")
+        q = self.run_case(remmax=["--bpea", "bpea"])
+        self.assertEqual(q["Signal_Status"], "REVIEW_BPEA")
+        self.config["consensus"]["region_overrides"] = [
+            dict(chrom=1, start=100000, end=690000, rep_snp="y", id="pinned")]
+        q = self.run_case()
+        self.assertEqual((q["Signal_Status"], q["QTL_ID"], q["Rep_SNP"], q["Rep_BP"]),
+                         ("FIXED_OVERRIDE", "pinned", "y", "590000"))
+
+    def test_nonadjacent_ld_bridge_and_duplicate_votes(self):
+        # A distant tag z has the same genotype as x. y alone cannot cut x off from z.
+        (self.tmp / "geno.bim").write_text("1 x 0 200000 A T\n1 y 0 400000 A G\n1 z 0 590000 C G\n")
+        (self.tmp / "stats").write_text((self.tmp / "stats").read_text() + "z\t10\t0\t0.25\n")
+        (self.tmp / "geno.bed").write_bytes(b"\x6c\x1b\x01" + b"\xfc"*10 + bytes(5) + b"\xff"*5 + b"\xfc"*10)
+        b = "y\t1\t400000\t1e-22\tblink\t30\n" * 5 + "z\t1\t590000\t1e-8\trmvp_farmcpu\t7\n"
+        q = self.run_case(b=b)
+        self.assertEqual((q["Signal_Status"], q["Rep_SNP"]), ("KEEP_LINKED", "x"))
+        self.assertEqual(q["N_CampB"], "2")
+        # Missing PLINK comparisons cannot count as verified Tier 1 support.
+        self.assertEqual((q["Evidence_Tier"], q["N_Linked_CampB"]), ("Tier 2", "0"))
+
+    def test_clipped_neighbors_have_disjoint_windows_and_beds(self):
+        (self.tmp / "geno.bim").write_text("1 x 0 200000 A T\n1 y 0 350001 A G\n")
+        (self.tmp / "geno.bed").write_bytes(b"\x6c\x1b\x01" + b"\xfc"*10 + bytes(5) + b"\xff"*5)
+        a = GEMMA + "y\t1\t350001\t1e-9\tgemma_lmm\t5\n"
+        self.run_case(a=a, b="", n_qtl=2)
+        with (self.tmp / "win").open() as f:
+            left, right = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((left["end"], right["start"]), ("275000", "275001"))
+        self.assertEqual([line.split("\t")[1:3] for line in (self.tmp / "intervals").read_text().splitlines()],
+                         [["99999", "275000"], ["275000", "450001"]])
+
     def test_fast3_sensitivity_rebuilds_intervals_without_changing_the_main_result(self):
         fast = "y\t1\t590000\tNA\tfast3_qtn\t5\n"
         flags = ["--out-fast3-sensitivity", "compare"]
@@ -202,7 +277,8 @@ class ConsensusTests(unittest.TestCase):
                            check=True, cwd=self.tmp, stdout=subprocess.PIPE)
             (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\n"
                                             "x\t20\t0\t0.5\ny\t20\t0\t0.5\n")
-            q = self.run_case()
+            q = self.run_case(n_qtl=1 if linked else 2)
+            self.assertEqual(q["Signal_Status"], "KEEP_LINKED" if linked else "SPLIT_LOW_LD")
             self.assertEqual(q["Evidence_Tier"], tier)
             self.assertEqual(q["N_Linked_CampB"], str(int(linked)))
             self.assertNotIn("NA", q["Model_Lead_r2"])

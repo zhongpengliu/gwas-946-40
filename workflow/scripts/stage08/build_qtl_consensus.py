@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import check_consensus_input
 from workflow.tables import source_labels
 from workflow.scripts.stage08.sensitivity import write_fast3_sensitivity
+from workflow.scripts.stage08.local_signals import SIGNAL_FIELDS, choose_lead, hit_order, local_intervals
 from workflow.models import SINGLE_LOCUS as CAMP_A_MODELS, MULTI_LOCUS as CAMP_B_MODELS, remmax_fit
 
 
@@ -399,6 +400,12 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
             ov = next((o for o in ov_by_chr[ch] if not (en < int(o["start"]) or st > int(o["end"]))), None)
             merged.append({"CHR": ch, "Start": st, "End": en, "Override": ov})
 
+    if not 0 < samechr_r2_cut <= 1 or seed_pad < 0 or merge_gap < 0:
+        raise ValueError("Require 0 < samechr_high_ld_r2 <= 1 and nonnegative interval lengths")
+    eligible = camp_a_raw + camp_b_raw
+    merged = [signal for parent in merged for signal in local_intervals(
+        parent, all_hits, eligible, gt, seed_pad, samechr_r2_cut, bpea_ivs)]
+
     # Keep isolated significant QC failures visible as Tier 3. Rejected
     # rows inside a region are recorded separately, never bridging regions.
     rejected = defaultdict(list)
@@ -408,7 +415,10 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
     for snp, rows in rejected.items():
         ch, bp = bim_coords[snp]
         if not any(r["CHR"] == ch and r["Start"] <= bp <= r["End"] for r in merged):
-            merged.append(dict(CHR=ch, Start=bp, End=bp, Override=None, Rejected=rows))
+            merged.append(dict(CHR=ch, Start=bp, End=bp, Override=None, Rejected=rows,
+                               Parent_Start=bp, Parent_End=bp, Parent_Rep_SNP=snp,
+                               Signal_Index=1, Signal_Count=1, Signal_Status="QC_REJECTED",
+                               Max_Split_r2="NA", Max_Split_r2_Pheno="NA"))
 
     # Attach Camp A/B hits to intervals
     qtls = []
@@ -430,11 +440,16 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
         camp_a_min_p = min((h["P"] for h in in_a), default=None)
         primary_min_p = min((h["P"] for h in in_a if h["MODEL"] == primary_model), default=None)
 
-        cand_rep = sorted(in_a + in_b, key=lambda x: (x["P"] if x["P"] is not None else 1.0, -(x["STAT"] or 0.0)))
-        rep = cand_rep[0]
+        cand_rep = sorted(in_a + in_b, key=hit_order)
+        by_mod = {}
+        for h in cand_rep:
+            by_mod.setdefault(h["MODEL"], h)
+        rep = choose_lead(by_mod.values(), gt, min_lead_r2, primary_model)
         if m["Override"] and m["Override"].get("rep_snp"):
             rep_snp = m["Override"]["rep_snp"]
-            rep_bp = int(rep_snp.split("__")[1]) if "__" in rep_snp else rep["BP"]
+            if rep_snp not in bim_coords or bim_coords[rep_snp][0] != ch or not st <= bim_coords[rep_snp][1] <= en:
+                raise ValueError(f"Override representative {rep_snp} outside the requested interval or absent from BIM")
+            rep_bp = bim_coords[rep_snp][1]
             qtl_id = m["Override"]["id"]
         else:
             rep_snp = rep["SNP"]
@@ -443,10 +458,8 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
             seen_qids[base_qid] += 1
             qtl_id = base_qid if seen_qids[base_qid] == 1 else f"{base_qid}_{seen_qids[base_qid]}"
 
-        # Per-model lead SNPs inside QTL
-        by_mod = {}
-        for h in cand_rep:
-            by_mod.setdefault(h["MODEL"], h)
+        rep_hits = [h for h in cand_rep if h["SNP"] == rep_snp and h["P"] is not None]
+        min_hit = cand_rep[0]
         model_leads = "; ".join(f"{k}:{v['SNP']}" for k, v in sorted(by_mod.items()))
 
         qei_match = any(q["CHR"] == ch and (st - qei_pad) <= q["BP"] <= (en + qei_pad) for q in qei_hits)
@@ -463,8 +476,14 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
         counts = gt.get(rep_snp, {})
         qtls.append({
             **{key: counts.get(key, "NA") for key in COUNT_FIELDS},
+            **{key: m[key] for key in SIGNAL_FIELDS},
             "QTL_ID": qtl_id, "CHR": ch, "Start": st, "End": en, "Length_kb": round((en - st) / 1000.0, 1),
-            "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": rep["P"], "CampA_Min_P": camp_a_min_p,
+            "Rep_SNP": rep_snp, "Rep_BP": rep_bp, "Min_P": min_hit["P"], "CampA_Min_P": camp_a_min_p,
+            "Min_P_SNP": min_hit["SNP"] if min_hit["P"] is not None else "NA",
+            "Min_P_Model": min_hit["MODEL"] if min_hit["P"] is not None else "NA",
+            "Rep_P": f"{rep_hits[0]['P']:.8g}" if rep_hits else "NA",
+            "Rep_P_Model": rep_hits[0]["MODEL"] if rep_hits else "NA",
+            "Rep_Nominations": ",".join(sorted(k for k, v in by_mod.items() if v["SNP"] == rep_snp)) or "None",
             "StudyWide_Model": primary_model,
             "Primary_Model_Min_P": f"{primary_min_p:.8g}" if primary_min_p is not None else "NA",
             "Pass_StudyWide_Bonf": ("NA" if primary_min_p is None else
@@ -700,7 +719,8 @@ def main():
     qtls.sort(key=lambda q: (tier_ord[q["Evidence_Tier"]], -(q["N_CampA"] + q["N_CampB"]), q["Min_P"] if q["Min_P"] is not None else 1.0))
 
     env_cols = [f"MinP_{tr}" for tr in sorted(env_traits.keys())]
-    audit_cols = [*COUNT_FIELDS,
+    audit_cols = [*COUNT_FIELDS, *SIGNAL_FIELDS,
+        "Rep_P", "Rep_P_Model", "Min_P_SNP", "Min_P_Model", "Rep_Nominations",
         "REMMAX_Fit",
         "CampA_Bonf_Models", "CampA_Peff_Models",
         "Regional_Tier", "N_Linked_CampA_Bonf", "N_Linked_CampA_Peff", "N_Linked_CampB",

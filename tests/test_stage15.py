@@ -190,6 +190,11 @@ class Stage15(unittest.TestCase):
         self.assertEqual(peaks[0]["n_SNPs_1e5"], 2)
         self.assertEqual(peaks[1]["Status"], "NO_MARKER")
         self.assertEqual(peaks[1]["Plot_Tier_Key"], "Tier 3")
+        # The display flank must not cross a cut into the neighboring signal.
+        split = dict(q, Signal_Count="2", Signal_Index="1", Rep_P="2e-8", Min_P_SNP="a")
+        peaks, _ = overlay([split], opt, data, "gemma_lmm", panel, scan)
+        self.assertEqual(peaks[0]["Model_Peak_SNP"], "a")
+        self.assertEqual((peaks[0]["Rep_P"], peaks[0]["Min_P_SNP"]), ("2e-8", "a"))
 
     def test_thresholds_and_points_use_same_broken_scale(self):
         from workflow.scripts.stage15.peaks import Scale

@@ -2,7 +2,7 @@
 from collections import defaultdict
 import re
 
-from workflow.models import VERSION
+from workflow.models import V46_SOURCES
 from .genome import LENGTH
 
 
@@ -62,7 +62,7 @@ class VariantContext:
         base = batch.base(trait)
         self.panel = panel
         self.scored = Coverage(base/"Stage08_Consensus/tier12_all.bed")
-        self.index = batch.out/"Stage10_SnpEff_DB/panel" if batch.cfg["pipeline_version"] == VERSION else None
+        self.index = batch.out/"Stage10_SnpEff_DB/panel" if batch.cfg["pipeline_version"] in V46_SOURCES else None
         self.source = "PANEL" if self.index else "TIER12"
         self.by_gene = defaultdict(list)
         # Preserve the Stage11 convention of one record per gene / marker, HIGH first.

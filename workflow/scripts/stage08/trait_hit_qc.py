@@ -63,6 +63,7 @@ def count_variants(args, offsets, m, vstats, minimum):
             maf = (2 * minor + c[2]) / (2 * called) if called else "NA"
             values = [len(obs), called, c[0], c[2], c[3], minor, maf, c[1] / len(obs)]
             info = dict(zip(COUNT_FIELDS, values))
+            info["panel_calls"] = bytes(calls)
             info["observed_calls"] = observed
             info["GT_QC"] = "PASS"
             if snp not in vstats:

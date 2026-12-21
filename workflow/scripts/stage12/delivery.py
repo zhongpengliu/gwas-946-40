@@ -7,7 +7,7 @@ from pathlib import Path
 import yaml
 
 from workflow.tables import table
-from workflow.models import MAGMA_MIN_N, SINGLE_LOCUS, VERSION, Z_LD_LIMIT, analysis_tag, validate_models
+from workflow.models import MAGMA_MIN_N, SINGLE_LOCUS, VERSION, V46_SOURCES, Z_LD_LIMIT, analysis_tag, validate_models
 
 GATE = "Lambda_Gate(0.85-1.15)"
 TIERS = ("Tier 1", "Tier 2", "Tier 3")
@@ -49,7 +49,7 @@ def manifest_identity(cfg, path, digest):
         "susie_coverage": cfg["finemapping"]["coverage"],
         "susie_input": cfg["finemapping"]["input_mode"],
         **({"susie_solver": cfg["finemapping"].get("solver","profile")}
-           if cfg.get("pipeline_version", VERSION) == VERSION else {}),
+           if cfg.get("pipeline_version", VERSION) in V46_SOURCES else {}),
         "enabled_models": sorted(name for name, enabled in cfg["models"].items() if enabled),
         "susie_source_model": cfg["finemapping"]["susie_source_model"],
         "study_wide_n_traits": consensus.get("study_wide_n_traits", len(traits)),

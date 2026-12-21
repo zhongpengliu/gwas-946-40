@@ -366,7 +366,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
             self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])
-            self.assertEqual(mf["pipeline_version"], "4.6.0")
+            self.assertEqual(mf["pipeline_version"], "4.6.0-rc.2")
             self.assertEqual(mf["fast3_result"], "NO_QTN")
             self.assertEqual(mf["single_locus_qc"]["gemma_lmm"]["N_Invalid"], 5)
             self.assertEqual(mf["n_top_genes"], 1)

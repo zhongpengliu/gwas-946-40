@@ -88,6 +88,51 @@ class CompleteCaseTest(unittest.TestCase):
         path.write_text("SNP\tCHR\tBP\tP\tMODEL\nx\t1\t10\t0\tgemma_lmm\ny\t1\t20\t0.8\tgemma_lmm\n")
         self.assertEqual(cond.load_gemma_baseline(path, qtls, 0)["q"], ("x", 1e-300))
 
+    def test_reciprocal_checks_report_the_exact_other_lead_not_the_local_minimum(self):
+        import csv
+        from workflow.scripts.stage09.split_checks import split_pairs, write_split
+        left = dict(CHR="1", QTL_ID="left", Start="1", End="20", Rep_SNP="lead", Rep_BP="10",
+                    Evidence_Tier="Tier 1", Parent_Start="1", Parent_End="50", Signal_Count="2",
+                    Signal_Index="1", Signal_Status="SPLIT_LOW_LD")
+        right = dict(left, QTL_ID="right", Start="21", End="50", Rep_SNP="weak", Rep_BP="30",
+                     Evidence_Tier="Tier 3", Signal_Index="2")
+        peers = split_pairs([right, left], {"Tier 1", "Tier 2"})
+        self.assertEqual(peers, {"left":[right], "right":[left]})
+        self.assertFalse(split_pairs([left, right], {"Tier 2"}))
+        with self.assertRaises(ValueError):
+            split_pairs([left], {"Tier 1"})
+        with self.assertRaises(ValueError):
+            split_pairs([left, dict(right, Start="20")], {"Tier 1"})
+        base = self.tmp / "baseline.tsv"
+        base.write_text("SNP\tCHR\tBP\tP\tMODEL\nlead\t1\t10\t0.03\tgemma_lmm\n"
+                        "strong\t1\t20\t1e-8\tgemma_lmm\nweak\t1\t30\t0.4\tgemma_lmm\n")
+        reference = {"lead":None, "weak":None}
+        cond.load_gemma_baseline(base, [left, right], 500000, reference)
+        self.assertEqual(reference, {"lead":0.03, "weak":0.4})
+        label, prefix = self.tmp / "cond", self.tmp / "win"
+        prefix.with_suffix(".bim").write_text("1 lead 0 10 A C\n1 strong 0 20 A C\n1 weak 0 30 G C\n")
+        label.with_suffix(".log.txt").write_text("number of total SNPs/var = 3\nnumber of analyzed SNPs/var = 3\n"
+                                                  "number of analyzed individuals = 20\n")
+        label.with_suffix(".assoc.txt").write_text("chr\trs\tps\tallele1\tallele0\tp_wald\n1\tlead\t10\tA\tC\t-nan\n"
+                                                   "1\tstrong\t20\tC\tA\t0\n1\tweak\t30\tG\tC\t0.8\n")
+        values = {"weak":None}
+        cond.parse_gemma_assoc(label, prefix, 20, "lead", 1, 50, values)
+        report = self.tmp/"split.tsv"
+        write_split(report, [left, right], peers, reference, {"left":values, "right":{}}, 20)
+        with report.open() as f:
+            a, b = csv.DictReader(f, delimiter="\t")
+        self.assertEqual((a["Condition_SNP"], a["Target_SNP"], a["Status"]), ("lead","weak","OK"))
+        self.assertEqual((float(a["GEMMA_P"]), float(a["Conditional_P"])), (0.4, 0.8))
+        self.assertEqual((b["Condition_SNP"], b["Conditional_P"], b["Status"]), ("weak","NA","NOT_ESTIMABLE"))
+
+        from workflow.scripts.stage09.split_checks import read_split
+        self.assertEqual(read_split(report, [left, right], {"Tier 1"}, 20), [a, b])
+        with self.assertRaises(ValueError):
+            read_split(report, [left, right], {"Tier 1"}, 18)
+        report.write_text(report.read_text().replace("weak", "wrong"))
+        with self.assertRaises(ValueError):
+            read_split(report, [left, right], {"Tier 1"}, 20)
+
     def test_conditional_baseline_is_always_gemma(self):
         path = self.tmp / "baseline.tsv"
         qtls = [dict(CHR="1", QTL_ID="q", Start=1, End=50)]

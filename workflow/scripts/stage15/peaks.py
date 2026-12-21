@@ -9,7 +9,7 @@ from .genome import SPAN
 
 PEAK_FIELDS = """Trait Model QTL_ID Evidence_Tier Plot_Tier_Key QC_Flag CHR Start End Rep_SNP Rep_BP
 Status Model_Peak_SNP Model_Peak_BP Model_Peak_GX Model_Peak_P Model_Peak_mlogP n_SNPs_1e5
-Master_Min_P N_CampA N_CampB Matched_Known_Gene All_Known_Genes_50kb TierA_Genes Top_Prioritized_Genes""".split()
+Master_Min_P Rep_P Rep_P_Model Min_P_SNP Min_P_Model Signal_Index Signal_Count Signal_Status N_CampA N_CampB Matched_Known_Gene All_Known_Genes_50kb TierA_Genes Top_Prioritized_Genes""".split()
 WARN = "Tier 3_InterChrLD"
 KEYS = ("Tier 1", "Tier 2", "Tier 3", WARN)
 
@@ -50,7 +50,8 @@ def overlay(qtls, opts, atlas, model, panel, scan):
         key = tier_key(q)
         c, left, right = int(q["CHR"]), int(q["Start"]), int(q["End"])
         panel.index(q["Rep_SNP"], c, q["Rep_BP"])
-        ix = panel.region(c, left-10_000, right+10_000)
+        i, n = int(q.get("Signal_Index", 1)), int(q.get("Signal_Count", 1))
+        ix = panel.region(c, left-10_000 if i == 1 else left, right+10_000 if i == n else right)
         ix = ix[np.isfinite(scan.p[ix])]
         r = {k: q.get(k, "NA") for k in PEAK_FIELDS}
         r.update(Model=model, Plot_Tier_Key=key, Master_Min_P=q["Min_P"],

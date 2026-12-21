@@ -6,6 +6,7 @@ from urllib.parse import quote
 from workflow.models import VERSION
 from workflow.tables import table
 from workflow.scripts.stage13.candidate_review import COVERAGE
+from workflow.scripts.stage09.split_checks import FIELDS as SPLIT_FIELDS, read_split
 from .evidence import CANDIDATE_FIELDS, KNOWN_FIELDS
 from .population import EFFECT_COLUMNS, REGION_COLUMNS
 from .peaks import PEAK_FIELDS
@@ -73,6 +74,15 @@ def supplement(batch, opts, qc_rows, known, candidates, effects, freq, top, fold
         ("Candidates", CANDIDATE_FIELDS, candidates), ("Shared_Regions", REGION_COLUMNS, regions)])
     selected = [r for r in batch.master if r["Trait"] in opts.traits]
     write_tsv(folder/"Consensus_All_Tiers.tsv", batch.master_fields, selected)
+    if batch.cfg["pipeline_version"] == VERSION and batch.cfg["models"]["conditional_lmm"]:
+        comparisons = []
+        tiers = batch.cfg["finemapping"].get("conditional_tiers", ["Tier 1", "Tier 2"])
+        for t in opts.traits:
+            path = batch.base(t)/"Stage09_FineMapping_Audit/conditional/split_signal_conditional.tsv"
+            local = [r for r in selected if r["Trait"] == t]
+            rows = read_split(path, local, tiers, batch.values[t].count())
+            comparisons.extend(dict(Trait=t, **r) for r in rows)
+        write_tsv(folder/"Split_Signal_Conditional.tsv", ["Trait", *SPLIT_FIELDS], comparisons)
 
 
 def methods(batch, atlas, qc_rows):
@@ -108,6 +118,28 @@ def methods(batch, atlas, qc_rows):
                if batch.mode == "matched" else "此对照批次使用 Wald z 和未调整的 LD，精细定位对输入方式可能敏感。")
     fine_en = ("Fine mapping used matched scores and LD after adjusting both phenotypes and genotypes under the same GEMMA null model."
                if batch.mode == "matched" else "This comparison batch paired Wald z statistics with unadjusted LD. Posterior estimates may be sensitive to that choice.")
+    split_cn = split_en = ""
+    sides_cn, sides_en = "左右各扩展 10 kb", "extended by 10 kb on each side"
+    if batch.cfg["pipeline_version"] == VERSION:
+        cc = batch.cfg["consensus"]
+        pad, gap = cc["seed_pad_bp"], cc["merge_gap_bp"]
+        ld, vote = cc.get("samechr_high_ld_r2", 0.30), cc["tier1_min_lead_r2"]
+        split_cn = (f"种子位点向两侧各扩展 {pad:,} bp，合并间距不超过 {gap:,} bp 的区间。"
+                    f"相邻种子相隔超过 {pad:,} bp 时，只有跨界所有种子对在全体与有表型材料中的 r² 均可计算且小于 {ld} 才能拆分。"
+                    f"保留指定区间与跨界的 BPEA 区间。每个模型各提名一个主峰，优先选与最多模型主峰直接连锁（全体 r² ≥ {vote}）的代表。"
+                    f"并列时依次比较相同位点提名数、主模型 {cc['study_wide_primary_model']}、P 值和统计量。"
+                    "固定代表优先。Rep_P 只属于代表位点，Min_P 是本区间最小值。局部信号不能证明存在独立因果变异。")
+        split_en = (f"Seeds were padded by {pad:,} bp on each side and intervals up to {gap:,} bp apart were merged. "
+                    f"Gaps between seeds greater than {pad:,} bp were split only when every cross-gap seed pair had "
+                    f"measurable r² below {ld} in both the panel and phenotyped subset. Fixed regions and crossing BPEA "
+                    f"intervals were preserved. Unless fixed, the representative maximized direct agreement (panel r² ≥ {vote}) "
+                    "among one lead per model. Exact nominations, the primary model, P and test statistic broke ties. "
+                    "Rep_P is marker-specific and Min_P is the interval minimum. Separation does not establish independent causes.")
+        if batch.cfg["models"]["conditional_lmm"]:
+            split_cn += "含条件分析目标的拆分区间另做双向 GEMMA 复核，比较另一侧同一代表位点的条件前后 P 值，仅供诊断。"
+            split_en += " For split parents with an eligible child, reciprocal GEMMA checks compared the same target marker before and after conditioning, for diagnosis only."
+        sides_cn = "向外各扩展 10 kb，拆分的内侧边界不扩展"
+        sides_en = "extended by 10 kb on each side except at internal split boundaries"
     return f"""# 材料与方法初稿 / Methods draft
 
 {batch.run.name} · v{batch.cfg['pipeline_version']} → Stage15 v{VERSION} · {batch.tag}
@@ -118,19 +150,19 @@ def methods(batch, atlas, qc_rows):
 
 本次选用 {len(qc_rows)} 个表型列，原批次有 {len(batch.names)} 列。样本面板经质控后包含 {qc['n_samples']:,} 份材料和 {qc['n_snps_M']:,} 个 SNP。各表型的有效人数为 {samples}。各模型实际检验位点数、基因组膨胀因子、警告和遗传力状态见表 S1。分析配置使用 {pc} 个主成分。各软件实际启用情况以本批记录为准。{note_cn}
 
-曼哈顿图的主模型为 {model}。Bonferroni 阈值为 {qc['bonf_p']:.9g}，按 {qc['m_eff']:,} 个有效检验计算的参考线为 {qc['p_eff']:.9g}。主图沿用 Stage08 的分级，在每个区间左右各扩展 10 kb，分别选取对应模型中 P 值最小的位点。已知基因文字考虑区间两侧各 50 kb，表 S2 要求区间重叠或该基因列入本区间的 Stage11 表。邻近关系不证明因果。背景点在 −log₁₀(P) 低于 3.5 时按显示网格去重，统计量和高峰使用全部有效记录。
+曼哈顿图的主模型为 {model}。Bonferroni 阈值为 {qc['bonf_p']:.9g}，按 {qc['m_eff']:,} 个有效检验计算的参考线为 {qc['p_eff']:.9g}。主图沿用 Stage08 的分级，在每个区间{sides_cn}，分别选取对应模型中 P 值最小的位点。已知基因文字考虑区间两侧各 50 kb，表 S2 要求区间重叠或该基因列入本区间的 Stage11 表。邻近关系不证明因果。背景点在 −log₁₀(P) 低于 3.5 时按显示网格去重，统计量和高峰使用全部有效记录。
 
-{fine_cn} 仅使用收敛窗口的后验值。图中的 LD 为面板内两个位点同时有分型的材料上计算的剂量相关系数平方。单倍型图使用 Stage11 的分组均值与标准误，Q+K 检验和多重校正沿用 Stage13 交付。只画部分性状时保留原检验范围。BH_Planned 缺失时不能声称通过计划范围校正。
+{split_cn}\n\n{fine_cn} 仅使用收敛窗口的后验值。图中的 LD 为面板内两个位点同时有分型的材料上计算的剂量相关系数平方。单倍型图使用 Stage11 的分组均值与标准误，Q+K 检验和多重校正沿用 Stage13 交付。只画部分性状时保留原检验范围。BH_Planned 缺失时不能声称通过计划范围校正。
 
-共享区间由同一染色体间隔不超过 100 kb 的一级和二级区间合并，至少涉及两个性状。选择最小 Min_P 对应的代表位点，以 BIM A1 为效应等位基因。共享区域内涉及的性状检验数用于 Bonferroni 校正。共享和同向只描述当前样本。表型相关性使用成对完整记录。高低极端组、分层秩和检验、分化、剂量评分及可选标记比较均为探索性结果。
+共享区间由同一染色体间隔不超过 100 kb 的一级和二级区间合并，至少涉及两个性状。选取 Min_P 最小的区间，用该区间的代表位点作锚点，以 BIM A1 为效应等位基因。共享区域内涉及的性状检验数用于 Bonferroni 校正。共享和同向只描述当前样本。表型相关性使用成对完整记录。高低极端组、分层秩和检验、分化、剂量评分及可选标记比较均为探索性结果。
 
 累加评分在同一条染色体上选相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证仅复核方向与斜率，位点发现使用了整组材料。未指定方向时按表型升高计分，排名只用于描述。组合计数只使用完整分型。表 S5 要求籼、粳各至少 20 份有分型的材料。
 
 ## Analysis and visualization
 
-The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNPs. Observations per selected trait were {samples}. The configuration specified {pc} principal components. Model-specific marker counts and QC are reported in S1. {note_en} The primary display uses {model}, with Bonferroni and effective-test reference P values of {qc['bonf_p']:.9g} and {qc['p_eff']:.9g}. Each symbol indicates the minimum model P value within a consensus interval extended by 10 kb on each side. Only the display background below −log₁₀(P) of 3.5 was thinned. Gene labels use a 50 kb flank. Table S2 requires interval overlap or Stage11 membership.
+The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNPs. Observations per selected trait were {samples}. The configuration specified {pc} principal components. Model-specific marker counts and QC are reported in S1. {note_en} The primary display uses {model}, with Bonferroni and effective-test reference P values of {qc['bonf_p']:.9g} and {qc['p_eff']:.9g}. Each symbol indicates the minimum model P value within a consensus interval {sides_en}. Only the display background below −log₁₀(P) of 3.5 was thinned. Gene labels use a 50 kb flank. Table S2 requires interval overlap or Stage11 membership.
 
-{fine_en} Only converged window posteriors were used. Local LD is squared dosage correlation using pairwise-complete panel genotypes. Haplotype panels show group means and standard errors. Q+K tests and the study-wide candidate correction retain the original Stage13 family. A missing BH_Planned value provides no study-level conclusion.
+{split_en}\n\n{fine_en} Only converged window posteriors were used. Local LD is squared dosage correlation using pairwise-complete panel genotypes. Haplotype panels show group means and standard errors. Q+K tests and the study-wide candidate correction retain the original Stage13 family. A missing BH_Planned value provides no study-level conclusion.
 
 Tier 1/2 intervals separated by at most 100 kb on a chromosome were merged and retained if shared across traits. The representative of the lowest Min_P interval was used as the anchor. rMVP MLM effects are reported relative to BIM A1 with Bonferroni correction over planned region–trait comparisons. Phenotype correlations use pairwise-complete observations. Shared signals cannot distinguish linkage from pleiotropy.
 
