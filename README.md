@@ -1,16 +1,16 @@
-# 水稻定量性状 GWAS · v4.7.0
+# 水稻定量性状 GWAS · v4.8.0
 
-**[本版改动与验收方法](docs/release-4.7.0.md)**　保留 v4.6.0-rc.2 的正式统计方法和并行策略。新增表型复核、单倍型缺失与深度对照、Fast3 尺度诊断、跨染色体 LD 补充检查、模型敏感性和中英文方法说明。诊断结果不回写正式发现、候选排名或校正值。
+**[本版改动与验收方法](docs/release-4.8.0.md)**　BLINK Kansas 和 MLMM 共用按基因型剪枝的高密度面板。默认多位点组合还包括全密度 rMVP FarmCPU 和稀疏面板 BLUPmrMLM。Fast3 默认关闭，可另建对照批次启用。保留 v4.7.0 的单标记模型、分级规则、配套精细定位、单倍型检验、跨批校正与并行策略。模型和面板改变后，请按基因组区间核对新旧候选。
 
 **[Stage08 局部信号与代表位点](docs/stage08-signals.md)**　保留物理合并区间。跨界的种子位点在全体与有表型材料中都呈低连锁时，分开选代表并独立分级。Stage09 提供双向条件复核。请使用新批次，保留已有分析。
 
 在已部署的崖州湾账号下，复用同一套水稻基因型时，只需准备一张新表型表和一个未用过的批次名。默认采用 926 份材料的独立面板。每次只执行指定阶段，完成后停止。
 
-**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0、v4.5.0、v4.6.0 和 v4.6.0-rc.2 批次。旧批次没有记录的诊断不作推断。已有的 Stage13 继续负责候选检验校正。
+**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0、v4.5.0、v4.6.0、v4.6.0-rc.2 和 v4.7.0 批次。旧批次没有记录的诊断不作推断。已有的 Stage13 继续负责候选检验校正。
 
 默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.6.0.md#分阶段并行策略)。
 
-**Fast3 默认逐轮核对空模型，再按染色体分块校准。** 保留更新前的方差分量，核对 AI-REML 收敛后使用有测值材料中可估计的标记汇总方差比。发生 HE 回退时保留扫描，命中仅供诊断。Stage08 另算一份去除 Fast3 后的区间对照，Stage12 与 Stage15 分开显示预估提示和正式校准诊断。
+**仅启用 Fast3 时执行下述检查。** 保留更新前的方差分量，核对 AI-REML 收敛后使用有测值材料中可估计的标记汇总方差比。发生 HE 回退时保留扫描，命中仅供诊断。Stage08 另算一份去除 Fast3 后的区间对照，Stage12 与 Stage15 分开显示预估提示和正式校准诊断。
 
 **精细定位默认使用配套计算和一维方差求解。** Stage09 按同一 GEMMA 零模型调整表型与分型，在相同样本上计算输入统计量和 LD。默认要求每个效应的概率、边际 PIP 和缩放后的方差分量连续三轮变化均小于 10⁻⁷。它会影响可信集、基因排序和后续候选校正。新批次不要沿用其他输入方式生成的候选名单或校正值。
 
@@ -36,7 +36,7 @@ python3 gwas.py audit ~/data/raw.tsv raw_review --traits Height_SiteA Height_Sit
 ```
 
 ```bash
-cd ~/population_snp/rice_gwas_v4_7_0
+cd ~/population_snp/rice_gwas_v4_8_0
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -52,7 +52,7 @@ cd ~/population_snp/rice_gwas_v4_7_0
 | 启用 BPEA 或明确关闭 | `--bpea` 或 `--no-bpea`，省略时采用站点设置 |
 | MAGMA 串行对照 | `--magma-mode serial`，仅影响 Stage07。默认 `chromosome` |
 | GEMMA 串行对照 | `--gemma-mode serial`，仅改变 Stage04 的扫描方式。默认 `chromosome` |
-| Fast3 对照 | `--fast3-calibration original` 沿用原生空模型与抽样，仅作历史对照。默认 `full` 逐轮复核方差并使用全部可估计标记 |
+| Fast3 对照 | `--fast3-qtn` 在本版多位点组合上额外启用 Fast3，默认 `full`。原生历史对照需同时使用 `--fast3-qtn --fast3-calibration original`。若需复现旧结果请使用对应旧版与原配置 |
 | 方差求解对照 | `--finemap-solver original` 用原 SuSiE-inf 方差求解。默认 `profile`。选择矩估计时使用 `original` |
 | 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
 | 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
@@ -99,7 +99,7 @@ sbatch slurm/stage.sbatch height_01 04
 | 02 | `Stage02_Phenotype/traits.clean.tsv` 和表型审计 | 01 或外部面板 |
 | 03 | 亲缘矩阵、PC、亚群、LD 衰减与局部 LD 图 | 01，复用面板时跳过 |
 | 04 | 单位点 GWAS、λ、QQ 图和曼哈顿图 | 01–03 |
-| 05 | 多位点模型和 BLINK Kansas 来源记录 | 04 |
+| 05 | 多位点模型、复用面板时生成本批高密度子集，核对 BLINK Kansas 和 MLMM extBIC | 04 |
 | 06 | REMMAX 和可选 BPEA | 04 |
 | 07 | MAGMA 基因水平统计 | 04 |
 | 08 | 各性状共识区间、分级、QC 和 `Fast3_Sensitivity.tsv` | 04–06 |
@@ -160,6 +160,12 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage10 的 `ricepilaf_boundary_ties.tsv` 列出评分截断处全部同分基因。总分相同时按基因 ID 升序，固定取前 N。该次序没有生物学优先含义。
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
+- Stage12 汇总和 Stage15 表 S1 的 `HD_SNPs`、`HD_Bonferroni` 报告实际剪枝标记数和阈值。分别核对 `BLINK_N_Sig`、`MLMM_N_Selected`、`MLMM_N_Passing_P` 和 `MLMM_N_Sig`。最后一项只取后两类标记的交集。若 `MLMM_Optimum_At_Limit` 为真，应检查搜索上限对解释的影响。
+
+### 可选 Fast3 对照
+
+默认关闭时，Fast3 的移除对照不提供额外证据。以下各项仅供启用 Fast3 的批次核对。
+
 - Stage05 为 Fast3 QTN 准备表型时减去实测均值并保留缺失位置。均值见本批 `log/stage05/s05_fast3_qtn_性状名.log`。若样本方差不超过 0.1，Fast3VmrMLM 3.0 会自行做秩逆正态变换，审计和报告标记 `RANK_INT`。该模型的效应请按变换后的尺度解释。
 - Fast3 默认用原生串行内核分块并行初筛，在全基因组范围一次选点。原生初筛的缺失率上限为 15%。用 Stage12 汇总或 Stage15 表 S1 的 `Fast3_Screen_Total`、`Fast3_Screen_Tested`、`Fast3_Screen_Filtered` 核对扫描总数、有效数和过滤数。原始 CSV 保留过滤行，绘图只用有效 P 值。`--fast3-calibration original` 用于复查历史结果，保留了软件原有的并行扫描差异。
 - 在 `Fast3_Null`、`Fast3_AI_Rounds` 和 `Fast3_AI_Change` 核对空模型。`AI_CHECKED` 表示单独保存前一轮数值后，按原准则完成收敛检查。原生更新可同时改变旧值，导致过早停止。每次更新明细见 Fast3 原始结果子目录里的 `null_fit.tsv`。`HE_NATIVE` 和 `HE_AFTER_AI` 均只供诊断。`NATIVE_CONTROL` 只用于另建批次对照，可能受原生提前停止影响。
@@ -181,4 +187,4 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[站点准备](docs/portable-linux.md)和[版本说明](docs/release-4.7.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。
+[站点准备](docs/portable-linux.md)和[版本说明](docs/release-4.8.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。

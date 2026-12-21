@@ -21,9 +21,12 @@ rule s12_backfill_and_manifest:
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
         ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
-        qc_json = f"{S01_OUT}/qc_metrics.json",
+        qc_json = SCAN_QC,
         pheno_json = f"{S02_OUT}/phenotype_audit.json",
         remmax_audit = f"{T_S06}/remmax/remmax_audit.json" if M_SW["remmax"] else [],
+        gapit_contract = f"{PROJ}/workflow/gapit.py",
+        blink_audit = f"{T_S05}/blink/blink_audit.json" if M_SW["blink"] else [],
+        mlmm_audit = f"{T_S05}/mlmm/mlmm_audit.json" if M_SW["mlmm"] else [],
         fast3_audit = f"{T_S05}/fast3_qtn/fast3_qtn_audit.json" if M_SW["fast3_qtn"] else [],
         blup_audit = f"{T_S05}/blupmrllm/blupmrllm_audit.json" if M_SW["blupmrllm"] else [],
         lambda_qc = f"{S04_OUT}/gwas_lambda_qc.tsv",
@@ -56,6 +59,7 @@ rule s12_backfill_and_manifest:
             --config {input.config_file} --master-qtl {input.master_qtl} \
             --windows {input.windows:q} --susie-summary {input.susie_summary:q} \
             --top-genes {input.top_genes} --strat-haps {input.strat_haps} \
+            --blink-audit "{input.blink_audit}" --mlmm-audit "{input.mlmm_audit}" \
             --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
             --remmax-audit "{input.remmax_audit}" --fast3-audit "{input.fast3_audit}" \
             --blup-audit "{input.blup_audit}" --ricepilaf-ties {input.ties:q} \

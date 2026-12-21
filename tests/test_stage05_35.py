@@ -20,7 +20,7 @@ class MultiLocusAdapters(unittest.TestCase):
         self.work = Path(temp.name)
         (self.work / "panel.bim").write_text("1 x 0 100 A T\n1 y 0 200 G A\n")
         (self.work / "qc.json").write_text(json.dumps({
-            "bonf_p": 0.025, "bonf_alpha": 0.05, "n_snps_M": 2, "panel30k_snps": 2,
+            "bonf_p": 0.025, "bonf_alpha": 0.05, "n_snps_M": 2, "panel30k_snps": 1, "panel_hd_snps": 2,
         }))
 
     def adapter(self, model, *options, reject=False):
@@ -368,7 +368,7 @@ class MultiLocusAdapters(unittest.TestCase):
         raw.write_text("SNP,Chromosome,Position,P.value\nx,1,100,0.04\n")
         rows, audit = self.adapter("blink", *options)
         self.assertEqual(rows, [])
-        self.assertEqual(audit["bonf_30k"], 0.025)
+        self.assertEqual(audit["bonf_hd"], 0.025)
         self.assertEqual(audit["n_valid"], 1)
         (self.work / "GAPIT.Association.GWAS_Results.BLINK.T(NYC).csv").write_text(raw.read_text())
         rows, audit = self.adapter("blink", *options)

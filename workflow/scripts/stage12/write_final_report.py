@@ -67,6 +67,16 @@ def fit_summary(manifest):
         if model == "REMMAX" and status != "DISABLED":
             message += f"原始筛选报告 {manifest['remmax_reported_pairs']} 对标记。"
         messages.append(message + "\n")
+    scans = manifest.get("gapit", {})
+    for name, fit in scans.items():
+        messages.append(f"- {name.upper()} 分析 {fit['n_panel']:,} 个高密度标记，P 阈值 {fit['bonf_hd']:.9g}，"
+                        f"{fit['n_sig']} 个位点送入共识复核。\n")
+    if "mlmm" in scans:
+        fit = scans["mlmm"]
+        messages.append(f"- MLMM 最小 extBIC 在 {fit['best_step']}，入选 {fit['n_selected']} 个，"
+                        f"全表过线 {fit['n_passing_p']} 个。只计二者交集。\n")
+        if fit["optimum_at_limit"]:
+            messages.append("- MLMM 最优模型触及前向搜索上限，请核查模型选择稳定性。\n")
     if "DISABLED" not in manifest["fast3_fit_notes"]:
         messages.append("- 写入 Fast3 QTN 表型文件时已减去实测均值，保留缺失位置。\n")
         messages.append("- Fast3 的初筛 P 值用于筛选。LOD 命中未作全基因组多重检验校正，需要独立证据。去掉 Fast3 后重新合并的结果见 Stage08_Consensus/Fast3_Sensitivity.tsv。\n")

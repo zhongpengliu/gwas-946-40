@@ -5,7 +5,8 @@ from pathlib import Path
 
 import yaml
 
-from workflow.models import VERSION, V46_SOURCES, analysis_tag, validate_models
+from workflow.gapit import collect_audits, summary as gapit_summary
+from workflow.models import VERSION, REVIEW_SOURCES, V46_SOURCES, scan_qc_path, analysis_tag, validate_models
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 from workflow.scripts.stage12.delivery import (
@@ -24,7 +25,7 @@ def configuration(run):
     file = run/"config/config.yaml"
     cfg = yaml.safe_load(file.read_bytes())
     if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", "4.5.0", *V46_SOURCES):
-        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0, 4.6.0, 4.6.0-rc.2 or current batch.")
+        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0, 4.6.0, 4.6.0-rc.2, 4.7.0 or current batch.")
     if (run.parent.name != "runs" or cfg["project_dir"] != str(run.parent.parent)
             or cfg["output_dir"] != str(run/"output") or file.is_symlink()):
         raise ValueError("Source paths disagree with the original batch")
@@ -110,7 +111,7 @@ class Batch:
         self.tag = analysis_tag(cfg)
         self.panel = Path(cfg.get("panel_dir", self.out))
         self.prefix = self.panel/"Stage01_GenotypeQC"/(cfg["prefix"] + ".final_clean")
-        self.qc = read_json(self.panel/"Stage01_GenotypeQC/qc_metrics.json")
+        self.qc = read_json(scan_qc_path(cfg))
         self.phe = self.out/"Stage02_Phenotype"
         self.audit = read_json(self.phe/"phenotype_audit.json")
         self.scans = read_single_locus(self.out/"Stage04_SingleLocus_LMM/gwas_lambda_qc.tsv",
@@ -142,7 +143,7 @@ class Batch:
         self.audit_fields, self.robust = read_audit(self.out/f"AllTraits_Tier_Robustness.{self.tag}.tsv")
         verify_sensitivity(self.out, self.tag, self.robust, workers)
         self.reviews = None
-        if cfg["pipeline_version"]==VERSION:
+        if cfg["pipeline_version"] in REVIEW_SOURCES:
             from .reviews import read_reviews
             self.reviews = read_reviews(self)
 
@@ -182,6 +183,11 @@ class Batch:
         required = dict(self.identity, **delivery_counts(qtls, genes), trait=t, qc_metrics=self.qc,
                         env_versions=preflight, phenotype_audit=self.audit,
                         single_locus_qc=self.scans[t], finemapping_qc=fine)
+        if self.cfg["pipeline_version"] == VERSION:
+            root = base.parent / "Stage05_MultiLocus_GWAS"
+            audits = {m: root / m / f"{m}_audit.json" if self.cfg["models"][m] else None
+                      for m in ("blink","mlmm")}
+            required["gapit"] = collect_audits(self.cfg, t, self.qc, audits)
         for key, value in required.items():
             if key not in manifest or manifest[key] != value:
                 raise ValueError(f"Stage12 source mismatch for {t}: {key}")
@@ -206,4 +212,6 @@ class Batch:
                                  SuSiE_Boundary_Ties=sum(len(w.get("boundary_ties", [])) for w in fine),
                                  REMMAX=manifest["remmax_variance_fit"], BLUP=manifest["blup_variance_fit"],
                                  RicePilaf_Ties=len(manifest["ricepilaf_boundary_ties"]))
+        if "gapit" in required:
+            self.summaries[t].update(gapit_summary(required["gapit"]))
         return [dict(Trait=t, **r) for r in delivered]

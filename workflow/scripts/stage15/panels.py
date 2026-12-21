@@ -12,7 +12,7 @@ from .combinations import stack_axis
 from .materials import material_calls, score_axis
 from .population import correlations
 from .style import (INK, LIGHT, MODEL, PURPLE, RED, SLATE, TEAL, boxes, display_p, empty,
-                    fit_line, plt, save, title, write_tsv)
+                    fit_line, plt, save, title)
 from .transcripts import draw_transcripts
 from .variant_context import VariantContext
 from .workbook import workbook

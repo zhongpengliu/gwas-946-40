@@ -127,7 +127,7 @@ class WorkflowControllerTest(unittest.TestCase):
             self.assertEqual(status["status"], "PASS" if expected else "FAIL")
             self.assertFalse(status["use_bpea"])
             self.assertIn("BLUPmrMLM", status["conda_envs"])
-        self.cfg["models"].update(fast3_qtn=False, blink=False, remmax=False)
+        self.cfg["models"].update(fast3_qtn=False, blink=False, mlmm=False, remmax=False)
         for key in ("blink_rscript", "r_libs_dir", "remmax_conda_env"):
             runtime.pop(key)
         self.config.write_text(yaml.safe_dump(self.cfg))
@@ -135,7 +135,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.preflight(snapshot)
         envs = json.loads(snapshot.read_text())["conda_envs"]
         self.assertIn("BLUPmrMLM", envs)
-        self.assertTrue({"Fast3VmrMLM", "blink_gapit", "remmax_gmat"}.isdisjoint(envs))
+        self.assertTrue({"Fast3VmrMLM", "GAPIT", "remmax_gmat"}.isdisjoint(envs))
 
         self.cfg["models"]["blupmrllm"] = False
         runtime.pop("fast3_conda_env")
@@ -169,7 +169,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.assertIn("delta=2.00", parse_haplotype_summary(strat)["q", "g"])
 
     def test_cross_trait_manifest_consistency(self):
-        record = dict(config_sha256="base", pipeline_version="4.7.0", use_bpea=True, trait="t1",
+        record = dict(config_sha256="base", pipeline_version="4.8.0", use_bpea=True, trait="t1",
                       downstream_tag="run", effective_config_sha256="1" * 64, env_versions="Not_Recorded_Before_Run")
         key = verify_manifest(record, "base", "t1", "run")
         record["trait"] = "t2"

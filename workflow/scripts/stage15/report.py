@@ -3,7 +3,7 @@ from collections import defaultdict
 from html import escape
 from urllib.parse import quote
 
-from workflow.models import SIGNAL_SOURCES, VERSION
+from workflow.models import REVIEW_SOURCES, SIGNAL_SOURCES, VERSION
 from workflow.tables import table
 from workflow.scripts.stage13.candidate_review import COVERAGE
 from workflow.scripts.stage09.split_checks import FIELDS as SPLIT_FIELDS, read_split
@@ -150,7 +150,7 @@ def methods(batch, atlas, qc_rows):
         sides_cn = "向外各扩展 10 kb，拆分的内侧边界不扩展"
         sides_en = "extended by 10 kb on each side except at internal split boundaries"
     expanded_cn = expanded_en = ""
-    if batch.cfg["pipeline_version"]==VERSION:
+    if batch.cfg["pipeline_version"] in REVIEW_SOURCES:
         from .methods import analysis_details
         details_cn,details_en = analysis_details(batch, qc_rows)
         expanded_cn = "\n\n"+details_cn

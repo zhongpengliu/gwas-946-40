@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.gapit import collect_audits
 from workflow.fast3 import NOTICES, validate_evidence
 from workflow.models import remmax_fit
 from workflow.scripts.stage12.delivery import (
@@ -81,6 +82,8 @@ def main():
     p.add_argument("--qc-json", required=True)
     p.add_argument("--pheno-json", required=True)
     p.add_argument("--remmax-audit", default="")
+    p.add_argument("--blink-audit", default="")
+    p.add_argument("--mlmm-audit", default="")
     p.add_argument("--fast3-audit", default="")
     p.add_argument("--blup-audit", default="")
     p.add_argument("--lambda-qc", required=True)
@@ -107,6 +110,7 @@ def main():
     if cfg["models"]["fast3_qtn"] and fits["fast3_calibration"] != cfg["fast3"]["calibration"]:
         raise ValueError("Fast3 calibration differs from the selected mode")
     qc = json.loads(Path(args.qc_json).read_text(encoding="utf-8"))
+    fits["gapit"] = collect_audits(cfg, args.trait, qc, {"blink": args.blink_audit, "mlmm": args.mlmm_audit})
     ph = json.loads(Path(args.pheno_json).read_text(encoding="utf-8"))
     if set(ph["phenotype_qc_by_trait"]) != set(identity["batch_traits"]):
         raise ValueError("Stage 02 and delivery traits differ")

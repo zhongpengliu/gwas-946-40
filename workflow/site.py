@@ -12,7 +12,7 @@ from workflow.models import validate_models
 def active_runtime(models):
     keys = ["sif", "singularity_bind", "snakemake_bin", "host_python", "host_plink",
             "conda_sh", "ricepilaf_conda_env", "ricepilaf_dir", "susie_inf_dir"]
-    if models["blink"]:
+    if models["blink"] or models["mlmm"]:
         keys += ["blink_rscript", "r_libs_dir"]
     if models["fast3_qtn"] or models["blupmrllm"]:
         keys.append("fast3_conda_env")
@@ -90,6 +90,8 @@ def load_site(args):
         cfg["finemapping"]["input_mode"] = args.finemap_mode
     if getattr(args, "finemap_solver", None) is not None:
         cfg["finemapping"]["solver"] = args.finemap_solver
+    if getattr(args, "fast3_qtn", None) is not None:
+        cfg["models"]["fast3_qtn"] = args.fast3_qtn
     if getattr(args, "fast3_calibration", None) is not None:
         if not cfg["models"].get("fast3_qtn") or not isinstance(cfg.get("fast3"), dict):
             raise ValueError("Fast3 calibration requires an enabled Fast3 model and settings")

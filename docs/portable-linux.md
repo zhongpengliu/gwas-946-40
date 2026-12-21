@@ -1,4 +1,4 @@
-# 在独立 Linux 站点部署 v4.7.0
+# 在独立 Linux 站点部署 v4.8.0
 
 首次部署需要已获授权的软件、参考数据和基因型。部署完成后，同一面板的定量表型通常只换 TSV 和批次名。工作流使用 Linux、Bash、支持 fork 的 R、Conda 和能执行 SIF 的 Singularity 或 Apptainer。Slurm 为可选项。macOS、原生 Windows 和其他参考基因组未经全流程验证。
 
@@ -7,8 +7,9 @@
 从未使用过的文件夹开始。下例以 /data/rice 为资源根目录，项目和输入均位于容器的绑定范围内。
 
 ```bash
-git clone --branch v4.7.0 https://github.com/zhongpengliu/gwas-946-40.git /data/rice/gwas-4.7.0
-cd /data/rice/gwas-4.7.0
+# 将本版独立 Git bundle 放在 /data/rice 下
+git clone --branch develop-v4.8.0 /data/rice/candidate480.bundle /data/rice/gwas-4.8.0
+cd /data/rice/gwas-4.8.0
 cp -n config/linux.example.yaml /data/rice/site.yaml
 ```
 
@@ -21,7 +22,7 @@ cp -n config/linux.example.yaml /data/rice/site.yaml
 | Python | 分析及绘图用 Python 3.13.2，直接依赖见 [linux-python.txt](../env/linux-python.txt)。工作流引擎单用 Python 3.11.15，见 [linux-workflow.txt](../env/linux-workflow.txt)。清单记录实测的直接依赖，未锁定系统库和传递依赖。 |
 | 主机 | PLINK 1.90b7.2、Git、Bash、GNU 工具、Poppler 的 pdfinfo 和 pdftotext。容器入口在崖州湾使用 Apptainer 1.4.5 及其 singularity 兼容命令。 |
 | SIF | bcftools 1.19 与 bgzip、PLINK 1.90b4.6、GEMMA 0.98.5、EMMAX、MAGMA 1.10、ADMIXTURE、PopLDdecay、LDBlockShow、Java 和 /opt/snpEff/snpEff.jar 5.2a。R 4.2.3 使用 rMVP 1.0.6、data.table 1.15.2、bigmemory 4.6.1 和绘图依赖。完整工具探测见 [Stage00](../env/check_env.py)。 |
-| 模型环境 | Fast3VmrMLM 3.0 需要对应的内部接口，R 4.3.3、gaston 1.6、abess 0.4.10、mrMLM 5.1.1。BLINK 使用独立 R 4.4.3 和 GAPIT 4.1.0、BEDMatrix 2.0.4。REMMAX 需要 GMAT。 |
+| 模型环境 | BLUPmrMLM 使用 R 4.3.3、gaston 1.6、abess 0.4.10、mrMLM 5.1.1。仅额外启用 Fast3 时需要 Fast3VmrMLM 3.0 的对应接口。BLINK 和 MLMM 共用独立 R 4.4.3 和 GAPIT 4.1.0、BEDMatrix 2.0.4、data.table。Stage00 检查 mlmm_cof 接口。REMMAX 需要 GMAT。 |
 | 注释和计算 | MSU7 FASTA、GFF3、染色体对应表，SuSiE-inf 源码，RicePilaf 程序及 MSU7 坐标和网络数据，另配可导入其依赖的 Python。可选 BPEA 需完整运行库。 |
 | 基因型 | `panel_dir` 下包含 Stage01_GenotypeQC 和 Stage03_StructureLD。清单见 [面板校验](../workflow/scripts/stage03/panel.py)。原始未填补分型、样本 FORMAT/DP、索引与面板统计要保留。没有现成面板时用原始 VCF 与样本清单重新生成。 |
 

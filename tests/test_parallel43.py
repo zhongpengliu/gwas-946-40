@@ -27,13 +27,14 @@ class BatchModes(unittest.TestCase):
                     args.magma_mode = label
                     args.finemap_mode = "wald"
                     args.finemap_solver = "original"
+                    args.fast3_qtn = True
                     args.fast3_calibration = "original"
                 initialize(args, root/label)
                 cfg = yaml.safe_load((root/label/"config/config.yaml").read_text())
                 self.assertEqual(cfg["magma"]["mode"], mode)
                 self.assertEqual(cfg["finemapping"]["input_mode"], "wald" if label == "serial" else "matched")
                 self.assertEqual(cfg["slurm"]["max_threads"], 12)
-                self.assertEqual(cfg["pipeline_version"], "4.7.0")
+                self.assertEqual(cfg["pipeline_version"], "4.8.0")
                 self.assertEqual(cfg["fast3"]["calibration"], "original" if label == "serial" else "full")
                 self.assertEqual(cfg["finemapping"]["solver"], "original" if label == "serial" else "profile")
                 site = Path.home()/"population_snp/rice_gwas_reference_msu7/site"

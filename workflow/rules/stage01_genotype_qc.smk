@@ -562,7 +562,7 @@ rule s01_variant_qc_and_panels:
         meff = f"{S01_VAR}/meff_prune.prune.in",
         pdfs = expand(f"{S01_SMP}/{PRE}.{{kind}}.pdf", kind=["sample_missing", "variant_missing", "sample_het"]),
     output:
-        qc_json = f"{S01_OUT}/qc_metrics.json",
+        qc_json = BASE_QC,
     params:
         v_geno = config["qc"]["variant_max_missing"],
         bonf_a = config["qc"]["bonferroni_alpha"],

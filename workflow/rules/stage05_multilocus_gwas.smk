@@ -1,7 +1,6 @@
 # ============================================================================
 # Stage 05: Multi-Locus Main-Effect GWAS [Camp B] per {trait}
-# Full panel: rMVP FarmCPU (reuses Stage 04 mvp.geno) + Fast3VmrMLM (QTN)
-# Shared Stage 01 30k panel: GAPIT-BLINK (CV=Q, PCA.total=0) + BLUPmrMLM
+# Full: rMVP FarmCPU and optional Fast3. HD: BLINK and MLMM. Sparse: BLUPmrMLM.
 # ============================================================================
 
 
@@ -56,7 +55,7 @@ if M_SW.get("rmvp_farmcpu", True):
             """
 
 
-if M_SW.get("fast3_qtn", True):
+if M_SW["fast3_qtn"]:
     rule s05_fast3_qtn:
         input:
             prep = f"{SCRIPTS}/stage05/prep_fast3_pheno.py",
@@ -120,16 +119,18 @@ if M_SW.get("fast3_qtn", True):
             """
 
 
-if M_SW.get("blink", True):
+if M_SW["blink"]:
     rule s05_blink:
         input:
+            reader = f"{SCRIPTS}/stage05/gapit_input.R",
+            contract = f"{PROJ}/workflow/gapit.py",
             fit = f"{SCRIPTS}/stage05/run_blink.R",
             standardize = f"{SCRIPTS}/stage05/standardize_blink.py",
             validation = f"{SCRIPTS}/stage05/stage05_io.py",
-            qc_json = f"{S01_OUT}/qc_metrics.json",
-            bed = f"{S01_OUT}/{PRE}.ldprune_30k.bed",
-            bim = f"{S01_OUT}/{PRE}.ldprune_30k.bim",
-            fam = f"{S01_OUT}/{PRE}.ldprune_30k.fam",
+            qc_json = SCAN_QC,
+            bed = HD + ".bed",
+            bim = HD + ".bim",
+            fam = HD + ".fam",
             phe = f"{S02_OUT}/traits.clean.tsv",
             cmap = config["input"]["chrom_map"],
             q_gapit = f"{S03_OUT}/covariates/q_gapit.tsv",
@@ -147,7 +148,7 @@ if M_SW.get("blink", True):
             f"{LOG_DIR}/stage05/s05_blink_{{trait}}.log",
         benchmark:
             f"{BENCH_DIR}/stage05/s05_blink_{{trait}}.tsv",
-        threads: 16
+        threads: 8
         resources:
             mem_mb = 16000,
             runtime = 360,
@@ -156,14 +157,64 @@ if M_SW.get("blink", True):
             set -euo pipefail
             mkdir -p {params.outdir} $(dirname {log})
             raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
-            export OMP_NUM_THREADS={threads}
-            {BLINK_RSCRIPT} {input.fit:q} \
-                {S01_OUT}/{PRE}.ldprune_30k {input.phe} {input.cmap} \
-                {input.q_gapit} {wildcards.trait} "$raw" {params.seed} {R_LIBS_DIR:q} > {log} 2>&1
+            export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS={threads} MKL_NUM_THREADS={threads}
+            {BLINK_RSCRIPT:q} --vanilla {input.fit:q} \
+                {HD:q} {input.phe} {input.cmap} \
+                {input.q_gapit} {wildcards.trait} "$raw" {params.seed} {R_LIBS_DIR:q} {input.reader:q} > {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --raw "$raw" --bim {input.bim} --trait {wildcards.trait} --qc-json {input.qc_json} \
                 --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
             echo "BLINK_OK" > {output.done}
+            """
+
+
+if M_SW["mlmm"]:
+    rule s05_mlmm:
+        input:
+            reader = f"{SCRIPTS}/stage05/gapit_input.R",
+            contract = f"{PROJ}/workflow/gapit.py",
+            fit = f"{SCRIPTS}/stage05/run_mlmm.R",
+            standardize = f"{SCRIPTS}/stage05/standardize_mlmm.py",
+            validation = f"{SCRIPTS}/stage05/stage05_io.py",
+            qc_json = SCAN_QC,
+            bed = HD + ".bed",
+            bim = HD + ".bim",
+            fam = HD + ".fam",
+            phe = f"{S02_OUT}/traits.clean.tsv",
+            kin = f"{S03_OUT}/kinship/kinship.sXX.txt",
+            ids = f"{S03_OUT}/kinship/kinship.ids.tsv",
+            q_gapit = f"{S03_OUT}/covariates/q_gapit.tsv",
+        output:
+            sig = f"{T_S05}/mlmm/mlmm.sig.tsv",
+            manht = f"{T_S05}/mlmm/mlmm.manht.tsv",
+            audit = f"{T_S05}/mlmm/mlmm_audit.json",
+            done = f"{T_S05}/mlmm/done",
+        wildcard_constraints:
+            trait = TRAIT_REGEX,
+        params:
+            outdir = f"{T_S05}/mlmm",
+            seed = SEED,
+        log:
+            f"{LOG_DIR}/stage05/s05_mlmm_{{trait}}.log",
+        benchmark:
+            f"{BENCH_DIR}/stage05/s05_mlmm_{{trait}}.tsv",
+        threads: 8
+        resources:
+            mem_mb = 16000,
+            runtime = 480,
+        shell:
+            r"""
+            set -euo pipefail
+            mkdir -p {params.outdir} $(dirname {log})
+            raw=$(mktemp -d "{params.outdir}/raw.XXXXXXXX")
+            export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS={threads} MKL_NUM_THREADS={threads}
+            {BLINK_RSCRIPT:q} --vanilla {input.fit:q} \
+                {HD:q} {input.phe:q} {input.q_gapit:q} \
+                {input.kin:q} {input.ids:q} {wildcards.trait:q} "$raw" {params.seed} {R_LIBS_DIR:q} {input.reader:q} > {log} 2>&1
+            {HOST_PY} {input.standardize:q} \
+                --raw "$raw" --bim {input.bim} --trait {wildcards.trait} --qc-json {input.qc_json} \
+                --out-sig {output.sig} --out-manht {output.manht} --out-audit {output.audit} >> {log} 2>&1
+            echo "MLMM_OK" > {output.done}
             """
 
 

@@ -12,7 +12,9 @@ if STEP in ("s01", "s03") and "panel_dir" in config:
 
 if STEP == "s01":
     include: "rules/stage01_genotype_qc.smk"
-    targets = [f"{S01_OUT}/qc_metrics.json", f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi"]
+    if USE_HD:
+        include: "rules/hd_panel.smk"
+    targets = [SCAN_QC, f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi"]
 
 elif STEP == "s02":
     include: "rules/stage02_phenotype_model.smk"
@@ -32,6 +34,8 @@ elif STEP == "s04":
     targets += expand(f"{S04_OUT}/figures/{{model}}.{{trait}}_qq.png", model=CAMP_A_ENABLED, trait=GWAS_TRAITS)
 
 elif STEP == "s05":
+    if USE_HD and "panel_dir" in config:
+        include: "rules/hd_panel.smk"
     include: "rules/stage05_multilocus_gwas.smk"
     targets = expand(f"{T_S05}/{{model}}/done", trait=GWAS_TRAITS, model=CAMP_B_ENABLED)
 

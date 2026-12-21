@@ -238,6 +238,8 @@ def main():
                       help="Use a common GEMMA null model (default) or compare Wald z with unadjusted LD")
     init.add_argument("--finemap-solver", choices=("profile", "original"),
                       help="Fit the MLE along a variance ratio (default) or run upstream SuSiE-inf")
+    init.add_argument("--fast3-qtn", action=argparse.BooleanOptionalAction, default=None,
+                      help="Optional Fast3 QTN comparison in a separate batch (default off)")
     init.add_argument("--fast3-calibration", choices=("full", "original"),
                       help="Use all supported ratios (default) or reproduce Fast3 3.0 sampling")
     init.add_argument("--bpea", action=argparse.BooleanOptionalAction, default=None)

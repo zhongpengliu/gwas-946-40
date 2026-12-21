@@ -4,7 +4,7 @@ import re
 import sys
 
 sys.path.insert(0, config["project_dir"])
-from workflow.models import SINGLE_LOCUS, MULTI_LOCUS, analysis_tag
+from workflow.models import SINGLE_LOCUS, MULTI_LOCUS, analysis_tag, scan_qc_path
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 
 PROJ = config["project_dir"]
@@ -41,6 +41,10 @@ S10_SNPEFF_DB = f"{OUT}/Stage10_SnpEff_DB"
 # Enabled model switches & dual-version downstream isolation (no_bpea vs with_bpea)
 M_SW = config["models"]
 USE_BPEA = M_SW["bpea"]
+USE_HD = M_SW["blink"] or M_SW["mlmm"]
+SCAN_QC = str(scan_qc_path(config))
+HD = f"{os.path.dirname(SCAN_QC)}/{PRE}.ldprune_hd"
+BASE_QC = f"{S01_OUT}/qc_metrics.core.json" if USE_HD and PANEL == OUT else f"{S01_OUT}/qc_metrics.json"
 
 DOWNSTREAM_TAG = analysis_tag(config)
 

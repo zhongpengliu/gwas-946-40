@@ -12,12 +12,15 @@ rule s08_build_qtl_consensus:
         sensitivity = f"{SCRIPTS}/stage08/sensitivity.py",
         signals = f"{SCRIPTS}/stage08/local_signals.py",
         helper = f"{SCRIPTS}/stage08/trait_hit_qc.py",
-        qc_json = f"{S01_OUT}/qc_metrics.json",
+        qc_json = SCAN_QC,
         var_stats = f"{S01_OUT}/03.variant_qc/variant_qc_stats.tsv",
         bed = f"{S01_OUT}/{PRE}.final_clean.bed",
         bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
         fit_contract = f"{PROJ}/workflow/fast3.py",
+        gapit_contract = f"{PROJ}/workflow/gapit.py",
+        blink_audit = f"{T_S05}/blink/blink_audit.json" if M_SW["blink"] else [],
+        mlmm_audit = f"{T_S05}/mlmm/mlmm_audit.json" if M_SW["mlmm"] else [],
         fast3_audit = f"{T_S05}/fast3_qtn/fast3_qtn_audit.json" if M_SW["fast3_qtn"] else [],
         withheld = f"{T_S05}/fast3_qtn/fast3_qtn.withheld.tsv" if M_SW["fast3_qtn"] else [],
         camp_a = [f"{S04_STD}/{m}.{{trait}}.sig.tsv" for m in CAMP_A_ENABLED],
@@ -51,6 +54,7 @@ rule s08_build_qtl_consensus:
         {HOST_PY} {input.impl:q} \
             --config {input.config_file} --threads {threads} \
             --pheno-tsv {input.pheno:q} --trait {wildcards.trait:q} --out-hit-qc {output.hit_qc:q} \
+            --blink-audit "{input.blink_audit}" --mlmm-audit "{input.mlmm_audit}" \
             --qc-json {input.qc_json} \
             --var-stats {input.var_stats} \
             --bfile {S01_OUT}/{PRE}.final_clean \

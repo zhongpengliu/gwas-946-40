@@ -34,6 +34,7 @@ class TestDelivery(unittest.TestCase):
         config = yaml.safe_load(self.cfg.read_text())
         self.traits = ["Height", "Height_BLUP"]
         config["random_seed"] = 77
+        config["models"].update(fast3_qtn=True, mlmm=False)
         config["fast3"]["calibration"] = "original"
         config["finemapping"].update(solver="original", coverage=.9, susie_source_model="rmvp_mlm", input_mode="wald")
         config["traits"]["gwas_traits"] = self.traits
@@ -273,7 +274,7 @@ class TestDelivery(unittest.TestCase):
         qc = out / "Stage01_GenotypeQC/qc_metrics.json"
         qc.parent.mkdir()
         qc.write_text(json.dumps(dict(n_samples=100, n_snps_M=1000000, m_eff=500000,
-            variant_max_missing_geno=.25, random_seed=2026, panel30k_snps=30000,
+            variant_max_missing_geno=.25, random_seed=2026, panel30k_snps=30000, panel_hd_snps=200000, bonf_alpha=.05,
             bonf_p=5e-8, p_eff=1e-7, sugg_p=1e-6)))
         (d / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\nx\t10\t0\t0.1\n")
         (d / "geno.bim").write_text("1 x 0 200000 A T\n")
@@ -339,7 +340,9 @@ class TestDelivery(unittest.TestCase):
             con.write_text("QTL_ID\tGene_ID\tHap_Test_Status\tQK_Net_Contrast_P\n"
                            f"{qid}\tG\tOK\t0.04\nAnchor\tother\tOK\t0.8\n")
             master = s12 / "Master_QTL_Consensus_with_Genes.tsv"
-            self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg,
+            (d / "blink.json").write_text(json.dumps(dict(model="blink", trait=t, n_panel=200000,
+                bonf_hd=.05/200000, n_reported=200000, n_valid=200000, n_sig=1, sig_snps=["x"], selection="Kansas")))
+            self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg, "--blink-audit", "blink.json",
                       "--windows", windows, "--susie-summary", susie,
                       "--remmax-audit", "remmax.json", "--fast3-audit", "fast3.json",
                       "--blup-audit", "blup.json",
@@ -366,7 +369,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
             self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])
-            self.assertEqual(mf["pipeline_version"], "4.7.0")
+            self.assertEqual(mf["pipeline_version"], "4.8.0")
             self.assertEqual(mf["fast3_result"], "NO_QTN")
             self.assertEqual(mf["single_locus_qc"]["gemma_lmm"]["N_Invalid"], 5)
             self.assertEqual(mf["n_top_genes"], 1)
@@ -385,7 +388,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
             for value in ("90%", "MAGMA 使用 gemma_lmm", "批次随机种子为 `77`", "面板随机种子为 `2026`"):
                 self.assertIn(value, report.read_text())
-            self.assertIn("v4.7.0", report.read_text())
+            self.assertIn("v4.8.0", report.read_text())
             self.assertIn("计划性状数为 2", report.read_text())
             self.assertNotIn("MAF >= 0.05", report.read_text())
             self.assertNotIn("bpea", mf["enabled_models"])

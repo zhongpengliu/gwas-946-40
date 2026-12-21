@@ -63,17 +63,24 @@ class TestWorkflowDryRun(unittest.TestCase):
     def test_optional_analyses_absent_including_from_report_dependencies(self):
         self.check_steps(False)
 
-    def check_steps(self, diagnostics, n=1, bpea=False):
+    def test_explicit_fast3_scan_still_has_diagnostics(self):
+        self.check_steps(True, fast3=True)
+
+    def check_steps(self, diagnostics, n=1, bpea=False, fast3=False):
         import yaml
         # Use Snakemake's own list of products as empty inputs for the next dry run.
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp).resolve()
             self.setup_inputs(directory, bpea, n)
             config = directory / "config/config.yaml"
+            if fast3:
+                cfg = yaml.safe_load(config.read_text())
+                cfg["models"]["fast3_qtn"] = True
+                config.write_text(yaml.safe_dump(cfg))
             if not diagnostics:
                 cfg = yaml.safe_load(config.read_text())
                 cfg["models"].update(conditional_lmm=False, ldblockshow=False,
-                                     emmax=False, emmax_cov=False, blink=False,
+                                     emmax=False, emmax_cov=False, blink=False, mlmm=False,
                                      fast3_qtn=False, blupmrllm=False)
                 del cfg["fast3"], cfg["blupmrllm"], cfg["bpea"]
                 cfg["finemapping"]["susie_source_model"] = "rmvp_mlm"
@@ -98,6 +105,11 @@ class TestWorkflowDryRun(unittest.TestCase):
                 if index == 3:
                     self.assertIn("s03_kinship", result.stdout)
                     self.assertIn("s03_pca", result.stdout)
+                if index == 1 and diagnostics:
+                    self.assertTrue(any(path.endswith(".ldprune_hd.bed") for path in files))
+                if index == 5 and diagnostics:
+                    self.assertEqual(sum(path.endswith("/mlmm/mlmm_audit.json") for path in files), n)
+                    self.assertEqual(any("/fast3_qtn/" in path for path in files), fast3)
                 if index == 2:
                     self.assertEqual(sum("/traits_by_name/gemma." in f for f in files), n)
                 if index == 4 and (n == 1 or not bpea):
@@ -144,7 +156,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                               11: "/Top_Gene_Haplotype_Contrasts.tsv", 12: "/Final_Integrated_GWAS_Report.md"}
                     self.assertEqual(sum(p.endswith(suffix[index]) for p in files), n)
                 if index == 5:
-                    self.assertEqual(sum(p.endswith("/null_fit_scale_probe.tsv") for p in files), n if diagnostics else 0)
+                    self.assertEqual(sum(p.endswith("/null_fit_scale_probe.tsv") for p in files), n if fast3 else 0)
                 if index == 8:
                     for filename in ("InterChr_LD_Supplement.tsv","InterChr_LD_Subgroups.tsv"):
                         self.assertEqual(sum(p.endswith("/"+filename) for p in files),n)
@@ -165,7 +177,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                     if index == 7:
                         self.assertNotIn("/std/rmvp_mlm.Trait_0.gwas.tsv", plan.stdout + plan.stderr)
                 if not diagnostics:
-                    for word in ("/ldblock/", "/conditional/", "/emmax/", "/blink/"):
+                    for word in ("/ldblock/", "/conditional/", "/emmax/", "/blink/", "/mlmm/", ".ldprune_hd."):
                         self.assertFalse(any(word in path for path in files), (stage, word))
                 for file in files:
                     path = Path(file)

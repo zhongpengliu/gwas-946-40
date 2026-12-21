@@ -1,6 +1,7 @@
-"""Bilingual methods for the analysis actually selected in a v4.7 source batch."""
+"""Bilingual methods for the analysis actually selected in the source batch."""
 
-from workflow.models import SINGLE_LOCUS
+from workflow.gapit import hd_threshold
+from workflow.models import SINGLE_LOCUS, VERSION
 from workflow.scripts.stage09.variance_profile import MAX_SWEEPS, PROFILE_TOL, SCORE_LIMIT, STABLE_SWEEPS
 from workflow.scripts.stage11.missingness import MIN_CALL_RATE, MIN_FLANK_DP, FLANK_BP
 
@@ -37,7 +38,19 @@ def scans(batch, rows):
     if models["rmvp_farmcpu"]:
         cn.append("rMVP FarmCPU 使用全密度面板和该面板的 Bonferroni 阈值。")
         en.append("rMVP FarmCPU used the full marker panel and its Bonferroni threshold.")
-    if models["blink"]:
+    if c.get("pipeline_version",VERSION) == VERSION and (models["blink"] or models["mlmm"]):
+        p = hd_threshold(qc)
+        n = qc["panel_hd_snps"]
+        w, step, r2 = (qc["panel_hd_ld_" + k] for k in ("window", "step", "r2"))
+        cn.append(f"GAPIT 4.1.0 使用 PLINK 按基因型剪枝得到的 {n:,} 个标记，窗口 {w} 个标记，步长 {step}，r² 上限 {r2}。按全体面板标记均值填补缺失剂量，使用外部主成分。面板 Bonferroni 阈值为 P < {p:.9g}。")
+        en.append(f"GAPIT 4.1.0 used {n:,} markers after genotype-only PLINK pruning (window {w} markers, step {step}, r² limit {r2}). Missing dosages were imputed with marker means across the panel. External PCs were used. The panel Bonferroni cutoff was P < {p:.9g}.")
+        if models["blink"]:
+            cn.append("BLINK 使用 Kansas 主扫描。")
+            en.append("BLINK used the Kansas primary scan.")
+        if models["mlmm"]:
+            cn.append("MLMM 调用 mlmm_cof，使用 Stage03 全基因组亲缘矩阵，按有表型材料同时截取矩阵两维。前向最多加 9 个标记，随后反向剔除。仅将最小 extBIC 模型入选且 P 值过线的标记计入共识。模型选择后的 P 值仅作候选筛选。")
+            en.append("MLMM used mlmm_cof with the Stage03 genome-wide kinship restricted to observed samples on both axes. Up to nine forward additions were followed by backward removal. Consensus required selection by minimum extBIC and a P value below the panel cutoff. Post-selection P values were used for prioritization.")
+    elif models["blink"]:
         p = float(qc.get("bonf_alpha", 0.05)) / sparse
         cn.append(f"GAPIT BLINK 采用 Kansas 主扫描、{sparse:,} 个稀疏标记和 P < {p:.9g}。")
         en.append(f"The GAPIT BLINK Kansas primary scan used {sparse:,} sparse markers and P < {p:.9g}.")
@@ -118,12 +131,18 @@ def evidence(batch):
     primary = cc["study_wide_primary_model"]
     strict = max(0.8, cc["tier1_min_lead_r2"])
     cutoff = cc["qc_max_interchr_r2"]
+    if c["models"]["fast3_qtn"]:
+        fast3_cn = "去掉 Fast3 重新建区的重叠关系另列，多对多重叠不代表复现。"
+        fast3_en = "Rebuilding without Fast3 was analyzed separately. Many-to-many overlap does not establish replication."
+    else:
+        fast3_cn = "本批未启用 Fast3，移除该模型的对照不提供额外证据。"
+        fast3_en = "Fast3 was disabled. Its omission provides no additional evidence."
     cn = (
         f"单标记 Bonferroni 命中、在 ±{cc['seed_pad_bp']:,} bp 内获得至少两个单标记模型支持的提示性命中，以及可用的多标记命中参与建区。"
         f"要求全体和有表型的材料中少数纯合子均不少于 {cc['qc_min_hom_minor']} 份。研究范围标记单列报告，以 {primary} 的 Bonferroni 阈值再除以 {m}。"
         "一级需通过质控，且直接支持代表位点的单标记模型中至少一个达到 Bonferroni 或至少两个达到有效检验数阈值，同时至少一个多标记模型支持或至少三个单标记模型达到 Bonferroni。"
         "区域符合一级而直接支持不足时降为二级。其他通过质控的区域如有一个 Bonferroni 命中、两个有效检验数命中、两类模型共同支持或至少两个多标记模型支持，也列为二级。其余为三级。"
-        f"固定区域、代表和质控后，分别将直接支持门槛提高或保持至 r² ≥ {strict}，逐一移除参与模型，并改用有表型材料的 LD 复核。去掉 Fast3 重新建区的重叠关系另列，多对多重叠不代表复现。"
+        f"固定区域、代表和质控后，分别将直接支持门槛提高或保持至 r² ≥ {strict}，逐一移除参与模型，并改用有表型材料的 LD 复核。{fast3_cn}"
         f"正式跨染色体检查使用有单标记 Bonferroni 支持的合格代表，警告线为 r² ≥ {cutoff}。补充检查依次使用可估计的正式参照、有效检验数参照、{primary} 在其余各染色体的最小 P 位点。"
         "按全体材料中最大 r² 选取对照，再在有表型材料和面板记录的各亚群复核同一对位点。补充结果不改变等级。"
     )
@@ -132,7 +151,7 @@ def evidence(batch):
         f"At least {cc['qc_min_hom_minor']} minor homozygotes were required in both the panel and phenotyped subset. A separate study flag compared {primary} P with the Bonferroni threshold divided by {m}. "
         "Tier 1 required passing QC and direct support from at least one Bonferroni or two effective-test single-marker models, plus one multi-locus model or three Bonferroni single-marker models. "
         "Regional Tier 1 evidence with insufficient direct support was assigned Tier 2. Other QC-passing regions entered Tier 2 with one Bonferroni hit, two effective-test models, both model classes, or two multi-locus models. Remaining signals were Tier 3. "
-        f"With regions, representatives and QC fixed, we separately tested a minimum r² of {strict}, omitted each contributing model and substituted LD from phenotyped samples. Rebuilding without Fast3 was analyzed separately. Many-to-many overlap does not establish replication. "
+        f"With regions, representatives and QC fixed, we separately tested a minimum r² of {strict}, omitted each contributing model and substituted LD from phenotyped samples. {fast3_en} "
         f"Formal inter-chromosome checks used eligible representatives with single-marker Bonferroni support and flagged r² ≥ {cutoff}. Supplemental checks took the first estimable pool among formal, effective-test and per-chromosome minimum {primary} P references outside the target chromosome. "
         "The maximum panel r² pair was rechecked in phenotyped samples and recorded subgroups without changing tiers."
     )

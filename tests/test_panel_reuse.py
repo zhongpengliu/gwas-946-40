@@ -73,7 +73,7 @@ class PanelTests(unittest.TestCase):
         cfg["panel_dir"] = str(self.root)
         del cfg["finemapping"]["susie_source_model"]
         del cfg["consensus"]["study_wide_primary_model"], cfg["consensus"]["tier1_min_lead_r2"]
-        cfg["models"].update(blink=False, remmax=False, fast3_qtn=False, blupmrllm=False)
+        cfg["models"].update(blink=False, mlmm=False, remmax=False, fast3_qtn=False, blupmrllm=False)
         for key in ("blink_rscript", "r_libs_dir", "remmax_conda_env", "fast3_conda_env", "bpea_bin"):
             cfg["runtime"].pop(key)
         self.args.site = self.root / "site.yaml"
@@ -227,6 +227,7 @@ class PanelTests(unittest.TestCase):
                                     ("gene_prioritization", "top_genes_per_qtl", -1),
                                     ("blupmrllm", "cri_lod", None)):
             cfg = yaml.safe_load(original.read_text())
+            cfg["models"]["fast3_qtn"] = True
             cfg[section][key] = value
             self.args.site.write_text(yaml.safe_dump(cfg))
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):

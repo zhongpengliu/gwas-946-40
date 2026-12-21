@@ -4,17 +4,29 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.7.0"
-SIGNAL_SOURCES = ("4.6.0-rc.2", VERSION)
+VERSION = "4.8.0"
+REVIEW_SOURCES = ("4.7.0", VERSION)
+SIGNAL_SOURCES = ("4.6.0-rc.2", *REVIEW_SOURCES)
 V46_SOURCES = ("4.6.0", *SIGNAL_SOURCES)
 Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product bound
 # MAGMA v1.10 requires this many observed samples for --pval N= in either mode.
 MAGMA_MIN_N = 50
 SINGLE_LOCUS = ("rmvp_mlm", "gemma_lmm", "emmax", "emmax_cov")
-MULTI_LOCUS = ("rmvp_farmcpu", "fast3_qtn", "blink", "blupmrllm")
+MULTI_LOCUS = ("rmvp_farmcpu", "fast3_qtn", "blink", "mlmm", "blupmrllm")
 REQUIRED = {"gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff", "ricepilaf"}
 SUPPORTED = REQUIRED.union(SINGLE_LOCUS, MULTI_LOCUS,
                            {"bpea", "remmax", "fast3_qei", "conditional_lmm", "ldblockshow"})
+
+
+def scan_qc_path(cfg):
+    """Keep an external panel immutable, including its original QC metrics."""
+    out = Path(cfg["output_dir"])
+    if "panel_dir" in cfg:
+        models = cfg["models"]
+        if cfg.get("pipeline_version", VERSION) == VERSION and (models["blink"] or models["mlmm"]):
+            return out / "Stage05_GAPIT_Panel/qc_metrics.json"
+        out = Path(cfg["panel_dir"])
+    return out / "Stage01_GenotypeQC/qc_metrics.json"
 
 
 def analysis_tag(cfg):
@@ -48,9 +60,16 @@ def validate_models(cfg):
     unknown = switches.keys() - SUPPORTED
     if unknown:
         raise ValueError(f"Unknown model switches: {sorted(unknown)}")
-    for key in SUPPORTED:
+    current = cfg.get("pipeline_version", VERSION) == VERSION
+    for key in SUPPORTED if current else SUPPORTED - {"mlmm"}:
         if not isinstance(switches.get(key), bool):
             raise ValueError(f"models.{key} must be true or false")
+    if current and (switches["blink"] or switches["mlmm"]):
+        qc = cfg["qc"]
+        w, step, r2 = (qc.get("panel_hd_ld_" + k) for k in ("window", "step", "r2"))
+        if (type(w) is not int or type(step) is not int or not 1 <= step <= w
+                or type(r2) not in (int, float) or not 0 < r2 < 1):
+            raise ValueError("Expected panel_hd LD settings with 1 <= step <= window and 0 < r2 < 1")
     if switches["fast3_qei"]:
         raise ValueError("Independent quantitative traits only. Disable fast3_qei.")
     if switches["emmax"] != switches["emmax_cov"]:

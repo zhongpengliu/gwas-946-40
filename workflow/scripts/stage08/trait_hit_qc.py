@@ -6,6 +6,8 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from workflow.gapit import hd_threshold
+
 
 def observed_samples(prefix, phenotype, trait):
     with open(prefix + ".fam", encoding="utf-8") as fh:
@@ -111,8 +113,8 @@ def signal_status(hit, cfg, qc):
         return "PASS" if stat is not None and stat >= cutoff else "LOW_OR_MISSING_LOD"
     if p is None:
         return "MISSING_P"
-    if model == "blink":
-        threshold = float(qc.get("bonf_alpha", 0.05)) / int(qc["panel30k_snps"])
+    if model in ("blink", "mlmm"):
+        threshold = hd_threshold(qc)
     elif model == "rmvp_farmcpu":
         threshold = float(qc["bonf_p"])
     else:

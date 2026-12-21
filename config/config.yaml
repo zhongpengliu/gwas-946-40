@@ -45,6 +45,10 @@ qc:
   panel30k_ld_step: 50
   panel30k_ld_r2: 0.1
   panel30k_max_snps: 30000
+  # GAPIT 共用的高密度面板。按标记数设置窗口，不按表型筛选或抽稀。
+  panel_hd_ld_window: 100
+  panel_hd_ld_step: 50
+  panel_hd_ld_r2: 0.3
   meff_ld_window: 50
   meff_ld_step: 10
   meff_ld_r2: 0.5
@@ -70,10 +74,11 @@ models:
   gemma_lmm: true
   rmvp_mlm: true
   rmvp_farmcpu: true
-  fast3_qtn: true
+  fast3_qtn: false  # 仅按需另建对照批次
   fast3_qei: false  # 本版按性状分别分析，不支持打开此项
   blupmrllm: true
   blink: true
+  mlmm: true
   bpea: false
   remmax: true
   magma: true
@@ -189,6 +194,7 @@ slurm:
     - s05_rmvp_farmcpu
     - s05_fast3_qtn
     - s05_blink
+    - s05_mlmm
     - s05_blupmrllm
     - s06_bpea
     - s06_remmax

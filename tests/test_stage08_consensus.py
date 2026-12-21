@@ -27,7 +27,7 @@ class ConsensusTests(unittest.TestCase):
         self.config = yaml.safe_load((ROOT / "config/config.yaml").read_text())
         self.config["consensus"]["study_wide_n_traits"] = 40
         self.config["runtime"]["host_plink"] = str(self.tmp / "missing_plink")
-        (self.tmp / "qc").write_text('{"bonf_p":5e-8,"p_eff":1e-7,"n_snps_M":1000000,"panel30k_snps":30000,"sugg_p":1e-6}')
+        (self.tmp / "qc").write_text('{"bonf_p":5e-8,"p_eff":1e-7,"n_snps_M":1000000,"panel30k_snps":30000,"panel_hd_snps":200000,"bonf_alpha":0.05,"sugg_p":1e-6}')
         (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\n"
                                         "x\t10\t0\t0.25\ny\t20\t0\t0.5\n")
         (self.tmp / "geno.bim").write_text("1 x 0 200000 A T\n1 y 0 590000 A G\n")

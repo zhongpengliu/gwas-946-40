@@ -93,15 +93,16 @@ if "vcf" in inp:
 
 # 2. Runtime binaries & repos
 rt = cfg.get("runtime", {})
+use_gapit = models["blink"] or models["mlmm"]
 for k in ("sif", "snakemake_bin", "host_python", "host_plink", "blink_rscript", "conda_sh", "bpea_bin", "ricepilaf_dir"):
-    if (k == "bpea_bin" and not use_bpea) or (k == "blink_rscript" and not models["blink"]):
+    if (k == "bpea_bin" and not use_bpea) or (k == "blink_rscript" and not use_gapit):
         continue
     p = Path(rt.get(k, ''))
     ok = p.is_dir() if k == "ricepilaf_dir" else p.is_file() and p.stat().st_size > 0
     record("runtime", k, ok, str(p))
 susie_py = Path(rt["susie_inf_dir"]) / "susieinf" / "susieinf.py"
 record("runtime", "susieinf_py", susie_py.is_file(), str(susie_py))
-if models["blink"]:
+if use_gapit:
     rlibs_dir = Path(rt["r_libs_dir"])
     record("runtime", "r_libs_dir", (rlibs_dir / "GAPIT/DESCRIPTION").is_file(), str(rlibs_dir))
 
@@ -236,10 +237,16 @@ def record_environment(label, ok, out):
 
 
 conda_jobs = []
-if models["blink"]:
-    code = (f'library(GAPIT, lib.loc="{rt["r_libs_dir"]}"); library(BEDMatrix); library(data.table); '
-            'stopifnot("Multi_iter" %in% names(formals(GAPIT))); cat("GAPIT_OK=", as.character(packageVersion("GAPIT")))')
-    conda_jobs.append(("blink_gapit", [rt["blink_rscript"], "-e", code], None))
+if use_gapit:
+    code = (f'.libPaths(c("{rt["r_libs_dir"]}",.libPaths())); library(GAPIT, lib.loc="{rt["r_libs_dir"]}"); '
+            'library(BEDMatrix); library(data.table); stopifnot(as.character(packageVersion("GAPIT"))=="4.1.0"); ')
+    if models["blink"]:
+        code += 'stopifnot("Multi_iter" %in% names(formals(GAPIT))); '
+    if models["mlmm"]:
+        code += ('f <- get("mlmm_cof",asNamespace("GAPIT")); '
+                 'stopifnot(identical(names(formals(f)),c("Y","X","cofs","K","nbchunks","maxsteps","thresh"))); ')
+    code += 'cat("GAPIT_OK=",as.character(packageVersion("GAPIT")))'
+    conda_jobs.append(("GAPIT", [rt["blink_rscript"], "--vanilla", "-e", code], None))
 
 if models["fast3_qtn"]:
     wrapper = Path(cfg["project_dir"]) / "workflow/scripts/stage05/run_with_fast3_env.sh"

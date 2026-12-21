@@ -4,8 +4,11 @@ import argparse
 import csv
 import json
 import re
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.gapit import hd_threshold
 from stage05_io import check_panel, column, coordinate, marker_columns, number, write_audit
 
 
@@ -60,12 +63,9 @@ def main():
     qc = json.loads(args.qc_json.read_text(encoding="utf-8"))
     if raw == primary and n_panel != len(positions):
         raise ValueError("Incomplete primary BLINK result")
-    if not scores or n_panel != int(qc["panel30k_snps"]):
+    if not scores or n_panel != qc["panel_hd_snps"]:
         raise ValueError("Empty BLINK output or panel size inconsistent with Stage 01")
-    alpha = float(qc["bonf_alpha"])
-    if not 0 < alpha <= 1:
-        raise ValueError("Invalid Bonferroni alpha")
-    threshold = alpha / n_panel
+    threshold = hd_threshold(qc)
     tmp_s, tmp_m = Path(args.out_sig + ".tmp"), Path(args.out_manht + ".tmp")
     tmp_s.parent.mkdir(parents=True, exist_ok=True)
     n_sig = 0
@@ -75,7 +75,7 @@ def main():
         for snp, eff, pv in scores:
             chrom, pos = positions[snp]
             a1, a2 = refs[snp]
-            line = f"{snp}\t{chrom}\t{pos}\t{a1}\t{a2}\t{eff}\tNA\t{pv:.16g}\tNA\tblink\n"
+            line = f"{snp}\t{chrom}\t{pos}\t{a1}\t{a2}\t{eff}\tNA\t{pv:.17g}\tNA\tblink\n"
             manht.write(line)
             if pv < threshold:
                 sig.write(line)
@@ -86,8 +86,9 @@ def main():
                                 "alternate_csv": str(alternate) if alternate in files else None,
                                 "selection": "Kansas",
                                 "source": "GAPIT_primary_return" if raw == primary else "GAPIT_Kansas_csv",
-                                "n_snps_30k": n_panel, "n_reported": len(positions),
-                                "n_valid": len(scores), "bonf_30k": threshold,
+                                "n_panel": n_panel, "n_reported": len(positions),
+                                "n_valid": len(scores), "bonf_hd": threshold,
+                                "sig_snps": [s for s, _, p in scores if p < threshold],
                                 "n_sig": n_sig, "pca_external_cv": True})
 
 

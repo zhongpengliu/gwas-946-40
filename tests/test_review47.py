@@ -391,6 +391,9 @@ class MethodText(unittest.TestCase):
         from workflow.scripts.stage15.methods import analysis_details
 
         cfg = yaml.safe_load((Path(__file__).parents[1] / "config/config.yaml").read_text())
+        cfg.update(pipeline_version="4.7.0")
+        cfg["models"].update(fast3_qtn=True)
+        cfg["models"].pop("mlmm")
         batch = SimpleNamespace(
             cfg=cfg,
             mode="matched",

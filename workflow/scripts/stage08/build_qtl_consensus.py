@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.gapit import collect_audits
 from workflow.fast3 import check_consensus_input
 from workflow.tables import source_labels
 from workflow.scripts.stage08.sensitivity import write_fast3_sensitivity
@@ -42,6 +43,8 @@ def parse_args():
     p.add_argument("--camp-a-sigs", nargs="*", default=[])
     p.add_argument("--camp-a-single-env", nargs="*", default=[], help="trait:gwas_tsv pairs")
     p.add_argument("--camp-b-sigs", nargs="*", default=[])
+    p.add_argument("--blink-audit", default="")
+    p.add_argument("--mlmm-audit", default="")
     p.add_argument("--fast3-audit", default="")
     p.add_argument("--fast3-withheld", default="")
     p.add_argument("--bpea", default="")
@@ -652,6 +655,10 @@ def main():
 
     camp_a_raw = [h for p in args.camp_a_sigs for h in load_std_sig(p, CAMP_A_MODELS)]
     camp_b_raw = [h for p in args.camp_b_sigs for h in load_std_sig(p, CAMP_B_MODELS)]
+    if cfg.get("pipeline_version") or args.blink_audit or args.mlmm_audit:
+        collect_audits(cfg, args.trait, qc, {"blink": args.blink_audit, "mlmm": args.mlmm_audit}, camp_b_raw)
+        if any(not cfg["models"][h["MODEL"]] for h in camp_b_raw):
+            raise ValueError("Disabled model supplied formal evidence")
     if bool(args.fast3_audit) != bool(args.fast3_withheld):
         raise ValueError("Fast3 needs both the audit and the diagnostic table")
     if args.fast3_audit:

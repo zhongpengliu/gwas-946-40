@@ -148,13 +148,19 @@ stopifnot(x$best_k == 3, identical(x$samples,c("01","02")))'''
         (self.w / "cfg").write_text(yaml.safe_dump(cfg))
         # Exercise actual Stage 01 shell rules with local binaries in place of the HPC container.
         (self.w / "Snakefile").write_text(f'configfile: "cfg"\ninclude: "{RULES}/common.smk"\n'
-                                          f'SING = ""\ninclude: "{RULES}/stage01_genotype_qc.smk"\n')
-        self.invoke("snakemake", "--cores", "2", "--scheduler", "greedy", "s01_variant_qc_and_panels")
+                                          f'SING = ""\ninclude: "{RULES}/stage01_genotype_qc.smk"\n'
+                                          f'include: "{RULES}/hd_panel.smk"\n')
+        self.invoke("snakemake", "--cores", "2", "--scheduler", "greedy", "gapit_hd_panel")
         out = self.w / "output_dir/Stage01_GenotypeQC"
         self.assertEqual((out / "01.raw_subset/vcf_filter_counts.tsv").read_text().splitlines()[1], "502\t1\t1")
         bim = [x.split()[1] for x in (out / "rice946.final_clean.bim").read_text().splitlines()]
         with (out / "03.variant_qc/variant_qc_stats.tsv").open() as fh:
             self.assertEqual(bim, [r["SNP"] for r in csv.DictReader(fh, delimiter="\t")])
+        import json
+        qc = json.loads((out / "qc_metrics.json").read_text())
+        hd = (out / "rice946.ldprune_hd.bim").read_text().splitlines()
+        self.assertGreater(len(hd),0)
+        self.assertEqual(qc["panel_hd_snps"],len(hd))
         self.assertIn("Chr1__2", bim)
         self.assertTrue({"Chr1__1", "Chr1__3", "Chr1__4"}.isdisjoint(bim))
         with (out / "02.sample_qc/rice946.sample_qc_summary.tsv").open() as fh:

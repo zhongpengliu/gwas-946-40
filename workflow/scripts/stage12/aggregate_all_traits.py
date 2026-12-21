@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.scripts.stage12.delivery import (
     batch_settings, delivery_counts, finemapping_counts, read_finemapping, read_single_locus, validate_counts,
 )
+from workflow.gapit import summary as gapit_summary
+from workflow.models import scan_qc_path
 from workflow.tables import gene_labels, source_labels, table
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
@@ -43,8 +45,8 @@ def main():
             or Path(cfg.get("output_dir", tdir.parent)).resolve() != tdir.parent):
         raise ValueError("Stage 12 paths, traits or tag do not match the selected batch")
     preflight = read_preflight(cfg.get("env_versions_file"), identity["config_sha256"], identity["use_bpea"])
-    panel = Path(cfg["panel_dir"]) if "output_dir" in cfg and "panel_dir" in cfg else tdir.parent
-    qc = json.loads((panel / "Stage01_GenotypeQC/qc_metrics.json").read_text())
+    metrics = scan_qc_path(cfg) if "output_dir" in cfg else tdir.parent / "Stage01_GenotypeQC/qc_metrics.json"
+    qc = json.loads(metrics.read_text())
     scans = read_single_locus(tdir.parent / "Stage04_SingleLocus_LMM/gwas_lambda_qc.tsv", cfg, qc["n_snps_M"])
     identity.update(qc_metrics=qc, env_versions=preflight)
     if "output_dir" in cfg:
@@ -98,7 +100,7 @@ def main():
             "Total_QTLs": t1 + t2 + t3,
             "Top_Candidate_Genes": len(genes),
             "Single_Locus_Warnings": " | ".join(warnings) or "NONE",
-            **model_values,
+            **model_values, **gapit_summary(manifest["gapit"]),
             "SuSiE_Input": manifest["susie_input"],
             "SuSiE_Solver": manifest["susie_solver"],
             "Fast3_Calibration": manifest["fast3_calibration"],
