@@ -530,7 +530,9 @@ class Stage15(unittest.TestCase):
         from types import SimpleNamespace
         from openpyxl import load_workbook
         from workflow.scripts.stage15.report import supplement
-        batch = SimpleNamespace(coverage=[],master=[],master_fields=["Trait"])
+        from workflow.models import VERSION
+        batch = SimpleNamespace(coverage=[], master=[], master_fields=["Trait"],
+                                cfg=dict(pipeline_version=VERSION, models=dict(conditional_lmm=False)))
         opts = SimpleNamespace(traits=["Grain"])
         r = {"Gene_ID":"A", "QTL_ID":"region", "Trait":"Grain", "Priority_Class":"Novel_Strong_TierB",
              "BH_Planned":"0.7", "Evidence_Dimensions_Met":"2"}
@@ -541,6 +543,33 @@ class Stage15(unittest.TestCase):
         self.assertEqual(len(book.sheetnames), 5)
         self.assertEqual(book["Candidates"].max_row, 3)
         self.assertEqual(book["Catalog_Unmatched_A_B"].max_row, 2)
+        self.assertFalse((self.out/"Split_Signal_Conditional.tsv").exists())
+
+    def test_supplement_exports_split_diagnostics_when_enabled(self):
+        import pandas as pd
+        from types import SimpleNamespace
+        from workflow.models import VERSION
+        from workflow.scripts.stage09.split_checks import write_split
+        from workflow.scripts.stage15.report import supplement
+        left = dict(Trait="Grain", CHR="1", QTL_ID="L", Start="1", End="20", Rep_SNP="x", Rep_BP="10",
+                    Evidence_Tier="Tier 1", Parent_Start="1", Parent_End="50", Signal_Count="2",
+                    Signal_Index="1", Signal_Status="SPLIT_LOW_LD")
+        right = dict(left, QTL_ID="R", Start="21", End="50", Rep_SNP="y", Rep_BP="30",
+                     Evidence_Tier="Tier 3", Signal_Index="2")
+        path = self.root/"Grain/Stage09_FineMapping_Audit/conditional/split_signal_conditional.tsv"
+        write_split(path, [left,right], {"L":[right], "R":[left]}, {"x":0.01, "y":0.3},
+                    {"L":{"y":0.7}, "R":{"x":0.02}}, 3)
+        opts = SimpleNamespace(traits=["Grain"])
+        for v in (VERSION, "4.6.0"):
+            batch = SimpleNamespace(coverage=[], master=[left,right], master_fields=list(left),
+                                    cfg=dict(pipeline_version=v, models=dict(conditional_lmm=True), finemapping={}),
+                                    base=lambda t:self.root/t, values={"Grain":pd.Series([1,2,3])})
+            dest = self.out/v
+            supplement(batch, opts, [{"Trait":"Grain"}], [], [], [], (["Trait"],[]), (["Taxa"],[]), dest, regions=[])
+            result = dest/"Split_Signal_Conditional.tsv"
+            self.assertEqual(result.exists(), v==VERSION)
+            if v==VERSION:
+                self.assertEqual(result.read_text().splitlines()[1:], ["Grain\t"+r for r in path.read_text().splitlines()[1:]])
 
     def test_gene_catalog_rejects_partial_coordinates(self):
         from workflow.scripts.stage15.annotations import catalog
