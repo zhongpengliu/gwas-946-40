@@ -67,3 +67,35 @@ rule s08_build_qtl_consensus:
             --out-epi-pairs {output.epi_pairs} \
             --out-env-peaks {output.env_peaks} > {log} 2>&1
         """
+
+
+rule s08_interchr_review:
+    input:
+        impl = f"{SCRIPTS}/stage08/interchr.py",
+        config_file = "config/config.yaml",
+        pheno = f"{S02_OUT}/traits.clean.tsv",
+        subpop = f"{S03_OUT}/admixture/sample_subpop.tsv",
+        bed = f"{S01_OUT}/{PRE}.final_clean.bed",
+        bim = f"{S01_OUT}/{PRE}.final_clean.bim",
+        fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+        master = f"{T_S08}/Master_QTL_Consensus.tsv",
+        hits = f"{T_S08}/Candidate_Hit_QC.tsv",
+        gwas = f"{S04_STD}/{config['consensus']['study_wide_primary_model']}.{{trait}}.gwas.tsv",
+    output:
+        review = f"{T_S08}/InterChr_LD_Supplement.tsv",
+        subgroups = f"{T_S08}/InterChr_LD_Subgroups.tsv",
+    wildcard_constraints:
+        trait = TRAIT_REGEX,
+    log:
+        f"{LOG_DIR}/stage08/s08_interchr_review_{DOWNSTREAM_TAG}_{{trait}}.log",
+    threads: 1
+    resources:
+        mem_mb = 3000,
+        runtime = 30,
+    shell:
+        r"""
+        {HOST_PY} {input.impl:q} --config {input.config_file:q} --trait {wildcards.trait:q} \
+            --pheno-tsv {input.pheno:q} --subpop {input.subpop:q} --bfile {S01_OUT}/{PRE}.final_clean \
+            --master {input.master:q} --hits {input.hits:q} --gwas {input.gwas:q} \
+            --out {output.review:q} --out-subgroups {output.subgroups:q} > {log} 2>&1
+        """

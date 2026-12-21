@@ -47,14 +47,15 @@ def read_plan(path, selected):
     return {"name": names[0], "traits": list(traits)}
 
 
-def select_traits(table, selected, missing_codes=()):
+def select_traits(table, selected, missing_codes=(), *, audit_only=False):
     """First column = sample ID. By default every other column is quantitative."""
     with table.open(encoding="utf-8-sig", newline="") as stream:
         header = next(csv.reader(stream, delimiter="\t"), [])
     traits = selected if selected is not None else header[1:]
     if not header or not traits or len(set(traits)) != len(traits):
         raise ValueError("Expected a TSV with an ID column and distinct trait columns")
-    validate_traits(traits)
+    if not audit_only:
+        validate_traits(traits)
     if header[0] in traits:
         raise ValueError("The sample ID column cannot be a trait name")
     rows = read_unique(table, "\t", None, traits)
@@ -73,7 +74,8 @@ def select_traits(table, selected, missing_codes=()):
         if retained_codes:
             print(f"Warning: {trait} keeps {sorted(retained_codes)} as measurements. "
                   "Use --missing-code if they represent missing values.")
-        trait_values(rows, rows, trait)
+        if not audit_only:
+            trait_values(rows, rows, trait)
     return traits, rows
 
 
@@ -167,7 +169,7 @@ def run_step(args, run, config, cfg):
     if step == "12":
         patterns.extend(["AllTraits_Master_*", "AllTraits_Pipeline_*", "AllTraits_Tier_x_*"])
     if step == "14":
-        patterns.append("AllTraits_Tier_Robustness.*")
+        patterns.extend(["AllTraits_Tier_Robustness.*", "AllTraits_Model_Sensitivity.*"])
     for pattern in patterns:
         existing = next(out.glob(pattern), None)
         if existing is not None:
@@ -210,6 +212,11 @@ def run_step(args, run, config, cfg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    audit = commands.add_parser("audit", help="Review a raw numeric TSV without creating or changing a batch")
+    audit.add_argument("table", type=Path)
+    audit.add_argument("out", type=Path)
+    audit.add_argument("--traits", nargs="+")
+    audit.add_argument("--missing-code", type=float, action="append", default=[])
     init = commands.add_parser("init", help="Create runs/NAME from a phenotype TSV")
     init.add_argument("name")
     init.add_argument("table", type=Path)
@@ -247,6 +254,19 @@ def main():
     study.add_argument("batches", nargs="+", help="Explicit run names, in any order")
     study.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
+    if args.command == "audit":
+        from workflow.scripts.stage02.phenotype_review import review
+        try:
+            names,rows = select_traits(args.table, args.traits, args.missing_code, audit_only=True)
+            columns = {t:[number(row[t], t) for row in rows.values()] for t in names}
+            if not rows:
+                raise ValueError("The phenotype table contains no samples")
+            args.out.mkdir(parents=True)
+            review(args.out, list(rows), columns)
+            print(f"Read {len(rows)} samples. Review {args.out}/Trait_Pairs.tsv and Measurement_Review.tsv")
+        except (ValueError, OSError, csv.Error) as error:
+            parser.error(str(error))
+        return
     if args.command == "step" and args.local is not None and args.local < 1:
         parser.error("--local requires a positive number of CPU cores")
     if not all(NAME.fullmatch(n) for n in [args.name, *getattr(args, "batches", [])]):

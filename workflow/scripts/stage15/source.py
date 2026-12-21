@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from workflow.models import V46_SOURCES, analysis_tag, validate_models
+from workflow.models import VERSION, V46_SOURCES, analysis_tag, validate_models
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 from workflow.scripts.stage12.delivery import (
@@ -24,7 +24,7 @@ def configuration(run):
     file = run/"config/config.yaml"
     cfg = yaml.safe_load(file.read_bytes())
     if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", "4.5.0", *V46_SOURCES):
-        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0, 4.6.0 or current batch.")
+        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0, 4.6.0, 4.6.0-rc.2 or current batch.")
     if (run.parent.name != "runs" or cfg["project_dir"] != str(run.parent.parent)
             or cfg["output_dir"] != str(run/"output") or file.is_symlink()):
         raise ValueError("Source paths disagree with the original batch")
@@ -141,6 +141,10 @@ class Batch:
         verify_table(candidates/"Trait_Coverage.tsv", COVERAGE, self.coverage)
         self.audit_fields, self.robust = read_audit(self.out/f"AllTraits_Tier_Robustness.{self.tag}.tsv")
         verify_sensitivity(self.out, self.tag, self.robust, workers)
+        self.reviews = None
+        if cfg["pipeline_version"]==VERSION:
+            from .reviews import read_reviews
+            self.reviews = read_reviews(self)
 
     def subpopulations(self):
         _, rows = table(self.panel/"Stage03_StructureLD/admixture/sample_subpop.tsv", ["Sample", "Subpop"])

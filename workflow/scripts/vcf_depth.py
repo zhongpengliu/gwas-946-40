@@ -71,3 +71,33 @@ def call_group(calls, depths, miss_cut, dp_cut):
     if n_missing:
         return "Partial_Missing"
     return "Hap_" + "".join(calls)
+
+
+def depth_means(lines, ids):
+    """Mean FORMAT/DP at recorded variant positions, including zero regardless of GT."""
+    totals = {s:[0,0] for s in ids}
+    for line in lines:
+        cells = line.rstrip("\n").split("\t")[1:]
+        if len(cells)!=len(totals):
+            raise ValueError("Incomplete sample depths")
+        seen = set()
+        for cell in cells:
+            sample,raw = cell.rsplit("=",1)
+            if sample in seen or sample not in totals:
+                raise ValueError("Duplicate or unknown depth sample")
+            seen.add(sample)
+            dp = parse_depth(raw)
+            if dp is not None:
+                totals[sample][0] += 1
+                totals[sample][1] += dp
+    return {s:(n,total/n if n else None) for s,(n,total) in totals.items()}
+
+
+def interval_depth(prefix, vcf, chrom, start, end, ids):
+    """Do not substitute site INFO/DP or treat unrecorded bases as zero coverage."""
+    if end < start:
+        return depth_means([],ids)
+    cmd = [*prefix, "bcftools", "query", "-s", ",".join(ids), "--regions-overlap", "0",
+           "-r", f"{chrom}:{start}-{end}",
+           "-f", "%POS[\t%SAMPLE=%DP]\n", vcf]
+    return depth_means(subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines(),ids)

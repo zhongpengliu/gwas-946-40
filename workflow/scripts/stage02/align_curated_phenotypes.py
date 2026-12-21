@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.models import MAGMA_MIN_N
+from workflow.scripts.stage02.phenotype_review import review
 
 
 def parse_args():
@@ -209,6 +210,8 @@ def main():
                      f"{statistics.stdev(obs)}\t{min(obs)}\t{max(obs)}\n")
         detail = trait_audit(t, len(obs), herit.get(t, {}), h2_map.get(t), t in qei)
 
+        detail["var_y"] = statistics.variance(obs)
+        detail["n_zero"] = obs.count(0.0)
         detail["excluded_observed"] = excluded_observed(rows, taxa, t)
         return t, column, summary, detail
 
@@ -235,6 +238,10 @@ def main():
     out = Path(args.out_dir)
     by_trait = out / "traits_by_name"
     by_trait.mkdir(parents=True, exist_ok=True)
+    numeric = {t:[float(x) if x != "NA" else None for x in col] for t,col in values.items()}
+    for t,counts in review(out,taxa,numeric,workers).items():
+        details[t].update(counts)
+    audit["review_scope"] = "SELECTED_COLUMNS_PANEL_ONLY"
 
     def write(dest, lines):
         tmp = Path(str(dest) + ".tmp")

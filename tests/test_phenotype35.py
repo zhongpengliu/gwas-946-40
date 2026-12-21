@@ -45,6 +45,42 @@ class PhenotypeTests(unittest.TestCase):
             align.main()
         return json.loads((self.out / "phenotype_audit.json").read_text())
 
+    def test_review_uses_joint_panel_measurements_and_never_changes_data(self):
+        self.fam.write_text(self.fam.read_text()+"f S51\nf S52\n")
+        self.table.write_text("Taxa\tA_BLUP\tB\tEnv\n"+"".join(
+            f"S{i}\t{i}\t{i if i!=30 else 31}\t{3*i+1}\n" for i in range(1,51))
+            +"S51\t-9\tNA\t0\nS52\tNA\t5000\tNA\noutside\t133\t255\t-99\n")
+        audit = self.stage02(extra="Env")
+        pairs = read(self.out/"Trait_Pairs.tsv","\t")
+        self.assertEqual(len(pairs),3)
+        self.assertEqual((pairs[0]["Trait_A"],pairs[0]["Trait_B"],pairs[0]["N_Joint"],
+                          pairs[0]["N_Equal"]),("A_BLUP","B","50","49"))
+        self.assertIn("NEAR_IDENTICAL",pairs[0]["Review"])
+        self.assertEqual(audit["phenotype_qc_by_trait"]["B"]["n_valid"],51)
+        self.assertGreater(audit["phenotype_qc_by_trait"]["B"]["var_y"],1000)
+        flagged = read(self.out/"Measurement_Review.tsv","\t")
+        self.assertEqual({(r["Taxa"],r["Trait"]) for r in flagged},
+                         {("S51","A_BLUP"),("S51","Env"),("S52","B")})
+        matrix = read(self.out/"traits.clean.tsv","\t")
+        self.assertEqual(matrix[-2]["A_BLUP"],"-9.0")
+        self.assertEqual(matrix[-1]["B"],"5000.0")
+
+    def test_review_before_selecting_columns_is_standalone(self):
+        self.table.write_text("ID\tOne\tTwo\tOther\n001\t1\t7\tNA\n002\t2\t9\t-9\n"
+                              "003\t3\t11\t2\n004\tNA\t13\t2\n005\tNA\t-9\t2\n")
+        src = self.table.read_bytes()
+        cmd = [sys.executable,str(R_SCRIPT.parents[3]/"gwas.py"),"audit",str(self.table),
+               str(self.out),"--missing-code","-9"]
+        subprocess.run(cmd,check=True)
+        pairs = read(self.out/"Trait_Pairs.tsv","\t")
+        self.assertIn("HIGH_CORRELATION",pairs[0]["Review"])
+        self.assertIn("LIMITED_OVERLAP",pairs[0]["Review"])
+        self.assertEqual(pairs[1]["N_Joint"],"1")
+        self.assertEqual(pairs[2]["Pearson_r"],"NA")
+        self.assertEqual(self.table.read_bytes(),src)
+        self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
+        self.assertFalse((self.out/"traits.clean.tsv").exists())
+
     def test_heritability_is_keyed_by_column_not_suffix(self):
         self.herit.write_text("output_col,H2,source_type\nB,0.8,BLUP\nA_BLUP,0.5,SingleEnv\n")
         audit = self.stage02()

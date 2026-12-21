@@ -60,7 +60,7 @@ rule s10_annotate_panel:
         r"""
         set -euo pipefail
         bash {input.impl:q} {SIF:q} {BIND:q} {S10_DB:q} {input.vcf:q} \
-            {params.chrom:q} {output.ann:q} {threads} > {log:q} 2>&1
+            {params.chrom:q} {output.ann:q} {threads} {CONTAINER:q} > {log:q} 2>&1
         """
 
 
@@ -119,7 +119,7 @@ rule s10_snpeff_annotate_tier12:
         set -euo pipefail
         mkdir -p $(dirname {log})
         bash {input.impl:q} {SIF:q} {BIND:q} {input.bed:q} {input.vcf:q} \
-            {S10_DB:q} {output.ann_vcf:q} {threads} > {log:q} 2>&1
+            {S10_DB:q} {output.ann_vcf:q} {threads} {CONTAINER:q} > {log:q} 2>&1
         """
 
 

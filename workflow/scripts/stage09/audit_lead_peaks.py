@@ -126,11 +126,12 @@ def main():
         p.add_argument("--" + name, required=True)
     p.add_argument("--primary-trait", required=True)
     p.add_argument("--bind", default="/public")
+    p.add_argument("--container", choices=("singularity","apptainer"), default="singularity")
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
     if args.workers < 1:
         p.error("workers must be positive")
-    prefix = ["singularity", "exec", "-B", args.bind, args.sif]
+    prefix = [args.container, "exec", "-B", args.bind, args.sif]
     with open(args.clean_fam, encoding="utf-8") as fh:
         iids = [line.split()[1] for line in fh if line.strip()]
     with open(args.pheno_tsv, newline="", encoding="utf-8") as fh:

@@ -15,7 +15,7 @@ class LDPlotTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.row = dict(name="w1", QTL_ID="q", chrom=2, start=10, end=40)
-        self.args = Namespace(sif="tools.sif", bind="/data", vcf_gz="panel.vcf.gz", max_snps=400)
+        self.args = Namespace(container="singularity", sif="tools.sif", bind="/data", vcf_gz="panel.vcf.gz", max_snps=400)
 
     def test_tool_error_or_timeout_stops_the_stage(self):
         for error in [subprocess.CalledProcessError(2, "bcftools"), subprocess.TimeoutExpired("bcftools", 5)]:

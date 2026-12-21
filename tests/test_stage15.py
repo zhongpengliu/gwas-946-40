@@ -560,15 +560,15 @@ class Stage15(unittest.TestCase):
         write_split(path, [left,right], {"L":[right], "R":[left]}, {"x":0.01, "y":0.3},
                     {"L":{"y":0.7}, "R":{"x":0.02}}, 3)
         opts = SimpleNamespace(traits=["Grain"])
-        for v in (VERSION, "4.6.0"):
+        for v in (VERSION, "4.6.0-rc.2", "4.6.0"):
             batch = SimpleNamespace(coverage=[], master=[left,right], master_fields=list(left),
                                     cfg=dict(pipeline_version=v, models=dict(conditional_lmm=True), finemapping={}),
                                     base=lambda t:self.root/t, values={"Grain":pd.Series([1,2,3])})
             dest = self.out/v
             supplement(batch, opts, [{"Trait":"Grain"}], [], [], [], (["Trait"],[]), (["Taxa"],[]), dest, regions=[])
             result = dest/"Split_Signal_Conditional.tsv"
-            self.assertEqual(result.exists(), v==VERSION)
-            if v==VERSION:
+            self.assertEqual(result.exists(), v!="4.6.0")
+            if v!="4.6.0":
                 self.assertEqual(result.read_text().splitlines()[1:], ["Grain\t"+r for r in path.read_text().splitlines()[1:]])
 
     def test_gene_catalog_rejects_partial_coordinates(self):

@@ -213,7 +213,7 @@ rule s03_poplddecay:
         {HOST_PY} {input.impl:q} \
             --vcf {input.vcf_gz} --out-stat-gz {output.stat_gz} \
             --max-dist {params.max_dist} --chroms $CHROMS \
-            --threads {threads} --sif {SIF} --bind {BIND} --tmpdir {TMPDIR} > {log} 2>&1
+            --threads {threads} --sif {SIF} --bind {BIND} --container {CONTAINER} --tmpdir {TMPDIR} > {log} 2>&1
         {SING} Rscript {input.plot_ld:q} \
             {S03_LD}/ld_decay "All={output.stat_gz}" >> {log} 2>&1
         """

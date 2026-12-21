@@ -14,7 +14,7 @@ if [[ -e "$out" || -e "$out.tbi" ]]; then
     exit 1
 fi
 cd "$database"
-container=(singularity exec -B "$bind" "$sif")
+container=("${8:-singularity}" exec -B "$bind" "$sif")
 expected=$("${container[@]}" bcftools index -s "$vcf" | awk -v c="$chrom" '$1==c {print $3}')
 [[ "$expected" =~ ^[0-9]+$ ]]
 # Separate Java and BGZF workers. A failed extraction or annotation fails the whole rule.

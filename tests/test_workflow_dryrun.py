@@ -143,7 +143,17 @@ class TestWorkflowDryRun(unittest.TestCase):
                               9: "/susie_summary.json", 10: "/ricepilaf.done",
                               11: "/Top_Gene_Haplotype_Contrasts.tsv", 12: "/Final_Integrated_GWAS_Report.md"}
                     self.assertEqual(sum(p.endswith(suffix[index]) for p in files), n)
+                if index == 5:
+                    self.assertEqual(sum(p.endswith("/null_fit_scale_probe.tsv") for p in files), n if diagnostics else 0)
+                if index == 8:
+                    for filename in ("InterChr_LD_Supplement.tsv","InterChr_LD_Subgroups.tsv"):
+                        self.assertEqual(sum(p.endswith("/"+filename) for p in files),n)
+                if index == 11:
+                    for filename in ("Haplotype_Missingness_Audit.tsv","Haplotype_Depth_Diagnostics.tsv"):
+                        self.assertEqual(sum(p.endswith("/"+filename) for p in files), n)
+                    self.assertEqual(sum(p.endswith("/Panel_Call_Rates.imiss") for p in files),1)
                 if index == 14:
+                    self.assertEqual(sum("AllTraits_Model_Sensitivity." in p for p in files),1)
                     self.assertEqual(sum("AllTraits_Tier_Robustness." in p for p in files), 1)
                 if not diagnostics and index in (7, 9):
                     plan = subprocess.run([SNAKEMAKE, "-s", str(ROOT / "workflow/step.smk"), "selected_step",

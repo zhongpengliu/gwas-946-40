@@ -1,6 +1,6 @@
 # Fast3 日志怎么读
 
-本页对应 v4.6.0 默认的定量性状流程和 Fast3VmrMLM 3.0。运行入口见 [README](README.md)。同一面板换表型时，每列都要重新判断是否发生回退。
+本页对应 v4.7.0 默认的定量性状流程和 Fast3VmrMLM 3.0。运行入口见 [README](README.md)。同一面板换表型时，每列都要重新判断是否发生回退。
 
 **先看这列性状的 `Fast3_Evidence`。** 在 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 或 Stage15 补充表 S1 中找到它。
 
@@ -10,6 +10,15 @@
 | `DIAGNOSTIC_ONLY` | 保留原始扫描和诊断命中。该列的 Fast3 正式命中数必须为 0，区间由其他模型决定。 |
 | `DISABLED` | 该批关闭了这个模型。 |
 | `NOT_RECORDED` | 旧记录没有这个字段。需要查看原批次日志，无法据此推断拟合状态。 |
+
+## 改变计算单位会怎样
+
+默认 full 模式在正式扫描后生成 `fast3_qtn/null_fit_scale_probe.tsv`。同一组材料的自动变换与中心化结果保持不变，固定亲缘矩阵和随机种子，比较原尺度、SD=10 和 SD=1 的 AI 空模型。这样可以区分单位变化与秩变换改变。原生对照写 `NOT_RUN_ORIGINAL`。
+
+- `Decision` 取自正式空模型。`Original_Status` 是配对重算，单独报告，不覆盖原始判定。
+- `Status` 只比较原尺度与 SD=10。`Path_Change` 检查三次求解状态是否一致。状态相同也要比较数值，不能据此保证单位不敏感。
+- `Fraction_Delta` 是 SD=10 减原尺度的 G/(E+G)，两者都收敛时才报告。没有对照方差时保留 NA。两次返回零不能证明真实遗传方差为零。
+- SCALE_SENSITIVE 不触发自动换尺度。HE 回退的命中继续隔离。诊断只能描述当前性状和测试的三个尺度。
 
 ## 日志中有三处容易混淆的上限
 

@@ -122,6 +122,10 @@ def independent_probes(commands):
 host = [
     ("snakemake", [rt["snakemake_bin"], "--version"]),
     ("host_python", [rt["host_python"], "--version"]),
+    ("plot_python", [rt.get("plot_python",rt["host_python"]), "-c",
+                     "import sys, yaml, numpy, scipy, pandas, matplotlib, openpyxl, pysam, PIL; "
+                     "print(sys.version.split()[0],numpy.__version__,scipy.__version__,pandas.__version__,"
+                     "matplotlib.__version__,openpyxl.__version__,pysam.__version__,PIL.__version__)"]),
     ("host_statistics", [rt["host_python"], "-c", "import numpy, scipy.stats, pysam, yaml; print(numpy.__version__, scipy.__version__, pysam.__version__)"]),
     ("susie_inf", [rt["host_python"], "-B", "-c",
                    "import sys; sys.path.insert(0,sys.argv[1]); import susieinf; print(susieinf.__file__)",
@@ -153,7 +157,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
 # 4. Singularity container checks
 sif = rt["sif"]
 bind = rt["singularity_bind"]
-sing_prefix = ["singularity", "exec", "-B", bind, sif]
+sing_prefix = [rt.get("container_engine","singularity"), "exec", "-B", bind, sif]
 # 无参数调用会异常退出。用模拟数据实际检查亲缘矩阵和关联结果。
 rng = random.Random(350)
 if models["emmax"]:

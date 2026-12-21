@@ -207,7 +207,7 @@ def parse_gemma_assoc(label: Path, prefix: Path, observed: int, exclude_snp: str
 def run_gemma(bfile, args, cov, miss, n_observed, label):
     """Use the same response and observed samples as the Stage 04 baseline."""
     command = [
-        "singularity", "exec", "-B", args.bind, args.sif, "gemma",
+        args.container, "exec", "-B", args.bind, args.sif, "gemma",
         "-bfile", str(bfile), "-p", args.gemma_pheno, "-k", args.kin, "-c", str(cov),
         "-lmm", "1", "-miss", str(miss), "-maf", "0.01", "-hwe", "0",
         "-outdir", str(bfile.parent), "-o", label,
@@ -232,6 +232,7 @@ def main():
     p.add_argument("--gwas-gemma", default="", help="Baseline GEMMA summary stats for same-model local comparison")
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
+    p.add_argument("--container", choices=("singularity","apptainer"), default="singularity")
     p.add_argument("--out", required=True)
     p.add_argument("--out-split", help="Separate diagnostic table for reciprocal checks of split siblings")
     p.add_argument("--workers", type=int, default=1)
@@ -286,7 +287,7 @@ def main():
         raise ValueError("Duplicate conditional QTL or lead")
     panel = read_leads(args.bfile, positions, fam_iids)
     gemma_base = load_gemma_baseline(args.gwas_gemma, targets, local_pad, baseline)
-    prefix = ["singularity", "exec", "-B", args.bind, args.sif]
+    prefix = [args.container, "exec", "-B", args.bind, args.sif]
     has_dp = has_format_dp(prefix, args.raw_vcf) if anchors else False
 
     def fit_qtl(q):
@@ -309,7 +310,7 @@ def main():
             # Slice exact local window [Start - scan_pad, End + scan_pad] (same-locus conditional check, ~20x faster than whole-chr!)
             c_bfile = tmpd / "win_geno"
             p_win = subprocess.run(
-                ["singularity", "exec", "-B", args.bind, args.sif, "plink", "--bfile", args.bfile,
+                [args.container, "exec", "-B", args.bind, args.sif, "plink", "--bfile", args.bfile,
                  "--threads", "1", "--chr", ch, "--from-bp", str(scan_lo), "--to-bp", str(scan_hi),
                  "--make-bed", "--keep-allele-order", "--allow-no-sex", "--allow-extra-chr",
                  "--out", str(c_bfile)],

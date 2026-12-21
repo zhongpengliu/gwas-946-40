@@ -2,6 +2,7 @@
 import argparse
 import os
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -107,6 +108,14 @@ def publish(root, args):
     version = "with_bpea" if cfg["models"]["bpea"] else "no_bpea"
     if raw.pop("version", version) != version:
         raise ValueError("Requested BPEA mode differs from the source")
+    # The current initialized batch can use an isolated plotting environment.
+    # An explicitly supplied archive never chooses an executable for the caller.
+    interpreter = cfg.get("runtime",{}).get("plot_python")
+    if (not listing and not hasattr(args,"plot_source_run") and interpreter
+            and os.path.abspath(sys.executable)!=interpreter):
+        if not Path(interpreter).is_absolute() or not os.access(interpreter,os.X_OK):
+            raise ValueError(f"Unavailable plot_python: {interpreter}")
+        os.execv(interpreter,[interpreter,str(root/"gwas.py"),*sys.argv[1:]])
     workers = cpu_limit(args.local, raw)
     # Limit inner math libraries before parsing coordinates or importing NumPy.
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",

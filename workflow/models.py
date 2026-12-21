@@ -4,8 +4,9 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.6.0-rc.2"
-V46_SOURCES = ("4.6.0", VERSION)  # Preserve all v4.6 checks when rendering a pre-rc.2 batch.
+VERSION = "4.7.0"
+SIGNAL_SOURCES = ("4.6.0-rc.2", VERSION)
+V46_SOURCES = ("4.6.0", *SIGNAL_SOURCES)
 Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product bound
 # MAGMA v1.10 requires this many observed samples for --pval N= in either mode.
 MAGMA_MIN_N = 50

@@ -1,5 +1,6 @@
 """Resolve one site's active tools and either a fixed panel or new genotype inputs."""
 import math
+import os
 from pathlib import Path
 import re
 
@@ -22,13 +23,17 @@ def active_runtime(models):
     return keys
 
 
-def selected_paths(cfg, section, keys):
+def selected_paths(cfg, section, keys, directory):
     paths = {}
     for key in keys:
         value = cfg[section].get(key)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Missing site setting: {section}.{key}")
-        paths[key] = str(Path(value).expanduser()) if value.startswith("~/") else value
+        if key.endswith("_conda_env") and "/" not in value:
+            paths[key] = value
+        else:
+            # Keep a virtual environment's bin/python link rather than its base interpreter.
+            paths[key] = os.path.abspath(directory / Path(value).expanduser())
     return paths
 
 
@@ -62,6 +67,15 @@ def load_site(args):
     cfg = yaml.safe_load(args.site.read_text())
     if not isinstance(cfg, dict):
         raise ValueError("Expected a YAML site configuration")
+    directory = args.site.absolute().parent
+    if cfg.get("site_only") is True:
+        # Local deployment settings replace all site values. No inherited paths or queues.
+        allowed = {"site_only","runtime","input","prefix","panel_dir","slurm"}
+        if cfg.keys()-allowed:
+            raise ValueError("site_only accepts only runtime, input, prefix, panel_dir and slurm")
+        defaults = yaml.safe_load((Path(__file__).resolve().parents[1]/"config/config.yaml").read_text())
+        cfg = {**{k:v for k,v in defaults.items() if k not in allowed}, "slurm":{}, **cfg}
+        cfg.pop("site_only")
     for key in ("runtime", "input", "qc", "models", "structure", "traits", "finemapping",
                 "consensus", "gene_prioritization", "ricepilaf", "slurm"):
         if not isinstance(cfg.get(key), dict):
@@ -91,8 +105,16 @@ def load_site(args):
     limit = cfg["slurm"].get("max_threads")
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError("slurm.max_threads must be a positive integer or null")
-    cfg["runtime"] = selected_paths(cfg, "runtime", active_runtime(cfg["models"]))
-    cfg["input"] = selected_paths(cfg, "input", ["chrom_map", "ref_fasta", "ref_gff3"])
+    engine = cfg["runtime"].get("container_engine","singularity")
+    if engine not in ("singularity","apptainer"):
+        raise ValueError("runtime.container_engine must be singularity or apptainer")
+    keys = active_runtime(cfg["models"])
+    if "plot_python" in cfg["runtime"]:
+        keys.append("plot_python")
+    cfg["runtime"] = selected_paths(cfg, "runtime", keys, directory)
+    cfg["runtime"]["container_engine"] = engine
+    cfg["runtime"].setdefault("plot_python",cfg["runtime"]["host_python"])
+    cfg["input"] = selected_paths(cfg, "input", ["chrom_map", "ref_fasta", "ref_gff3"], directory)
     vcf = getattr(args, "vcf", None)
     keep = getattr(args, "keep_samples", None)
     if vcf or keep:
@@ -104,5 +126,6 @@ def load_site(args):
         panel = args.panel or cfg.get("panel_dir")
         if not panel:
             raise ValueError("Specify --panel or build with --vcf and --keep-samples")
-        cfg["panel_dir"] = str(Path(panel).expanduser().resolve())
+        base = Path.cwd() if args.panel else directory
+        cfg["panel_dir"] = str((base/Path(panel).expanduser()).resolve())
     return cfg

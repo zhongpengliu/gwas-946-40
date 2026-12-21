@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 suppressPackageStartupMessages(library(Fast3VmrMLM))
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 4 || length(args) > 9) stop("Usage: run_fast3_qtn.R <geno_prefix> <phe_csv> <out_dir> <n_threads> [svpal] [svrad] [svmlod] [seed=2026] [full|original]")
+if (length(args) < 4 || length(args) > 10) stop("Usage: run_fast3_qtn.R <geno_prefix> <phe_csv> <out_dir> <n_threads> [svpal] [svrad] [svmlod] [seed=2026] [full|original] [out-scale]")
 fileGen <- args[1]; filePhe <- args[2]; fileOut <- args[3]; nThreads <- as.integer(args[4])
 svpal <- if (length(args) >= 5) as.numeric(args[5]) else 0.01
 svrad <- if (length(args) >= 6) as.numeric(args[6]) else 2e4
@@ -52,3 +52,14 @@ if (mode=="original") {
         fileOut=fileOut, DrawPlot=FALSE)
 }
 cat("FAST3_QTN_DONE\n")
+
+if (length(args)==10L) {
+    if (mode=="full") {
+        source(file.path(dirname(normalizePath(script)),"fast3_scale.R"))
+        scale_report(original,filePhe,kin,fileOut,seed,args[10])
+    } else {
+        trait <- names(read.csv(filePhe,nrows=0,check.names=FALSE))[2]
+        write.table(data.frame(Trait=trait,Decision="NATIVE_CONTROL",Status="NOT_RUN_ORIGINAL"),
+                    args[10],sep="\t",quote=FALSE,row.names=FALSE)
+    }
+}

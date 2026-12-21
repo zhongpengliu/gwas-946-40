@@ -3,7 +3,7 @@ from collections import defaultdict
 from html import escape
 from urllib.parse import quote
 
-from workflow.models import VERSION
+from workflow.models import SIGNAL_SOURCES, VERSION
 from workflow.tables import table
 from workflow.scripts.stage13.candidate_review import COVERAGE
 from workflow.scripts.stage09.split_checks import FIELDS as SPLIT_FIELDS, read_split
@@ -54,10 +54,19 @@ def scope_text(coverage, selected):
 
 
 def supplement(batch, opts, qc_rows, known, candidates, effects, freq, top, folder, regions):
+    known_fields, candidate_fields = KNOWN_FIELDS, CANDIDATE_FIELDS
+    if getattr(batch, "reviews", None) is not None:
+        from .reviews import annotate, diagnostic_tables
+        known_fields,known = annotate(batch.reviews,KNOWN_FIELDS,known,"MSUID")
+        candidate_fields,candidates = annotate(batch.reviews,CANDIDATE_FIELDS,candidates,"Gene_ID")
+        checks = diagnostic_tables(batch.reviews,opts.traits)
+        for name,columns,rows in checks:
+            write_tsv(folder/"Diagnostics"/(name+".tsv"),columns,rows)
+        workbook(folder/"Diagnostics"/"Sensitivity_Review.xlsx",checks)
     # Keep all candidates in S3 so the reader can see the original family and negative results.
     tables = [("Table_S1_Traits_QC", list(qc_rows[0]), qc_rows),
-              ("Table_S2_Known_Genes", KNOWN_FIELDS, known),
-              ("Table_S3_Candidates", CANDIDATE_FIELDS, candidates),
+              ("Table_S2_Known_Genes", known_fields, known),
+              ("Table_S3_Candidates", candidate_fields, candidates),
               ("Table_S4_Shared_Directions", EFFECT_COLUMNS, effects),
               ("Table_S5_Differentiation", *freq), ("Table_S6_Top20", *top)]
     for name, columns, rows in tables:
@@ -67,14 +76,14 @@ def supplement(batch, opts, qc_rows, known, candidates, effects, freq, top, fold
     novel = [r for r in candidates if r["Priority_Class"] in ("Novel_Star_TierA", "Novel_Strong_TierB")]
     novel.sort(key=lambda r: (r["Priority_Class"], float(r["BH_Planned"]) if r["BH_Planned"] != "NA" else 2.,
                               -int(r["Evidence_Dimensions_Met"]), r["Trait"], r["QTL_ID"], r["Gene_ID"]))
-    write_tsv(folder/"Catalog_Unmatched_A_B.tsv", CANDIDATE_FIELDS, novel)
+    write_tsv(folder/"Catalog_Unmatched_A_B.tsv", candidate_fields, novel)
     workbook(folder/"Integrated_Evidence.xlsx", [
-        ("Traits", list(qc_rows[0]), qc_rows), ("Catalog_Hits", KNOWN_FIELDS, known),
-        ("Catalog_Unmatched_A_B", CANDIDATE_FIELDS, novel),
-        ("Candidates", CANDIDATE_FIELDS, candidates), ("Shared_Regions", REGION_COLUMNS, regions)])
+        ("Traits", list(qc_rows[0]), qc_rows), ("Catalog_Hits", known_fields, known),
+        ("Catalog_Unmatched_A_B", candidate_fields, novel),
+        ("Candidates", candidate_fields, candidates), ("Shared_Regions", REGION_COLUMNS, regions)])
     selected = [r for r in batch.master if r["Trait"] in opts.traits]
     write_tsv(folder/"Consensus_All_Tiers.tsv", batch.master_fields, selected)
-    if batch.cfg["pipeline_version"] == VERSION and batch.cfg["models"]["conditional_lmm"]:
+    if batch.cfg["pipeline_version"] in SIGNAL_SOURCES and batch.cfg["models"]["conditional_lmm"]:
         comparisons = []
         tiers = batch.cfg["finemapping"].get("conditional_tiers", ["Tier 1", "Tier 2"])
         for t in opts.traits:
@@ -120,7 +129,7 @@ def methods(batch, atlas, qc_rows):
                if batch.mode == "matched" else "This comparison batch paired Wald z statistics with unadjusted LD. Posterior estimates may be sensitive to that choice.")
     split_cn = split_en = ""
     sides_cn, sides_en = "左右各扩展 10 kb", "extended by 10 kb on each side"
-    if batch.cfg["pipeline_version"] == VERSION:
+    if batch.cfg["pipeline_version"] in SIGNAL_SOURCES:
         cc = batch.cfg["consensus"]
         pad, gap = cc["seed_pad_bp"], cc["merge_gap_bp"]
         ld, vote = cc.get("samechr_high_ld_r2", 0.30), cc["tier1_min_lead_r2"]
@@ -140,6 +149,12 @@ def methods(batch, atlas, qc_rows):
             split_en += " For split parents with an eligible child, reciprocal GEMMA checks compared the same target marker before and after conditioning, for diagnosis only."
         sides_cn = "向外各扩展 10 kb，拆分的内侧边界不扩展"
         sides_en = "extended by 10 kb on each side except at internal split boundaries"
+    expanded_cn = expanded_en = ""
+    if batch.cfg["pipeline_version"]==VERSION:
+        from .methods import analysis_details
+        details_cn,details_en = analysis_details(batch, qc_rows)
+        expanded_cn = "\n\n"+details_cn
+        expanded_en = "\n\n"+details_en
     return f"""# 材料与方法初稿 / Methods draft
 
 {batch.run.name} · v{batch.cfg['pipeline_version']} → Stage15 v{VERSION} · {batch.tag}
@@ -152,7 +167,7 @@ def methods(batch, atlas, qc_rows):
 
 曼哈顿图的主模型为 {model}。Bonferroni 阈值为 {qc['bonf_p']:.9g}，按 {qc['m_eff']:,} 个有效检验计算的参考线为 {qc['p_eff']:.9g}。主图沿用 Stage08 的分级，在每个区间{sides_cn}，分别选取对应模型中 P 值最小的位点。已知基因文字考虑区间两侧各 50 kb，表 S2 要求区间重叠或该基因列入本区间的 Stage11 表。邻近关系不证明因果。背景点在 −log₁₀(P) 低于 3.5 时按显示网格去重，统计量和高峰使用全部有效记录。
 
-{split_cn}\n\n{fine_cn} 仅使用收敛窗口的后验值。图中的 LD 为面板内两个位点同时有分型的材料上计算的剂量相关系数平方。单倍型图使用 Stage11 的分组均值与标准误，Q+K 检验和多重校正沿用 Stage13 交付。只画部分性状时保留原检验范围。BH_Planned 缺失时不能声称通过计划范围校正。
+{split_cn}\n\n{fine_cn} 仅使用收敛窗口的后验值。图中的 LD 为面板内两个位点同时有分型的材料上计算的剂量相关系数平方。单倍型图使用 Stage11 的分组均值与标准误，Q+K 检验和多重校正沿用 Stage13 交付。只画部分性状时保留原检验范围。BH_Planned 缺失时不能声称通过计划范围校正。{expanded_cn}
 
 共享区间由同一染色体间隔不超过 100 kb 的一级和二级区间合并，至少涉及两个性状。选取 Min_P 最小的区间，用该区间的代表位点作锚点，以 BIM A1 为效应等位基因。共享区域内涉及的性状检验数用于 Bonferroni 校正。共享和同向只描述当前样本。表型相关性使用成对完整记录。高低极端组、分层秩和检验、分化、剂量评分及可选标记比较均为探索性结果。
 
@@ -162,7 +177,7 @@ def methods(batch, atlas, qc_rows):
 
 The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNPs. Observations per selected trait were {samples}. The configuration specified {pc} principal components. Model-specific marker counts and QC are reported in S1. {note_en} The primary display uses {model}, with Bonferroni and effective-test reference P values of {qc['bonf_p']:.9g} and {qc['p_eff']:.9g}. Each symbol indicates the minimum model P value within a consensus interval {sides_en}. Only the display background below −log₁₀(P) of 3.5 was thinned. Gene labels use a 50 kb flank. Table S2 requires interval overlap or Stage11 membership.
 
-{split_en}\n\n{fine_en} Only converged window posteriors were used. Local LD is squared dosage correlation using pairwise-complete panel genotypes. Haplotype panels show group means and standard errors. Q+K tests and the study-wide candidate correction retain the original Stage13 family. A missing BH_Planned value provides no study-level conclusion.
+{split_en}\n\n{fine_en} Only converged window posteriors were used. Local LD is squared dosage correlation using pairwise-complete panel genotypes. Haplotype panels show group means and standard errors. Q+K tests and the study-wide candidate correction retain the original Stage13 family. A missing BH_Planned value provides no study-level conclusion.{expanded_en}
 
 Tier 1/2 intervals separated by at most 100 kb on a chromosome were merged and retained if shared across traits. The representative of the lowest Min_P interval was used as the anchor. rMVP MLM effects are reported relative to BIM A1 with Bonferroni correction over planned region–trait comparisons. Phenotype correlations use pairwise-complete observations. Shared signals cannot distinguish linkage from pleiotropy.
 
@@ -235,6 +250,15 @@ def index(batch, atlas, qc_rows, dest):
                 warnings.append(f"{t} · {m} · {' / '.join(notes)}")
         summary = batch.summaries[t]
         warnings.extend(fit_warnings(t, summary))
+        if summary.get("Fast3_Scale_Change")=="YES":
+            warnings.append(f"{t} · Fast3 在配对尺度对照下出现不同的求解状态。正式计算沿用原尺度，详见 S1。")
+        if summary.get("Review_Pairs") or summary.get("Review_Cells"):
+            warnings.append(f"{t} · 全批有 {summary['Review_Pairs']} 个相关列对和 {summary['Review_Cells']} 个测量值需核实，见 Stage02。")
+        if summary.get("Missingness_Review"):
+            warnings.append(f"{t} · {summary['Missingness_Review']} 项单倍型检验触发缺失复核。详见 Stage11。")
+        if summary.get("LD_Not_Tested") or summary.get("LD_High_Supplement"):
+            warnings.append(f"{t} · 正式跨染色体 LD 未测 {summary['LD_Not_Tested']} 项，补充参照高 LD {summary['LD_High_Supplement']} 项。"
+                            "背景参照只作复核，不能替代正式显著锚点。")
         if summary["Fast3_Lost"] != "NA" and (summary["Fast3_Lost"] or summary["Fast3_Changed"]):
             warnings.append(f"{t} · 移除 Fast3 后 {summary['Fast3_Lost']} 个原区间消失，"
                             f"{summary['Fast3_Changed']} 个区间变化。合计影响 {summary['Fast3_Tier12_Affected']} 个一、二级区间。")

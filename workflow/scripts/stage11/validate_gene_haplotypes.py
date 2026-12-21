@@ -18,6 +18,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.tables import source_labels, table
+from workflow.scripts.stage11 import missingness as review
+from workflow.scripts.vcf_depth import interval_depth
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -147,13 +149,20 @@ def main():
     p.add_argument("--kin", required=True)
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
+    p.add_argument("--container", choices=("singularity","apptainer"), default="singularity")
     p.add_argument("--primary-trait", required=True)
     p.add_argument("--out-strat", required=True)
     p.add_argument("--out-contrasts", required=True)
     p.add_argument("--master-qtl")
     p.add_argument("--out-pairs")
+    p.add_argument("--call-rates")
+    p.add_argument("--out-review")
+    p.add_argument("--out-depths")
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    diagnostics = (args.call_rates, args.out_review, args.out_depths)
+    if any(diagnostics) and not all(diagnostics):
+        p.error("Supply --call-rates, --out-review and --out-depths together")
     if args.workers < 1:
         p.error("workers must be positive")
     if bool(args.master_qtl) != bool(args.out_pairs):
@@ -186,7 +195,14 @@ def main():
     subpop = {}
     with open(args.subpop_tsv, newline="", encoding="utf-8") as fh:
         for r in csv.DictReader(fh, delimiter="\t"):
+            if r["Sample"] in subpop or not r["Subpop"]:
+                raise ValueError("Duplicate sample or empty subgroup")
             subpop[r["Sample"]] = r["Subpop"]
+
+    if args.call_rates:
+        if set(subpop) != set(fam_iids) or set(phe) != set(fam_iids):
+            raise ValueError("Expected matching panel, phenotype and subgroup IDs for diagnostics")
+        rates = review.sample_rates(args.call_rates, fam_iids)
 
     Q_mat = aligned_pcs(args.q_uni, fam_iids)
     K_mat = np.loadtxt(args.kin, dtype=np.float64)
@@ -230,7 +246,7 @@ def main():
     by_qtl = defaultdict(dict)
 
     pheno_sids = [s for s in fam_iids if s in phe and math.isfinite(phe[s])]
-    prefix = ["singularity", "exec", "-B", args.bind, args.sif]
+    prefix = [args.container, "exec", "-B", args.bind, args.sif]
     has_dp = has_format_dp(prefix, args.raw_vcf) if targets else False
 
     def validate_gene(t):
@@ -337,11 +353,25 @@ def main():
             "Extraction_Region": extract_region,
             "Depth_Status": depth_status, "N_Depth_Missing_Pheno": n_depth_missing,
         }
-        return strata_rows, record, labels
+        review_rows, sample_rows = [], []
+        if args.call_rates:
+            observed = None
+            if has_dp and review.review_reason(n_untyped_pheno, len(pheno_sids), ut_test.p) != "NONE":
+                start, end = t["Start"], t["End"]
+                intervals = ((start, end), (max(1, start-review.FLANK_BP), start-1),
+                             (end+1, end+review.FLANK_BP))
+                observed = [interval_depth(prefix, args.raw_vcf, t["Chrom"], lo, hi, pheno_sids)
+                            for lo, hi in intervals]
+            review_rows, sample_rows = review.review_gene(
+                t, record, fam_iids, phe, hap_grp, subpop, rates, Q_mat, K_mat, min_hap, test_contrast, observed)
+        return strata_rows, record, labels, review_rows, sample_rows
 
     # Independent regions share read-only Q and K. Collect in input order before FDR.
+    reviews, samples = [], []
     with ThreadPoolExecutor(max_workers=min(args.workers, len(targets) or 1)) as pool:
-        for strata_rows, record, labels in pool.map(validate_gene, targets):
+        for strata_rows, record, labels, summary, detail in pool.map(validate_gene, targets):
+            reviews.extend(summary)
+            samples.extend(detail)
             strat_lines.extend(strata_rows)
             con_records.append(record)
             if labels is not None:
@@ -381,6 +411,9 @@ def main():
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text("".join(content), encoding="utf-8")
         tmp.replace(path)
+    if args.call_rates:
+        review.write_review(args.out_review, review.SUMMARY, source, reviews)
+        review.write_review(args.out_depths, review.SAMPLES, source, samples)
     if args.out_pairs:
         with open(args.master_qtl, encoding="utf-8") as stream:
             leads = {r["QTL_ID"]: r for r in csv.DictReader(stream, delimiter="\t")}

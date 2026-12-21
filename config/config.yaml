@@ -3,6 +3,8 @@ prefix: rice946
 panel_dir: ~/population_snp/rice_gwas_reference_msu7/panel
 random_seed: 2026
 runtime:
+  container_engine: singularity
+  plot_python: ~/population_snp/rice_gwas_reference_msu7/plot-env/bin/python3
   sif: ~/population_snp/rice_gwas_reference_msu7/site/gwas.sif
   singularity_bind: /public
   snakemake_bin: ~/miniconda3/envs/braker4_env/bin/snakemake
@@ -192,11 +194,13 @@ slurm:
     - s06_remmax
     - s07_magma_genomewide
     - s08_build_qtl_consensus
+    - s08_interchr_review
     - s09_susie_inf_finemap
     - s09_lead_depth_and_complete_case
     - s09_conditional_lmm
     - s10_ricepilaf_score
     - s11_gene_prioritization
+    - s11_panel_call_rates
     - s11_haplotype_validation
     - s12_backfill_and_manifest
     - s12_write_report

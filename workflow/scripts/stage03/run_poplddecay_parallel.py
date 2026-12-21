@@ -23,19 +23,20 @@ def parse_args():
     p.add_argument("--threads", type=int, default=12)
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
+    p.add_argument("--container", choices=("singularity","apptainer"), default="singularity")
     p.add_argument("--tmpdir", required=True)
     return p.parse_args()
 
 
 def run_one_chrom(spec):
-    chrom, vcf, max_dist, subpop, sif, bind, work_dir = spec
+    chrom, vcf, max_dist, subpop, sif, bind, work_dir, container = spec
     chr_vcf = Path(work_dir) / f"{chrom}.vcf.gz"
     out_pre = Path(work_dir) / f"ld.{chrom}"
     subprocess.run(
-        ["singularity", "exec", "-B", bind, sif, "bcftools", "view", "-r", chrom, "-Oz", "-o", str(chr_vcf), vcf],
+        [container, "exec", "-B", bind, sif, "bcftools", "view", "-r", chrom, "-Oz", "-o", str(chr_vcf), vcf],
         check=True, stdout=subprocess.DEVNULL,
     )
-    cmd = ["singularity", "exec", "-B", bind, sif, "PopLDdecay", "-InVCF", str(chr_vcf), "-MaxDist", str(max_dist), "-OutStat", str(out_pre)]
+    cmd = [container, "exec", "-B", bind, sif, "PopLDdecay", "-InVCF", str(chr_vcf), "-MaxDist", str(max_dist), "-OutStat", str(out_pre)]
     if subpop:
         cmd.extend(["-SubPop", subpop])
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -84,7 +85,7 @@ def main():
     Path(args.tmpdir).mkdir(parents=True, exist_ok=True)
     work_dir = tempfile.mkdtemp(prefix="popld_", dir=args.tmpdir)
     try:
-        specs = [(c, args.vcf, args.max_dist, args.subpop, args.sif, args.bind, work_dir) for c in args.chroms]
+        specs = [(c, args.vcf, args.max_dist, args.subpop, args.sif, args.bind, work_dir, args.container) for c in args.chroms]
         workers = min(args.threads, len(specs))
         print(f"[PopLDdecay] {len(specs)} chromosomes, {workers} workers", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:

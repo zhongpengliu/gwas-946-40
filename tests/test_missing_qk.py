@@ -146,11 +146,12 @@ class CompleteCaseTest(unittest.TestCase):
     @patch.object(cond.subprocess, "run")
     def test_conditioning_uses_external_phenotype_and_checks_count(self, run):
         from types import SimpleNamespace
-        args = SimpleNamespace(bind="/public", sif="gwas.sif", kin="K", gemma_pheno="values.txt")
+        args = SimpleNamespace(container="apptainer", bind="/public", sif="gwas.sif", kin="K", gemma_pheno="values.txt")
         run.return_value.returncode = 0
         run.return_value.stdout = "## number of analyzed individuals = 18"
         cond.run_gemma(self.tmp / "win", args, self.cov, 0.25, 18, "cond")
         cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:5], ["apptainer","exec","-B","/public","gwas.sif"])
         self.assertEqual(cmd[cmd.index("-p") + 1], "values.txt")
         for text in ("## number of analyzed individuals = 16", ""):
             run.return_value.stdout = text

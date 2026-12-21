@@ -1,0 +1,29 @@
+# 复制为计算站点自己的 site.yaml。只描述安装位置，使用本版本的分析参数。
+# 相对路径以当前 YAML 为起点。所有资源、项目、输入和输出都须能在容器内按原路径访问。
+site_only: true
+prefix: rice946
+panel_dir: ./panel
+runtime:
+  container_engine: apptainer
+  singularity_bind: /data
+  sif: ./site/gwas.sif
+  snakemake_bin: ./envs/workflow/bin/snakemake
+  host_python: ./envs/analysis/bin/python3
+  plot_python: ./envs/plots/bin/python3
+  host_plink: ./site/plink
+  blink_rscript: ./envs/gwas_analysis/bin/Rscript
+  conda_sh: ./conda/etc/profile.d/conda.sh
+  fast3_conda_env: ./envs/Fast3VmrMLM
+  remmax_conda_env: ./envs/remmax_gmat
+  ricepilaf_conda_env: ./envs/ricepilaf
+  bpea_bin: ./site/BPEA/bpea
+  ricepilaf_dir: ./site/ricepilaf
+  susie_inf_dir: ./site/fine-mapping-inf
+  r_libs_dir: ./site/R_libs
+input:
+  chrom_map: ./site/chrom.mapid
+  ref_fasta: ./site/msu7/msu.genome.fa
+  ref_gff3: ./site/msu7/msu.gff3
+# 使用 --local 不会提交 Slurm 作业。需要集群调度时按站点填写。
+slurm:
+  max_threads: 12

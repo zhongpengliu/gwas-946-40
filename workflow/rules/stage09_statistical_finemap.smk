@@ -98,7 +98,7 @@ rule s09_local_ldblock:
         export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {HOST_PY} {input.impl:q} --threads {threads} \
             --windows-tsv {input.windows} --vcf-gz {input.vcf_gz} \
-            --sif {SIF} --bind {BIND} --max-plots {params.max_plots} \
+            --sif {SIF} --bind {BIND} --container {CONTAINER} --max-plots {params.max_plots} \
             --out-dir {params.outdir} --out-manifest {output.manifest} > {log} 2>&1
         """
 
@@ -137,7 +137,7 @@ rule s09_lead_depth_and_complete_case:
             --master-qtl {input.master} --raw-vcf {input.raw_vcf} \
             --clean-fam {input.fam} --pheno-tsv {input.phe} \
             --kin {input.kin} --q-gemma {input.q_gemma} --gwas-gemma {input.gwas_gemma} \
-            --primary-trait {wildcards.trait} --sif {SIF} --bind {BIND} \
+            --primary-trait {wildcards.trait} --sif {SIF} --bind {BIND} --container {CONTAINER} \
             --out-depth {output.depth} --out-cc {output.cc} > {log} 2>&1
         """
 
@@ -181,6 +181,6 @@ rule s09_conditional_lmm:
             --bfile {S01_OUT}/{PRE}.final_clean --kin {input.kin} \
             --q-gemma {input.q_gemma} --gemma-pheno {input.gemma_pheno} \
             --gwas-gemma {input.gwas_gemma} \
-            --raw-vcf {input.raw_vcf} --sif {SIF} --bind {BIND} \
+            --raw-vcf {input.raw_vcf} --sif {SIF} --bind {BIND} --container {CONTAINER} \
             --out {output.summary} --out-split {output.split} > {log} 2>&1
         """

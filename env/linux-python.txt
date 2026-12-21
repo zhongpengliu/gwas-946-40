@@ -1,0 +1,10 @@
+# Python 3.13.2。供分析和 Stage15 绘图环境使用。工作流引擎及各模型的环境另见站点说明。
+PyYAML==6.0.3
+numpy==2.4.2
+scipy==1.17.1
+pandas==3.1.0
+pysam==0.23.3
+matplotlib==3.11.2
+Pillow==11.3.0
+openpyxl==3.1.5
+et_xmlfile==2.0.0

@@ -103,7 +103,7 @@ class WorkflowControllerTest(unittest.TestCase):
         (self.d / "susieinf/susieinf.py").touch()
         self.cfg["input"] = dict.fromkeys(["traits_table", "chrom_map", "ref_fasta", "ref_gff3"], str(stub))
         runtime = self.cfg["runtime"]
-        for key in ("snakemake_bin", "sif", "host_python", "blink_rscript", "host_plink"):
+        for key in ("snakemake_bin", "sif", "host_python", "plot_python", "blink_rscript", "host_plink"):
             runtime[key] = str(stub)
         for key in ("ricepilaf_dir", "susie_inf_dir", "r_libs_dir"):
             runtime[key] = str(self.d)
@@ -169,7 +169,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.assertIn("delta=2.00", parse_haplotype_summary(strat)["q", "g"])
 
     def test_cross_trait_manifest_consistency(self):
-        record = dict(config_sha256="base", pipeline_version="4.6.0-rc.2", use_bpea=True, trait="t1",
+        record = dict(config_sha256="base", pipeline_version="4.7.0", use_bpea=True, trait="t1",
                       downstream_tag="run", effective_config_sha256="1" * 64, env_versions="Not_Recorded_Before_Run")
         key = verify_manifest(record, "base", "t1", "run")
         record["trait"] = "t2"

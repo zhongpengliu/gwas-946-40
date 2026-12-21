@@ -1,0 +1,3 @@
+# Python 3.11.15。独立于分析 Python，插件用于集群调度。
+snakemake==8.18.2
+snakemake-executor-plugin-cluster-generic==1.0.9

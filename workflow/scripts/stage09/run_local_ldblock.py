@@ -48,7 +48,7 @@ def run_one(r: dict, args, out_dir: Path) -> str:
     pref = out_dir / wname
     if Path(f"{pref}.pdf").exists():
         raise FileExistsError(f"LD plot already exists: {pref}")
-    command = ["singularity", "exec", "-B", args.bind, args.sif]
+    command = [args.container, "exec", "-B", args.bind, args.sif]
     with tempfile.TemporaryDirectory(dir=out_dir) as work:
         raw = Path(work) / "raw.vcf"
         thinned = Path(work) / "thin.vcf"
@@ -66,6 +66,7 @@ def main():
     p.add_argument("--vcf-gz", required=True)
     p.add_argument("--sif", required=True)
     p.add_argument("--bind", default="/public")
+    p.add_argument("--container", choices=("singularity","apptainer"), default="singularity")
     p.add_argument("--max-plots", type=int, default=20)
     p.add_argument("--max-snps", type=int, default=400)
     p.add_argument("--threads", type=int, default=4)

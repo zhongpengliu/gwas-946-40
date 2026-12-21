@@ -63,6 +63,7 @@ if M_SW.get("fast3_qtn", True):
             wrapper = f"{SCRIPTS}/stage05/run_with_fast3_env.sh",
             fit = f"{SCRIPTS}/stage05/run_fast3_qtn.R",
             calibration = f"{SCRIPTS}/stage05/fast3_calibration.R",
+            scale_impl = f"{SCRIPTS}/stage05/fast3_scale.R",
             null_model = f"{SCRIPTS}/stage05/fast3_null.R",
             scan = f"{SCRIPTS}/stage05/fast3_scan.R",
             standardize = f"{SCRIPTS}/stage05/standardize_fast3_qtn.py",
@@ -77,6 +78,7 @@ if M_SW.get("fast3_qtn", True):
             withheld = f"{T_S05}/fast3_qtn/fast3_qtn.withheld.tsv",
             manht = f"{T_S05}/fast3_qtn/fast3_qtn.manht.tsv",
             audit = f"{T_S05}/fast3_qtn/fast3_qtn_audit.json",
+            scale = f"{T_S05}/fast3_qtn/null_fit_scale_probe.tsv",
             done = f"{T_S05}/fast3_qtn/done",
         wildcard_constraints:
             trait = TRAIT_REGEX,
@@ -109,7 +111,7 @@ if M_SW.get("fast3_qtn", True):
             export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
             bash {input.wrapper:q} {input.fit:q} \
                 {S01_OUT}/{PRE}.final_clean {params.outdir}/phe.csv "$raw" \
-                {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} {params.calibration} >> {log} 2>&1
+                {threads} {params.svpal} {params.svrad} {params.svmlod} {params.seed} {params.calibration} {output.scale:q} >> {log} 2>&1
             {HOST_PY} {input.standardize:q} \
                 --outdir "$raw" --calibration {params.calibration} --bim {input.bim} --min-lod {params.svmlod} --trait {wildcards.trait:q} \
                 --fit-log {log:q} --out-withheld {output.withheld:q} \

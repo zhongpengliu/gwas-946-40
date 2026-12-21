@@ -49,7 +49,8 @@ elif STEP == "s07":
 
 elif STEP == "s08":
     include: "rules/stage08_consensus_intervals.smk"
-    targets = expand(f"{T_S08}/Master_QTL_Consensus.tsv", trait=GWAS_TRAITS)
+    targets = expand(f"{T_S08}/{{product}}", trait=GWAS_TRAITS,
+                     product=["Master_QTL_Consensus.tsv","InterChr_LD_Supplement.tsv"])
 
 elif STEP == "s09":
     include: "rules/stage09_statistical_finemap.smk"

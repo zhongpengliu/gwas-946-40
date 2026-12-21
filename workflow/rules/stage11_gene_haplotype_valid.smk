@@ -44,6 +44,30 @@ rule s11_gene_prioritization:
         """
 
 
+# The sample QC table from Stage 01 precedes final marker filtering.
+# Measure genome-wide call rates on the actual panel once per batch.
+rule s11_panel_call_rates:
+    input:
+        bed = f"{S01_OUT}/{PRE}.final_clean.bed",
+        bim = f"{S01_OUT}/{PRE}.final_clean.bim",
+        fam = f"{S01_OUT}/{PRE}.final_clean.fam",
+    output:
+        rates = f"{OUT}/Stage11_Coverage/Panel_Call_Rates.imiss",
+        sites = temp(f"{OUT}/Stage11_Coverage/Panel_Call_Rates.lmiss"),
+    log:
+        f"{LOG_DIR}/stage11/s11_panel_call_rates.log",
+    threads: 4
+    resources:
+        mem_mb = 4000,
+        runtime = 30,
+    shell:
+        r"""
+        mkdir -p {OUT}/Stage11_Coverage $(dirname {log})
+        {HOST_PLINK} --bfile {S01_OUT}/{PRE}.final_clean --allow-extra-chr --missing \
+            --threads {threads} --out {OUT}/Stage11_Coverage/Panel_Call_Rates > {log} 2>&1
+        """
+
+
 rule s11_haplotype_validation:
     input:
         impl = f"{SCRIPTS}/stage11/validate_gene_haplotypes.py",
@@ -52,6 +76,8 @@ rule s11_haplotype_validation:
         pair_impl = f"{SCRIPTS}/stage11/compare_candidates.py",
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
         raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
+        review_impl = f"{SCRIPTS}/stage11/missingness.py",
+        rates = f"{OUT}/Stage11_Coverage/Panel_Call_Rates.imiss",
         depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
@@ -62,6 +88,8 @@ rule s11_haplotype_validation:
     output:
         strat = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
         pairs = f"{T_S11}/Candidate_Pairs.tsv",
+        review = f"{T_S11}/Haplotype_Missingness_Audit.tsv",
+        depths = f"{T_S11}/Haplotype_Depth_Diagnostics.tsv",
         contrasts = f"{T_S11}/Top_Gene_Haplotype_Contrasts.tsv",
     wildcard_constraints:
         trait = TRAIT_REGEX,
@@ -83,7 +111,8 @@ rule s11_haplotype_validation:
             --raw-vcf {input.raw_vcf} --clean-fam {input.fam} --pheno-tsv {input.phe} \
             --subpop-tsv {input.subpop} --q-uni {input.q_uni} --kin {input.kin} \
             --primary-trait {wildcards.trait} \
-            --sif {SIF} --bind {BIND} \
+            --sif {SIF} --bind {BIND} --container {CONTAINER} \
             --master-qtl {input.master:q} --out-pairs {output.pairs:q} \
+            --call-rates {input.rates:q} --out-review {output.review:q} --out-depths {output.depths:q} \
             --out-strat {output.strat} --out-contrasts {output.contrasts} > {log} 2>&1
         """
