@@ -115,7 +115,9 @@ def publish(root, args):
             and os.path.abspath(sys.executable)!=interpreter):
         if not Path(interpreter).is_absolute() or not os.access(interpreter,os.X_OK):
             raise ValueError(f"Unavailable plot_python: {interpreter}")
-        os.execv(interpreter,[interpreter,str(root/"gwas.py"),*sys.argv[1:]])
+        # Pass the validated batch explicitly. Even a wrapper that changes sys.executable
+        # enters the same --source-run path as a direct caller and cannot relaunch itself.
+        os.execv(interpreter, [interpreter, str(root/"gwas.py"), *sys.argv[1:], "--source-run", str(source)])
     workers = cpu_limit(args.local, raw)
     # Limit inner math libraries before parsing coordinates or importing NumPy.
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",

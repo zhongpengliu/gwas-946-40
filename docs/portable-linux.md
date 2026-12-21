@@ -45,7 +45,7 @@ python3 gwas.py step first 02 --local 4
 
 复用面板跳过 01 和 03，之后按 [阶段表](../README.md#3-单独提交每个阶段) 逐项执行 04 至 15。新建面板则在初始化时加入 `--vcf /data/rice/input.vcf.gz --keep-samples /data/rice/keep.txt`，按 00 至 15 顺序操作。输入 VCF 需要对应的索引。01 用到节点 /tmp，单染色体作业要求至少 45,000,000 KiB 可用。多作业并发应另留足空间。
 
-`--local N` 限制此阶段可用的计算核数，不提交 Slurm 子作业。单机还需要为多份基因型矩阵和线程留足内存。可在 Slurm 已分配的节点内使用，N 不得超过分配的 CPU 数。集群常规方式见 [Slurm 说明](../profiles/cluster_generic/README.md)，提交前把 Python、容器引擎和 Slurm 命令加入 PATH，不填写内存参数。Stage15 对当前批次使用其 plot_python。显式指定历史批次 `--source-run` 时，须直接用可绘图的 Python 启动，避免执行外部批次声明的程序。
+`--local N` 限制此阶段可用的计算核数，不提交 Slurm 子作业。单机还需要为多份基因型矩阵和线程留足内存。可在 Slurm 已分配的节点内使用，N 不得超过分配的 CPU 数。集群常规方式见 [Slurm 说明](../profiles/cluster_generic/README.md)，提交前把 Python、容器引擎和 Slurm 命令加入 PATH，不填写内存参数。Stage15 对当前批次使用其 `plot_python`。推荐填写绘图环境中 Python 的绝对路径。使用启动脚本时，应将全部参数原样转交 Python。流程只切换一次解释器，并把已核验的批次路径传入绘图进程。显式指定历史批次 `--source-run` 时，须直接用可绘图的 Python 启动，避免执行外部批次声明的程序。
 
 ## 环境升级
 

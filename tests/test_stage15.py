@@ -77,6 +77,43 @@ class Stage15(unittest.TestCase):
         path.write_text(yaml.safe_dump(cfg))
         return path
 
+    def test_plot_python_wrapper_switches_only_once(self):
+        import hashlib
+        import json
+        import shlex
+        import shutil
+        from workflow.models import VERSION
+
+        # The wrapper hands off to Python, whose sys.executable is not the wrapper.
+        shutil.copy2(ROOT/"gwas.py", self.root/"gwas.py")
+        (self.root/"workflow").symlink_to(ROOT/"workflow", target_is_directory=True)
+        launcher = self.root/"plot-python"
+        launcher.write_text("#!/bin/sh\necho call >> calls\n[ $(wc -l < calls) -lt 3 ] || exit 73\n"
+                            + "exec " + shlex.quote(sys.executable) + ' "$@"\n')
+        launcher.chmod(0o700)
+        path = self.source_config(VERSION)
+        cfg = yaml.safe_load(path.read_bytes())
+        cfg["runtime"]["plot_python"] = str(launcher.resolve())
+        path.write_text(yaml.safe_dump(cfg))
+        record = Path(cfg["env_versions_file"])
+        record.parent.mkdir()
+        record.write_text(json.dumps(dict(status="PASS", use_bpea=cfg["models"]["bpea"],
+                                          config_sha256=hashlib.sha256(path.read_bytes()).hexdigest())))
+        cmd = [sys.executable, "gwas.py", "step", "field", "15", "--local", "1", "--dry-run"]
+
+        def run(*extra):
+            return subprocess.run([*cmd, *extra], cwd=self.root, capture_output=True, text=True, timeout=20)
+
+        # An invalid trait deliberately stops after the handoff and before reading any data.
+        calls = self.root/"calls"
+        self.assertEqual(run("--list-traits").returncode, 0)
+        self.assertIn("Unknown trait: Missing", run("--source-run", self.run, "--traits", "Missing").stderr)
+        self.assertFalse(calls.exists())
+        result = run("--traits", "Missing")
+        self.assertEqual(calls.read_text().splitlines(), ["call"])
+        self.assertIn("Unknown trait: Missing", result.stderr)
+        self.assertFalse((self.root/"figures").exists())
+
     def test_compatible_source_must_have_its_own_passing_preflight(self):
         cfg = self.source_config()
         old = cfg.read_bytes()
