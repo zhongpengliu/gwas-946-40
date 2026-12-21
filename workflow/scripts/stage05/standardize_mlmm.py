@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.gapit import hd_threshold
-from stage05_io import coordinate, number, write_audit
+from stage05_io import coordinate, invariant_markers, number, write_audit
 
 
 def selection(raw):
@@ -73,7 +73,14 @@ def main():
                 raise ValueError("Duplicate or invalid MLMM scan row")
             scores[snp] = (pv, number(row["effect"]))
     n = len(scores)
-    if n != qc["panel_hd_snps"] or not selected <= scores.keys():
+    excluded = invariant_markers(a.raw)
+    invariant = list(excluded)
+    if (
+        not n
+        or n + len(excluded) != qc["panel_hd_snps"]
+        or not selected <= scores.keys()
+        or not excluded.keys().isdisjoint(scores)
+    ):
         raise ValueError("MLMM marker count or selected identifiers disagree with HD panel")
     passing = [s for s, (pval, _) in scores.items() if pval < threshold]
     markers = []
@@ -83,6 +90,10 @@ def main():
         for line in panel:
             chrom, snp, _, pos, a1, a2 = line.split()
             ch, bp = coordinate(chrom, pos)
+            if snp in excluded:
+                if excluded.pop(snp) != (ch, bp):
+                    raise ValueError(f"HD exclusion coordinate mismatch at {snp}")
+                continue
             if snp not in scores or a1 == a2 or {a1, a2} - set("ACGT"):
                 raise ValueError(f"MLMM panel mismatch at {snp}")
             pv, beta = scores.pop(snp)
@@ -91,7 +102,7 @@ def main():
             if snp in selected and pv < threshold:
                 sig.write(record)
                 markers.append(snp)
-    if scores:
+    if scores or excluded:
         raise ValueError("MLMM scan contains markers absent from panel")
     write_audit(
         a.out_audit,
@@ -99,7 +110,9 @@ def main():
             model="mlmm",
             trait=a.trait,
             **best,
-            n_panel=n,
+            n_panel=qc["panel_hd_snps"],
+            n_invariant=len(invariant),
+            invariant_snps=invariant,
             n_reported=n,
             n_valid=n,
             n_passing_p=len(passing),

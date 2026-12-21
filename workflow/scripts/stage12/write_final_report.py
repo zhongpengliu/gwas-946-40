@@ -69,7 +69,8 @@ def fit_summary(manifest):
         messages.append(message + "\n")
     scans = manifest.get("gapit", {})
     for name, fit in scans.items():
-        messages.append(f"- {name.upper()} 分析 {fit['n_panel']:,} 个高密度标记，P 阈值 {fit['bonf_hd']:.9g}，"
+        messages.append(f"- {name.upper()} 高密度面板有 {fit['n_panel']:,} 个标记，填补前排除 {fit['n_invariant']:,} 个无变异或无分型标记，"
+                        f"得到 {fit['n_valid']:,} 个有效 P 值，阈值 {fit['bonf_hd']:.9g}，"
                         f"{fit['n_sig']} 个位点送入共识复核。\n")
     if "mlmm" in scans:
         fit = scans["mlmm"]

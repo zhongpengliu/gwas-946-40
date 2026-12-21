@@ -5,7 +5,7 @@ if (length(args)!=10L) stop("Expected panel, phenotype, PCs, kinship, IDs, trait
 source(args[10])
 trait <- args[6]
 set.seed(as.integer(args[8]))
-g <- gapit_input(args[1],args[2],args[3],trait,args[9])
+g <- gapit_input(args[1],args[2],args[3],trait,args[9],args[7])
 mlmm <- get("mlmm_cof", asNamespace("GAPIT"))
 stopifnot(identical(names(formals(mlmm)), c("Y","X","cofs","K","nbchunks","maxsteps","thresh")))
 

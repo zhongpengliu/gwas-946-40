@@ -36,7 +36,7 @@ python3 gwas.py audit ~/data/raw.tsv raw_review --traits Height_SiteA Height_Sit
 ```
 
 ```bash
-cd ~/population_snp/rice_gwas_v4_8_0
+cd ~/population_snp/rice_gwas_v4_8_0_verified
 ~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
 ```
 
@@ -160,7 +160,7 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage10 的 `ricepilaf_boundary_ties.tsv` 列出评分截断处全部同分基因。总分相同时按基因 ID 升序，固定取前 N。该次序没有生物学优先含义。
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
 - 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
-- Stage12 汇总和 Stage15 表 S1 的 `HD_SNPs`、`HD_Bonferroni` 报告实际剪枝标记数和阈值。分别核对 `BLINK_N_Sig`、`MLMM_N_Selected`、`MLMM_N_Passing_P` 和 `MLMM_N_Sig`。最后一项只取后两类标记的交集。若 `MLMM_Optimum_At_Limit` 为真，应检查搜索上限对解释的影响。
+- Stage12 汇总和 Stage15 表 S1 的 `HD_SNPs`、`HD_Bonferroni` 报告实际剪枝标记数和阈值。`HD_N_Invariant` 列出在该性状实测材料中分型不足两类的标记数，`HD_N_Tested` 列出实际送入拟合的数量。多重检验分母保持为剪枝后标记总数。分别核对 `BLINK_N_Sig`、`MLMM_N_Selected`、`MLMM_N_Passing_P` 和 `MLMM_N_Sig`。最后一项只取后两类标记的交集。若 `MLMM_Optimum_At_Limit` 为真，应检查搜索上限对解释的影响。
 
 ### 可选 Fast3 对照
 

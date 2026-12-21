@@ -7,7 +7,7 @@ tr <- args[5]
 cmap_path <- args[3]
 out_dir <- args[6]
 set.seed(as.integer(args[7]))
-data <- gapit_input(args[1],args[2],args[4],tr,args[8])
+data <- gapit_input(args[1],args[2],args[4],tr,args[8],out_dir)
 bim <- data$bim
 fam_ids <- data$fam$V2
 myY <- data$Y

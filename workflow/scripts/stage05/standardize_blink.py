@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.gapit import hd_threshold
-from stage05_io import check_panel, column, coordinate, marker_columns, number, write_audit
+from stage05_io import check_panel, column, coordinate, invariant_markers, marker_columns, number, write_audit
 
 
 def main():
@@ -59,9 +59,12 @@ def main():
                 raise ValueError(f"Invalid BLINK P on line {reader.line_num}: {pv}")
             scores.append((marker, row[beta] if beta is not None else "NA", max(pv, 1e-300)))
 
-    n_panel, refs = check_panel(args.bim, positions)
+    excluded = invariant_markers(args.raw)
+    if not excluded.keys().isdisjoint(positions):
+        raise ValueError("BLINK reported a marker excluded before imputation")
+    n_panel, refs = check_panel(args.bim, {**positions, **excluded})
     qc = json.loads(args.qc_json.read_text(encoding="utf-8"))
-    if raw == primary and n_panel != len(positions):
+    if raw == primary and n_panel != len(positions) + len(excluded):
         raise ValueError("Incomplete primary BLINK result")
     if not scores or n_panel != qc["panel_hd_snps"]:
         raise ValueError("Empty BLINK output or panel size inconsistent with Stage 01")
@@ -87,6 +90,7 @@ def main():
                                 "selection": "Kansas",
                                 "source": "GAPIT_primary_return" if raw == primary else "GAPIT_Kansas_csv",
                                 "n_panel": n_panel, "n_reported": len(positions),
+                                "n_invariant":len(excluded), "invariant_snps":list(excluded),
                                 "n_valid": len(scores), "bonf_hd": threshold,
                                 "sig_snps": [s for s, _, p in scores if p < threshold],
                                 "n_sig": n_sig, "pca_external_cv": True})

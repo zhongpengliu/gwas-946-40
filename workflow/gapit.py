@@ -13,15 +13,19 @@ def hd_threshold(qc):
 
 def check_audit(path, model, trait, qc, hits=None):
     data = json.loads(Path(path).read_text())
-    markers = data["sig_snps"]
+    markers, excluded = data["sig_snps"], data["invariant_snps"]
     if (
         data["model"] != model
         or data["trait"] != trait
         or data["n_panel"] != qc["panel_hd_snps"]
         or data["bonf_hd"] != hd_threshold(qc)
-        or data["n_reported"] != data["n_panel"]
-        or not 0 <= data["n_sig"] <= data["n_valid"] <= data["n_panel"]
+        or not isinstance(excluded, list)
+        or not len(excluded) == len(set(excluded)) == data["n_invariant"]
+        or data["n_reported"] + data["n_invariant"] != data["n_panel"]
+        or not 0 < data["n_valid"] <= data["n_reported"]
+        or not 0 <= data["n_sig"] <= data["n_valid"]
         or not isinstance(markers, list)
+        or not set(excluded).isdisjoint(markers)
         or len(set(markers)) != len(markers)
         or len(markers) != data["n_sig"]
     ):
@@ -46,7 +50,8 @@ def check_audit(path, model, trait, qc, hits=None):
             or not 0 <= data["null_h2"] <= 1
             or data["kinship"] != "Stage03"
             or data["pca_external_cv"] is not True
-            or data["n_valid"] != data["n_panel"]
+            or data["n_valid"] != data["n_reported"]
+            or not set(excluded).isdisjoint(selected + passing)
             or data["selection"] != "extBIC"
         ):
             raise ValueError("MLMM selection disagrees with formal hits")
@@ -69,6 +74,8 @@ def collect_audits(cfg, trait, qc, paths, hits=None):
             result[model] = check_audit(path, model, trait, qc, hits)
         elif hits and any(h["MODEL"] == model for h in hits):
             raise ValueError(f"Disabled {model} has reported hits")
+    if len(result) == 2 and result["blink"]["invariant_snps"] != result["mlmm"]["invariant_snps"]:
+        raise ValueError(f"Different BLINK and MLMM marker sets for {trait}")
     return result
 
 
@@ -78,6 +85,8 @@ def summary(audits):
     return dict(
         HD_SNPs=panel.get("n_panel", "NA"),
         HD_Bonferroni=panel.get("bonf_hd", "NA"),
+        HD_N_Invariant=panel.get("n_invariant", "NA"),
+        HD_N_Tested=panel.get("n_reported", "NA"),
         BLINK_N_Sig=audits.get("blink", {}).get("n_sig", "NA"),
         MLMM_Best_Step=mlmm.get("best_step", "NA"),
         MLMM_Max_Forward=mlmm.get("max_forward", "NA"),

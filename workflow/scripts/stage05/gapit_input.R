@@ -16,7 +16,21 @@ check_design <- function(y, pc) {
     stop("Collinear covariates or phenotype with no residual variation")
 }
 
-gapit_input <- function(prefix, phe, cv, trait, library_dir) {
+# An imputed dosage must never create the only difference between observed samples.
+# Count the distinct raw BED dosages in blocks to bound peak memory.
+observed_classes <- function(X, keep) {
+  called <- classes <- integer(ncol(X))
+  for (start in seq.int(1L, ncol(X), by=4096L)) {
+    j <- start:min(start+4095L,ncol(X))
+    raw <- X[keep,j,drop=FALSE]
+    called[j] <- colSums(!is.na(raw))
+    for (dosage in 0:2)
+      classes[j] <- classes[j] + (colSums(raw==dosage, na.rm=TRUE)>0)
+  }
+  data.frame(N_Called=called, N_Classes=classes)
+}
+
+gapit_input <- function(prefix, phe, cv, trait, library_dir, out) {
   .libPaths(c(library_dir,.libPaths()))
   suppressPackageStartupMessages({
     library(data.table)
@@ -42,6 +56,16 @@ gapit_input <- function(prefix, phe, cv, trait, library_dir) {
   # Mean dosage imputation uses the full genotype panel for both methods.
   X <- bed[, , drop=FALSE]
   storage.mode(X) <- "double"
+  info <- observed_classes(X, !is.na(pheno[[trait]]))
+  usable <- info$N_Classes>=2L
+  omitted <- data.frame(SNP=bim$V2, CHR=bim$V1, BP=bim$V4, info)[!usable,,drop=FALSE]
+  fwrite(omitted, file.path(out,"invariant.tsv"), sep="\t")
+  cat("HD markers",length(usable),"invariant or uncalled",sum(!usable),"tested",sum(usable),"\n")
+  if (!any(usable)) stop("No polymorphic HD marker in phenotyped samples")
+  if (any(!usable)) {
+    X <- X[,usable,drop=FALSE]
+    bim <- bim[which(usable)]
+  }
   mu <- colMeans(X,na.rm=TRUE)
   if (any(!is.finite(mu))) stop("HD marker has no called genotypes")
   miss <- which(is.na(X),arr.ind=TRUE)

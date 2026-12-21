@@ -8,7 +8,7 @@
 
 ```bash
 # 将本版独立 Git bundle 放在 /data/rice 下
-git clone --branch develop-v4.8.0 /data/rice/candidate480.bundle /data/rice/gwas-4.8.0
+git clone --branch develop-v4.8.0 /data/rice/rice_gwas_v4.8.0.bundle /data/rice/gwas-4.8.0
 cd /data/rice/gwas-4.8.0
 cp -n config/linux.example.yaml /data/rice/site.yaml
 ```

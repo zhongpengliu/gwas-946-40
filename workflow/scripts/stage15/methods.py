@@ -42,8 +42,8 @@ def scans(batch, rows):
         p = hd_threshold(qc)
         n = qc["panel_hd_snps"]
         w, step, r2 = (qc["panel_hd_ld_" + k] for k in ("window", "step", "r2"))
-        cn.append(f"GAPIT 4.1.0 使用 PLINK 按基因型剪枝得到的 {n:,} 个标记，窗口 {w} 个标记，步长 {step}，r² 上限 {r2}。按全体面板标记均值填补缺失剂量，使用外部主成分。面板 Bonferroni 阈值为 P < {p:.9g}。")
-        en.append(f"GAPIT 4.1.0 used {n:,} markers after genotype-only PLINK pruning (window {w} markers, step {step}, r² limit {r2}). Missing dosages were imputed with marker means across the panel. External PCs were used. The panel Bonferroni cutoff was P < {p:.9g}.")
+        cn.append(f"GAPIT 4.1.0 使用 PLINK 按基因型剪枝得到的 {n:,} 个标记，窗口 {w} 个标记，步长 {step}，r² 上限 {r2}。先排除有表型材料中实测剂量不足两类的标记，再按全体面板各标记均值填补缺失剂量，使用外部主成分。按排除前标记数计算 Bonferroni 阈值为 P < {p:.9g}。")
+        en.append(f"GAPIT 4.1.0 used {n:,} markers after genotype-only PLINK pruning (window {w} markers, step {step}, r² limit {r2}). Markers without two observed dosage classes among phenotyped samples were excluded before mean imputation across the panel. External PCs were used. The Bonferroni cutoff based on the original pruned marker count was P < {p:.9g}.")
         if models["blink"]:
             cn.append("BLINK 使用 Kansas 主扫描。")
             en.append("BLINK used the Kansas primary scan.")

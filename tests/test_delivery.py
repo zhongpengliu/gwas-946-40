@@ -341,7 +341,8 @@ class TestDelivery(unittest.TestCase):
                            f"{qid}\tG\tOK\t0.04\nAnchor\tother\tOK\t0.8\n")
             master = s12 / "Master_QTL_Consensus_with_Genes.tsv"
             (d / "blink.json").write_text(json.dumps(dict(model="blink", trait=t, n_panel=200000,
-                bonf_hd=.05/200000, n_reported=200000, n_valid=200000, n_sig=1, sig_snps=["x"], selection="Kansas")))
+                n_invariant=0, invariant_snps=[], bonf_hd=.05/200000, n_reported=200000, n_valid=200000,
+                n_sig=1, sig_snps=["x"], selection="Kansas")))
             self.call("stage12/finalize_master_and_manifest.py", "--config", self.cfg, "--blink-audit", "blink.json",
                       "--windows", windows, "--susie-summary", susie,
                       "--remmax-audit", "remmax.json", "--fast3-audit", "fast3.json",

@@ -376,6 +376,17 @@ class MultiLocusAdapters(unittest.TestCase):
         raw.unlink()
         self.adapter("blink", *options, reject=True)
 
+    def test_invariant_markers_only_justify_matching_absences(self):
+        options = ("--raw", ".", "--trait", "Blade", "--qc-json", "qc.json")
+        (self.work / "BLINK.Kansas.Blade.csv").write_text("SNP,Chromosome,Position,P.value\nx,1,100,0.04\n")
+        excluded = self.work / "invariant.tsv"
+        excluded.write_text("SNP\tCHR\tBP\tN_Called\tN_Classes\ny\t1\t200\t47\t1\n")
+        rows, audit = self.adapter("blink", *options)
+        self.assertEqual((rows, audit["bonf_hd"], audit["invariant_snps"]), ([], 0.025, ["y"]))
+        for row in ("x\t1\t100\t46\t1", "y\t1\t201\t46\t1", "y\t1\t200\t46\t2"):
+            excluded.write_text("SNP\tCHR\tBP\tN_Called\tN_Classes\n"+row+"\n")
+            self.adapter("blink", *options, reject=True)
+
     def test_blink_primary_return_with_zero_signals(self):
         options = ("--raw", ".", "--trait", "Mass", "--qc-json", "qc.json")
         primary = self.work / "BLINK.Kansas.Mass.csv"

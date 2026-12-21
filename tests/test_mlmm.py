@@ -140,6 +140,12 @@ class ScanOutput(unittest.TestCase):
             self.assertEqual((sig, audit["n_selected"]), ([], 0))
             (work / "mlmm.tsv").write_text("SNP\tpval\teffect\na\t0.001\t2\n")
             run(False)
+            (work / "invariant.tsv").write_text("SNP\tCHR\tBP\tN_Called\tN_Classes\nb\t1\t200\t50\t1\n")
+            sig, audit = run()
+            self.assertEqual((audit["n_panel"], audit["n_reported"], audit["invariant_snps"]), (2, 1, ["b"]))
+            self.assertEqual(audit["bonf_hd"], 0.025)
+            (work / "invariant.tsv").write_text("SNP\tCHR\tBP\tN_Called\tN_Classes\na\t1\t100\t50\t1\n")
+            run(False)
 
 
 class GapitInputs(unittest.TestCase):
@@ -155,6 +161,9 @@ class GapitInputs(unittest.TestCase):
         ids <- c("a","b","c","d","e","f")
         pc <- matrix(c(0,1,0,1,2,2), ncol=1)
         y <- c(2,4,8,1,NA,3)
+        raw <- cbind(a=c(0,0,2,0,1,NA), b=c(2,2,NA,2,0,2), c=c(NA,NA,NA,NA,1,NA))
+        stats <- observed_classes(raw, !is.na(y))
+        stopifnot(all(stats$N_Called == c(4,4,0)), all(stats$N_Classes == c(2,1,0)))
         check_design(y,pc)
         check_design(y*10/sd(y,na.rm=TRUE),pc)
         stopifnot(identical(align_rows(data.frame(Taxa=rev(ids),val=6:1),ids)$val,1:6))
@@ -221,6 +230,8 @@ class Review(unittest.TestCase):
             n_panel=100,
             n_valid=100,
             n_reported=100,
+            n_invariant=0,
+            invariant_snps=[],
             bonf_hd=0.0005,
             selection="extBIC",
             selected=["a", "b"],
@@ -247,11 +258,62 @@ class Review(unittest.TestCase):
                 dict(best_step="fwd1"),
                 dict(max_forward=11),
                 dict(optimum_at_limit=True),
+                dict(n_reported=99, n_valid=99, n_invariant=1, invariant_snps=["a"]),
                 dict(null_h2=1.5),
             ):
                 path.write_text(json.dumps({**data, **change}))
                 with self.assertRaises(ValueError):
                     check_audit(path, "mlmm", "Blade", qc)
+
+    def test_unequal_marker_exclusions_fail_the_handoff(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from workflow.gapit import collect_audits
+
+        cfg = {"models": {"mlmm": True, "blink": True}}
+        qc = dict(panel_hd_snps=100, bonf_alpha=0.05)
+        data = dict(
+            trait="Leaf",
+            n_panel=100,
+            n_reported=99,
+            n_valid=99,
+            n_invariant=1,
+            invariant_snps=["x"],
+            n_sig=0,
+            sig_snps=[],
+            bonf_hd=0.0005,
+        )
+        with TemporaryDirectory() as tmp:
+            paths = {m: Path(tmp) / m for m in cfg["models"]}
+            paths["mlmm"].write_text(
+                json.dumps(
+                    dict(
+                        data,
+                        model="mlmm",
+                        selection="extBIC",
+                        selected=[],
+                        n_selected=0,
+                        n_passing_p=0,
+                        passing_p=[],
+                        best_step="fwd0",
+                        max_forward=1,
+                        search_limit_reached=False,
+                        optimum_at_limit=False,
+                        null_h2=0.5,
+                        kinship="Stage03",
+                        pca_external_cv=True,
+                    )
+                )
+            )
+            for snp in ("x", "y"):
+                paths["blink"].write_text(
+                    json.dumps(dict(data, model="blink", selection="Kansas", invariant_snps=[snp]))
+                )
+                if snp == "x":
+                    collect_audits(cfg, "Leaf", qc, paths)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Different BLINK and MLMM"):
+                        collect_audits(cfg, "Leaf", qc, paths)
 
     def test_methods_separate_old_and_high_density(self):
         from types import SimpleNamespace

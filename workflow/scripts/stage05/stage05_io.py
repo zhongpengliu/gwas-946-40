@@ -44,6 +44,24 @@ def coordinate(chrom, pos):
     return int(chrom), int(bp)
 
 
+def invariant_markers(raw):
+    """Only documented absence of within-trait variation may shorten a complete HD scan."""
+    path = Path(raw) / "invariant.tsv"
+    excluded = {}
+    if not path.exists():
+        return excluded  # the scan must then cover the complete panel
+    with path.open() as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        if reader.fieldnames != ["SNP", "CHR", "BP", "N_Called", "N_Classes"]:
+            raise ValueError("Unexpected HD exclusion table")
+        for r in reader:
+            snp, n, classes = r["SNP"], int(r["N_Called"]), int(r["N_Classes"])
+            if not snp or snp in excluded or n < 0 or classes != int(n > 0):
+                raise ValueError(f"Invalid HD exclusion for {snp}")
+            excluded[snp] = coordinate(r["CHR"], r["BP"])
+    return excluded
+
+
 def check_panel(bim, expected):
     """Scan the panel once. Retain only selected markers, even on the full panel."""
     refs = {}
