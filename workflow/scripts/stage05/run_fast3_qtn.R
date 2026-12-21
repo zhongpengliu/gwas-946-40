@@ -51,7 +51,6 @@ if (mode=="original") {
         SelectIndex_C=chosen, nThreads=nThreads, svmlod=svmlod, EM_limit_Q=c(100,0),
         fileOut=fileOut, DrawPlot=FALSE)
 }
-cat("FAST3_QTN_DONE\n")
 
 if (length(args)==10L) {
     if (mode=="full") {
@@ -63,3 +62,4 @@ if (length(args)==10L) {
                     args[10],sep="\t",quote=FALSE,row.names=FALSE)
     }
 }
+cat("FAST3_QTN_DONE\n")

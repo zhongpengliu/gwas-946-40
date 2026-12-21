@@ -9,7 +9,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.tables import table, source_labels
-from workflow.scripts.stage08.build_qtl_consensus import read_marker_map
+from workflow.scripts.stage08.build_qtl_consensus import read_marker_map, read_variant_qc
 from workflow.scripts.stage08.trait_hit_qc import observed_samples, count_variants, dosage_r2
 
 KEYS = ["QTL_ID", "CHR", "Rep_SNP", "Evidence_Tier", "InterChr_LD_Status"]
@@ -85,6 +85,10 @@ def compare(q, pools, panel, observed, labels, threshold):
                 if r2 is not None:
                     valid[snp] = r2
         row[prefix + "_Attempted"], row[prefix + "_Estimable"] = len(others), len(valid)
+        formal = q["Max_InterChr_Anchor"]
+        pinned = name == "BONF" and formal not in ("None", "NA", "")
+        if pinned and formal not in valid:
+            raise ValueError("Missing or unestimable formal interchromosomal anchor")
         if not others:
             continue
         if not valid:
@@ -92,9 +96,9 @@ def compare(q, pools, panel, observed, labels, threshold):
             continue
         anchor = max(valid, key=valid.get)
         # Where a formal maximum exists, describe that exact pair, even in a tie.
-        if name == "BONF" and q["Max_InterChr_Anchor"] not in ("None", "NA", ""):
-            anchor = q["Max_InterChr_Anchor"]
-            if anchor not in valid or abs(valid[anchor] - max(valid.values())) > 1e-5:
+        if pinned:
+            anchor = formal
+            if abs(valid[anchor] - max(valid.values())) > 1e-5:
                 raise ValueError("PLINK and BED maximum interchromosomal LD disagree")
         status = (
             "HIGH_LD"
@@ -140,7 +144,7 @@ def main():
         "pheno-tsv",
         "subpop",
         "master",
-        "hits",
+        "var-stats",
         "gwas",
         "out",
         "out-subgroups",
@@ -154,26 +158,30 @@ def main():
     _, signals = table(
         args.master, KEYS + ["Rep_BP", "N_CampA_Bonf", "N_CampA_Peff", "Max_InterChr_Anchor"], source
     )
-    _, hits = table(args.hits, ["Trait", "SNP", "Signal_QC", "GT_QC"], {"Trait": args.trait})
-    good = {h["SNP"] for h in hits if h["GT_QC"] == "PASS" and h["Signal_QC"] == "PASS"}
     tops = top_markers(args.gwas, model) if signals else {}
-    pools = {"BONF": {}, "P_EFF": {}, "BACKGROUND": {s: c for s, (c, bp, p) in tops.items()}}
     wanted = {s: (c, bp) for s, (c, bp, p) in tops.items()}
     for q in signals:
         s, c, pos = q["Rep_SNP"], int(q["CHR"]), int(q["Rep_BP"])
         if wanted.setdefault(s, (c, pos)) != (c, pos):
             raise ValueError("Inconsistent SNP coordinates")
-        if s in good:
-            if int(q["N_CampA_Bonf"]):
-                pools["BONF"][s] = c
-            if int(q["N_CampA_Peff"]):
-                pools["P_EFF"][s] = c
 
     coords, offsets, m, _ = read_marker_map(args.bfile, wanted)
     if any(wanted[s] != loc for s, loc in coords.items()) or set(tops) - coords.keys():
         raise ValueError("Primary markers or representative coordinates differ from BIM")
-    # Use only calls. Anchor eligibility comes from Stage 08, never from missing QC fields here.
-    panel = {s: d["panel_calls"] for s, d in count_variants(args, offsets, m, {}, 1).items()}
+    # A fixed representative need not be a model hit. Use the same genotype checks as the master.
+    reps = {q["Rep_SNP"] for q in signals}
+    stats = read_variant_qc(args.var_stats, reps) if reps else {}
+    gt = count_variants(args, offsets, m, stats, int(config["qc_min_hom_minor"]))
+    panel = {s: d["panel_calls"] for s, d in gt.items()}
+    pools = {"BONF": {}, "P_EFF": {}, "BACKGROUND": {s: c for s, (c, bp, p) in tops.items()}}
+    for q in signals:
+        s, c = q["Rep_SNP"], int(q["CHR"])
+        if gt.get(s, {}).get("GT_QC") != "PASS":
+            continue
+        if int(q["N_CampA_Bonf"]):
+            pools["BONF"][s] = c
+        if int(q["N_CampA_Peff"]):
+            pools["P_EFF"][s] = c
     _, obs = observed_samples(args.bfile, args.pheno_tsv, args.trait)
     ids = [line.split()[1] for line in Path(args.bfile + ".fam").read_text().splitlines()]
     _, groups = table(args.subpop, ["Sample", "Subpop"])

@@ -106,10 +106,12 @@ def review_gene(target, record, ids, phe, labels, pop, rates, pcs, kin, minimum,
                     high.append(s)
             samples.append(sample)
 
+    no_depth = record["Depth_Status"] in ("NO_VARIANTS", "FORMAT_DP_ABSENT", "NO_OBSERVED_DP")
+
     def contrast(members, groups):
         sids = [s for s in members if labels[s] in groups]
         n = len(sids)
-        if record["Depth_Status"] in ("NO_VARIANTS", "FORMAT_DP_ABSENT", "NO_OBSERVED_DP"):
+        if no_depth:
             return n, record["Depth_Status"], "NA"
         if len(groups) < 2 or n < 15:
             return n, "INSUFFICIENT_GROUPS" if len(groups) < 2 else "INSUFFICIENT_DATA", "NA"
@@ -138,7 +140,7 @@ def review_gene(target, record, ids, phe, labels, pop, rates, pcs, kin, minimum,
             reference[tuple(groups)] = contrast(measured, groups)
         n0, initial, p0 = reference[tuple(groups)]
         n, status, p = (n0, initial, p0) if scope == "ALL" else contrast(members, groups)
-        if scope == "HIGH_DEPTH" and not any(r["High_Depth"] != "NA" for r in samples):
+        if scope == "HIGH_DEPTH" and not no_depth and not any(r["High_Depth"] != "NA" for r in samples):
             status = "NO_FLANK_DEPTH"
         rows.append(
             dict(

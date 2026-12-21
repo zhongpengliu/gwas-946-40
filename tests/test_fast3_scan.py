@@ -14,6 +14,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ScanBlocks(unittest.TestCase):
     @unittest.skipUnless(shutil.which("Rscript"), "Rscript required")
+    def test_completion_follows_requested_scale_report(self):
+        # Run the wrapper's reporting expressions after a simulated successful scan.
+        program = r'''
+expr <- parse(commandArgs(TRUE)[1])
+finish <- tail(expr, 2L)
+mode <- "full"
+args <- rep("unused",10L)
+source <- function(...) NULL
+scale_report <- function(...) stop("probe failed")
+out <- capture.output(failed <- try(eval(finish),silent=TRUE))
+stopifnot(inherits(failed,"try-error"), !("FAST3_QTN_DONE" %in% out))
+scale_report <- function(...) cat("probe ready\n")
+stopifnot(identical(capture.output(eval(finish)),c("probe ready","FAST3_QTN_DONE")))
+args <- args[1:9]
+stopifnot(identical(capture.output(eval(finish)),"FAST3_QTN_DONE"))
+'''
+        subprocess.run(["Rscript", "-e", program, ROOT/"workflow/scripts/stage05/run_fast3_qtn.R"],
+                       check=True)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript required")
     def test_global_indices_keep_unrounded_candidates_and_block_order(self):
         with tempfile.TemporaryDirectory() as d:
             script = Path(d) / "check.R"

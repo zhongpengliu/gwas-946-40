@@ -832,7 +832,7 @@ def main():
             "Design_Condition_Number": cinfo.get("Design_Condition_Number", "NA"),
             "Untyped_Test_Status": cinfo.get("Untyped_Test_Status", "NOT_TARGETED"),
             "N_Untyped_Pheno": ut_n,
-            "Untyped_Sensitivity_QK_P": fmt_p(ut_p),
+            "Untyped_Sensitivity_QK_P": f"{ut_p:.16e}" if ut_p is not None else "NA",
             "Major_Hap_Effect_Summary": hap_summary_map.get((t, qid, gid), "NA"),
             "Key_Coding_Mutations": snpeff_by_trait.get(t, {}).get(gid, "-"),
             "MSU7_Note": r.get("MSU7_Note", ""),

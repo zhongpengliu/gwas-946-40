@@ -85,6 +85,13 @@ class DepthReview(unittest.TestCase):
         self.assertEqual(samples[-1]["Right_DP"], "NA")
         self.assertEqual(summary[0]["Trigger"], "UNTYPED_FRACTION,UNTYPED_ASSOCIATION")
         self.assertEqual(review_gene(*args, depths=None)[0][1]["Status"], "NO_FLANK_DEPTH")
+        # Missing GTs can still trigger review when FORMAT/DP is absent for all called sites.
+        labels.update({s: "Depth_Missing" for s in ids if labels[s] != "Untyped"})
+        rec.update(Hap_List="None", N_Typed_Pheno=0, Depth_Status="FORMAT_DP_ABSENT", Untyped_Test_Status="FORMAT_DP_ABSENT",
+                   Untyped_Sensitivity_QK_P=float("nan"))
+        rows, _ = review_gene(*args, depths=None)
+        self.assertEqual({r["Status"] for r in rows}, {"FORMAT_DP_ABSENT"})
+        self.assertEqual({r["QK_P"] for r in rows}, {"NA"})
 
 
 class ScaleReview(unittest.TestCase):
@@ -168,6 +175,16 @@ class SupplementalLD(unittest.TestCase):
         pools["P_EFF"] = {}
         row, sub = compare(q, pools, panel, [0, 1, 2, 3], ["P"] * 6, 0.25)
         self.assertEqual(row["Supplement_Status"], "NO_REFERENCE")
+
+    def test_a_formal_ld_pair_cannot_silently_fall_back_to_background(self):
+        from workflow.scripts.stage08.interchr import compare
+
+        q = dict(QTL_ID="q", Rep_SNP="a", CHR="1", Evidence_Tier="Tier 3",
+                 Max_InterChr_Anchor="b", InterChr_LD_Status="WARN_InterChrLD")
+        pools = {"BONF": {"a": 1}, "P_EFF": {}, "BACKGROUND": {"x": 2}}
+        panel = {"a": bytes([0, 0, 3, 3]), "x": bytes([3, 0, 3, 0])}
+        with self.assertRaisesRegex(ValueError, "anchor"):
+            compare(q, pools, panel, range(4), ["P"] * 4, 0.25)
 
     def test_top_one_is_primary_model_and_ties_are_deterministic(self):
         from workflow.scripts.stage08.interchr import top_markers

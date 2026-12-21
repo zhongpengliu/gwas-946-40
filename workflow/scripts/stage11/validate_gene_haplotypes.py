@@ -395,7 +395,7 @@ def main():
         raw_p_s = f"{r['Overall_Raw_P']:.4e}" if math.isfinite(r["Overall_Raw_P"]) else "NA"
         qk_p_s = f"{r['QK_Net_Contrast_P']:.16e}" if math.isfinite(r["QK_Net_Contrast_P"]) else "NA"
         fdr_s = f"{fdr_trait[i]:.16e}" if math.isfinite(fdr_trait[i]) else "NA"
-        ut_p_s = f"{r['Untyped_Sensitivity_QK_P']:.4e}" if math.isfinite(r["Untyped_Sensitivity_QK_P"]) else "NA"
+        ut_p_s = f"{r['Untyped_Sensitivity_QK_P']:.16e}" if math.isfinite(r["Untyped_Sensitivity_QK_P"]) else "NA"
         test = r["hap_test"]
         df_s = str(test.df) if test.df is not None else "NA"
         condition_s = f"{test.condition:.6g}" if math.isfinite(test.condition) else "NA"

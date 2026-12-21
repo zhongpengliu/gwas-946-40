@@ -176,6 +176,16 @@ class ContrastTests(unittest.TestCase):
                 hap.main()
             self.assertEqual(expected, [(root / f).read_bytes() for f in ("out-strat", "out-contrasts")])
 
+            # A diagnostic P near the threshold must round-trip as the value that triggered review.
+            edge = 0.0499999
+            mixed = [*responses[:3], query(["0/0", "./."] * 20)]
+            with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=mixed), \
+                    patch.object(hap, "test_contrast", return_value=hap.HapTest("OK", edge, 1, 1.0)):
+                hap.main()
+            with (root / "out-contrasts").open() as f:
+                _, _, boundary = csv.DictReader(f, delimiter="\t")
+            self.assertEqual(float(boundary["Untyped_Sensitivity_QK_P"]), edge)
+
             # A site INFO tag cannot substitute for sample-specific depth.
             responses[0].stdout = header + "##INFO=<ID=DP,Number=1>\n"
             with patch.object(sys, "argv", args), patch.object(subprocess, "run", side_effect=responses):

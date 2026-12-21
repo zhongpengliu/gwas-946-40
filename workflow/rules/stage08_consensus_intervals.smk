@@ -79,7 +79,7 @@ rule s08_interchr_review:
         bim = f"{S01_OUT}/{PRE}.final_clean.bim",
         fam = f"{S01_OUT}/{PRE}.final_clean.fam",
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
-        hits = f"{T_S08}/Candidate_Hit_QC.tsv",
+        var_stats = f"{S01_OUT}/03.variant_qc/variant_qc_stats.tsv",
         gwas = f"{S04_STD}/{config['consensus']['study_wide_primary_model']}.{{trait}}.gwas.tsv",
     output:
         review = f"{T_S08}/InterChr_LD_Supplement.tsv",
@@ -96,6 +96,6 @@ rule s08_interchr_review:
         r"""
         {HOST_PY} {input.impl:q} --config {input.config_file:q} --trait {wildcards.trait:q} \
             --pheno-tsv {input.pheno:q} --subpop {input.subpop:q} --bfile {S01_OUT}/{PRE}.final_clean \
-            --master {input.master:q} --hits {input.hits:q} --gwas {input.gwas:q} \
+            --master {input.master:q} --var-stats {input.var_stats:q} --gwas {input.gwas:q} \
             --out {output.review:q} --out-subgroups {output.subgroups:q} > {log} 2>&1
         """

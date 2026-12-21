@@ -262,6 +262,38 @@ class ConsensusTests(unittest.TestCase):
         self.assertEqual(q["Evidence_Tier"], "Tier 3")
 
     @unittest.skipUnless(PLINK, "needs PLINK 1.9")
+    def test_fixed_representative_need_not_be_a_model_hit(self):
+        self.config["runtime"]["host_plink"] = PLINK
+        self.config["consensus"]["region_overrides"] = [
+            dict(chrom=1, start=100000, end=690000, rep_snp="y", id="pinned")]
+        # y is absent from the hits. It alone has perfect LD with z. w is an optional second anchor.
+        marker = bytes(5) + b"\xff" * 5
+        (self.tmp / "sub").write_text("Sample\tSubpop\n" + "".join(f"I{i}\tA\n" for i in range(40)))
+        for third in (False, True):
+            with self.subTest(third=third):
+                bim = "1 x 0 200000 A T\n1 y 0 590000 A G\n2 z 0 200000 A G\n"
+                (self.tmp / "geno.bim").write_text(bim + ("3 w 0 200000 A G\n" if third else ""))
+                bed = b"\x6c\x1b\x01" + b"\xf0" * 10 + marker * 2
+                (self.tmp / "geno.bed").write_bytes(bed + (b"\xf0" * 10 if third else b""))
+                (self.tmp / "stats").write_text("SNP\tN_HOM_MINOR\tF_MISS\tMAF\n" +
+                    "".join(f"{s}\t20\t0\t0.5\n" for s in ("xyzw" if third else "xyz")))
+                a = GEMMA + "z\t2\t200000\t1e-10\tgemma_lmm\t6\n"
+                self.run_case(a=a + ("w\t3\t200000\t1e-10\tgemma_lmm\t6\n" if third else ""),
+                              b="", n_qtl=3 if third else 2)
+                with (self.tmp / "master").open() as f:
+                    z = next(r for r in csv.DictReader(f, delimiter="\t") if r["Rep_SNP"] == "z")
+                self.assertEqual(z["Max_InterChr_Anchor"], "y")
+                subprocess.run([sys.executable, str(SCRIPT.with_name("interchr.py")),
+                                "--config", "cfg", "--trait", "T", "--bfile", "geno", "--subpop", "sub",
+                                "--pheno-tsv", "phe", "--master", "master", "--var-stats", "stats",
+                                "--gwas", "a", "--out", "sup", "--out-subgroups", "groups"],
+                               cwd=self.tmp, check=True)
+                with (self.tmp / "sup").open() as f:
+                    review = next(r for r in csv.DictReader(f, delimiter="\t") if r["Rep_SNP"] == "z")
+                self.assertEqual((review["Reference"], review["Anchor"], float(review["Panel_r2"])),
+                                 ("BONF", "y", 1.0))
+
+    @unittest.skipUnless(PLINK, "needs PLINK 1.9")
     def test_real_ld_distinguishes_linked_and_unlinked_models(self):
         self.config["consensus"]["study_wide_n_traits"] = 40
         self.config["runtime"]["host_plink"] = PLINK
