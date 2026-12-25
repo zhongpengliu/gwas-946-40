@@ -20,6 +20,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("config", nargs="?", default="config/config.yaml", type=Path)
 parser.add_argument("--out-json", type=Path)
 parser.add_argument("--workers", type=int, default=1)
+parser.add_argument("--local", action="store_true", help="Single-node run; skip Slurm scheduler probe")
+parser.add_argument("--check-slurm", action="store_true", help="Verify sbatch availability for cluster runs")
 args = parser.parse_args()
 if args.workers < 1:
     parser.error("workers must be positive")
@@ -74,8 +76,8 @@ if ok:
 
 # 1. Effective inputs from gwas.py init
 inp = cfg.get("input", {})
-for k in ("traits_table", "chrom_map", "ref_fasta", "ref_gff3", "vcf", "keep_samples_list", "heritability_table"):
-    if k == "heritability_table" and not inp.get(k):
+for k in ("traits_table", "chrom_map", "ref_fasta", "ref_gff3", "vcf", "keep_samples_list", "heritability_table", "trait_meta"):
+    if k in ("heritability_table", "trait_meta") and not inp.get(k):
         continue
     if k in ("vcf", "keep_samples_list") and cfg.get("panel_dir"):
         continue
@@ -122,7 +124,10 @@ def independent_probes(commands):
 
 host = [
     ("snakemake", [rt["snakemake_bin"], "--version"]),
-    ("host_python", [rt["host_python"], "--version"]),
+    ("host_python", [rt["host_python"], "-c",
+                     "import sys, yaml, numpy, scipy, pandas; "
+                     "assert sys.version_info >= (3, 10), sys.version; "
+                     "print('Python', sys.version.split()[0], 'OK')"]),
     ("plot_python", [rt.get("plot_python",rt["host_python"]), "-c",
                      "import sys, yaml, numpy, scipy, pandas, matplotlib, openpyxl, pysam, PIL; "
                      "print(sys.version.split()[0],numpy.__version__,scipy.__version__,pandas.__version__,"
@@ -138,6 +143,9 @@ if models["ldblockshow"]:
     host.append(("pdfinfo", ["pdfinfo", "-v"]))
     if not cfg.get("panel_dir"):
         host.append(("pillow", [rt["host_python"], "-c", "from PIL import Image; print(Image.__version__)"]))
+slurm_cfg = cfg.get("slurm") or {}
+if not args.local and (args.check_slurm or os.environ.get("SLURM_JOB_ID")) and (slurm_cfg.get("partition") or slurm_cfg.get("partitions")):
+    host.append(("slurm_sbatch", ["sbatch", "--version"]))
 host_jobs = [(label, cmd, "bpea" if label == "bpea" else None)
              for label, cmd in host if label != "bpea" or use_bpea]
 for label, ok, out in independent_probes(host_jobs):

@@ -1,4 +1,4 @@
-# 在独立 Linux 站点部署 v4.8.0
+# 在独立 Linux 站点部署 v4.8.1
 
 首次部署需要已获授权的软件、参考数据和基因型。部署完成后，同一面板的定量表型通常只换 TSV 和批次名。工作流使用 Linux、Bash、支持 fork 的 R、Conda 和能执行 SIF 的 Singularity 或 Apptainer。Slurm 为可选项。macOS、原生 Windows 和其他参考基因组未经全流程验证。
 
@@ -7,9 +7,9 @@
 从未使用过的文件夹开始。下例以 /data/rice 为资源根目录，项目和输入均位于容器的绑定范围内。
 
 ```bash
-# 将本版独立 Git bundle 放在 /data/rice 下
-git clone --branch develop-v4.8.0 /data/rice/rice_gwas_v4.8.0.bundle /data/rice/gwas-4.8.0
-cd /data/rice/gwas-4.8.0
+# 克隆独立分支或稳定标签（如 general-v4.8.1 / v4.8.1）
+git clone --branch general-v4.8.1 https://github.com/zhongpengliu/gwas-946-40.git /data/rice/gwas-4.8.1
+cd /data/rice/gwas-4.8.1
 cp -n config/linux.example.yaml /data/rice/site.yaml
 ```
 

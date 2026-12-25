@@ -240,15 +240,21 @@ def index(batch, atlas, qc_rows, dest):
     if batch.coverage[0]["Correction_Scope"] != "COMPLETE":
         warnings.append("计划内候选校正未完成。BH_Planned 为空，合并全部计划批次后再作判读。")
     if any(r["Direction"] == "increasing" for r in qc_rows):
-        warnings.append("未指定方向的列仅描述数值升高，材料排名不代表育种价值。")
+        warnings.append("未指定方向的列仅描述数值升高，已从 Composite_Score 综合排名中排除；如需育种优异排名请通过 --trait-meta / --higher / --lower 声明方向。")
     if batch.mode != "matched":
         warnings.append("本批为 Wald 对照模式。请和配套计算分开解读。")
     for t in opts.traits:
         for m, values in batch.scans[t].items():
-            notes = [values[k] for k in ("Count_Match", "Lambda_Gate") if values[k] != "PASS"]
+            notes = []
+            if values["Count_Match"] != "PASS":
+                notes.append(f"WARN_COUNT(invalid={values['N_Invalid']})")
+            if values["Lambda_Gate"] != "PASS":
+                notes.append(f"WARN_LAMBDA(lambda={values['Lambda_GC']})")
             if notes:
                 warnings.append(f"{t} · {m} · {' / '.join(notes)}")
         summary = batch.summaries[t]
+        if summary.get("REMMAX_Hub_Warn") == "Yes":
+            warnings.append(f"{t} · REMMAX BH 存在 Hub 膨胀提示（{summary.get('REMMAX_Top_Hub')} 占 {summary.get('REMMAX_Top_Hub_Share', 0)*100:.1f}%），BH 仅作探索性参考。")
         warnings.extend(fit_warnings(t, summary))
         if summary.get("Fast3_Scale_Change")=="YES":
             warnings.append(f"{t} · Fast3 在配对尺度对照下出现不同的求解状态。正式计算沿用原尺度，详见 S1。")

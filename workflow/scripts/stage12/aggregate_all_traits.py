@@ -86,7 +86,11 @@ def main():
         rows = [{"Trait": tr, **row} for row in master]
         warnings, model_values = [], {}
         for model, record in scans[tr].items():
-            flags = [record[key] for key in ("Count_Match", "Lambda_Gate") if record[key] != "PASS"]
+            flags = []
+            if record["Count_Match"] != "PASS":
+                flags.append(f"WARN_COUNT(invalid={record['N_Invalid']})")
+            if record["Lambda_Gate"] != "PASS":
+                flags.append(f"WARN_LAMBDA(lambda={record['Lambda_GC']})")
             if flags:
                 warnings.append(f"{model} {','.join(flags)}")
             for key in ("N_SNPs_Tested", "N_Invalid", "Lambda_GC", "Count_Match", "Lambda_Gate"):
@@ -98,6 +102,8 @@ def main():
             "Tier2_QTLs": t2,
             "Tier3_QTLs": t3,
             "Total_QTLs": t1 + t2 + t3,
+            "Unique_LD_Clusters": len({r.get("SameChr_LD_Cluster") for r in master if r.get("SameChr_LD_Cluster") not in (None, "", "NA", "LD_CALC_FAILED")}),
+            "Tier12_LD_Clusters": len({r.get("SameChr_LD_Cluster") for r in master if r.get("Evidence_Tier") in ("Tier 1", "Tier 2") and r.get("SameChr_LD_Cluster") not in (None, "", "NA", "LD_CALC_FAILED")}),
             "Top_Candidate_Genes": len(genes),
             "Single_Locus_Warnings": " | ".join(warnings) or "NONE",
             **model_values, **gapit_summary(manifest["gapit"]),
@@ -119,6 +125,10 @@ def main():
             "Fast3_Withheld_LOD": manifest["fast3_n_withheld_lod"],
             "RicePilaf_Tied_Windows": len({r["name"] for r in manifest["ricepilaf_boundary_ties"]}),
             "REMMAX_Fit": manifest["remmax_variance_fit"],
+            "REMMAX_Approx_Pairs": manifest.get("remmax_approx_screened_pairs", "NA") if manifest.get("remmax_approx_screened_pairs") is not None else "NA",
+            "REMMAX_Exact_Pairs": manifest.get("remmax_reported_pairs", "NA"),
+            "REMMAX_Sig_Bonf": manifest.get("remmax_sig_bonf", "NA") if manifest.get("remmax_sig_bonf") is not None else "NA",
+            "REMMAX_Hub_Warn": "Yes" if manifest.get("remmax_hub_warning") else "No",
             "BLUPmrMLM_Fit": manifest["blup_variance_fit"],
             "Fast3_Notes": ",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",
             "Report_Exists": "Yes",

@@ -184,7 +184,8 @@ def read_finemapping(windows, summary, trait, observed, settings, qtls, batch=No
                 raise ValueError(f"Invalid or inconsistent matched SuSiE inputs: {trait} {w['name']}")
             null_model = ratio, rank
         records.append(dict(window=w["name"], **{k: meta[k] for k in
-                            ("solver", "solver_diagnostics", "boundary_ties") if k in meta}, QTL_ID=w["QTL_ID"], status=meta["status"],
+                            ("solver", "solver_diagnostics", "boundary_ties", "tausq_at_lower_bound") if k in meta},
+                            QTL_ID=w["QTL_ID"], status=meta["status"],
                             z_ld_ratio=meta.get("z_ld_ratio"), notes=notes,
                             null_vg_over_ve=meta.get("null_vg_over_ve"), n_covariates=meta.get("n_covariates")))
     return records
@@ -198,6 +199,7 @@ def finemapping_counts(records):
         "SuSiE_Converged": sum(r["status"] == "OK" for r in records),
         "SuSiE_Z_LD_Warnings": sum("Z_LD_MISMATCH" in group for group in notes),
         "SuSiE_Variance_Bounds": sum(bool(group & VARIANCE_BOUNDS) for group in notes),
+        "SuSiE_TauSq_LowerBound": sum(bool(r.get("tausq_at_lower_bound")) for r in records),
         "SuSiE_Notes": ",".join(flags) or ("NONE_REPORTED" if records else "NO_WINDOWS"),
     }
 

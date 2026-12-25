@@ -39,14 +39,19 @@ sbatch slurm/stage.sbatch height_01 15 --job-name height_detail \
   --traits Height --plots locus --auto-top-loci 0 --loci Height:Chr2:12000000:100
 ```
 
-### 读取已完成的 v4.4.0 批次
+### 读取已完成的历史批次（兼容 v4.4.0–v4.8.0）
 
 ```bash
+# 方式 A：直接用本机绘图 Python（含 openpyxl 与 pysam）启动
+/path/to/plot-env/bin/python3 gwas.py step height_archive 15 \
+  --source-run /path/to/project/runs/height_archive --job-name height_archive_all --all-loci --local 4
+
+# 方式 B：经 Slurm 提交时显式传入本地可信 --site（使用本地 site 的 plot_python，绝不执行外部归档声明的程序）
 sbatch --cpus-per-task=4 slurm/stage.sbatch height_archive 15 \
-  --source-run /path/to/project/runs/height_archive --job-name height_archive_all --all-loci
+  --source-run /path/to/project/runs/height_archive --site /path/to/site.yaml --job-name height_archive_all --all-loci
 ```
 
-`--source-run` 指向原始批次根目录。该目录、原面板、GFF3 及相关结果需保留在登记位置。兼容 v4.4.0 与 v4.5.0。只读输入，所有模块来自当前代码。默认不探测历史版本或自动补算任何阶段。孤立拷出的 `output`、移动后路径不一致的批次及未通过 Stage00 的批次会被拒绝。
+`--source-run` 指向原始批次根目录。该目录、原面板、GFF3 及相关结果需保留在登记位置。兼容 v4.4.0 至 v4.8.0。未在 `--trait-meta` / `--higher` / `--lower` 声明方向的性状，仅保留单性状数值升高描述并标记 `Direction_Declared=No`，自动从跨性状 `Composite_Score` 综合排名中排除。只读输入，所有模块来自当前代码。默认不探测历史版本或自动补算任何阶段。孤立拷出的 `output`、移动后路径不一致的批次及未通过 Stage00 的批次会被拒绝。
 
 可用 `--dry-run` 核对来源、交付表、校正及所需模型文件是否存在。大文件中的位点、分型和注释在正式绘制时检查。预览不写文件，不能代替正式验收。
 

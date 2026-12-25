@@ -466,7 +466,11 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
         model_leads = "; ".join(f"{k}:{v['SNP']}" for k, v in sorted(by_mod.items()))
 
         qei_match = any(q["CHR"] == ch and (st - qei_pad) <= q["BP"] <= (en + qei_pad) for q in qei_hits)
-        rem_strict = [rp for rp in remmax_pairs if (rp["SIG_BONF"] == "Yes" or rp["SIG_BH_FDR"] == "Yes") and (
+        rem_strict = [rp for rp in remmax_pairs if rp["SIG_BONF"] == "Yes" and (
+            (rp["CHR1"] == ch and (st - rem_pad) <= rp["BP1"] <= (en + rem_pad)) or
+            (rp["CHR2"] == ch and (st - rem_pad) <= rp["BP2"] <= (en + rem_pad))
+        )]
+        rem_bh_exp = [rp for rp in remmax_pairs if rp["SIG_BH_FDR"] == "Yes" and (
             (rp["CHR1"] == ch and (st - rem_pad) <= rp["BP1"] <= (en + rem_pad)) or
             (rp["CHR2"] == ch and (st - rem_pad) <= rp["BP2"] <= (en + rem_pad))
         )]
@@ -502,6 +506,7 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
             "QEI_Hit": "Yes" if qei_match else "No",
             "REMMAX_Fit": fit,
             "REMMAX_Epi_Hit": "Yes" if rem_strict else no_interaction,
+            "REMMAX_BH_Exploratory": "Yes" if rem_bh_exp else no_interaction,
             "REMMAX_Exploratory_1e8": "Yes" if rem_exp else no_interaction,
             "Model_Lead_SNPs": model_leads, "Leads": by_mod,
             "Hits": in_a + in_b, "Anchor_List": rem_strict,
@@ -637,6 +642,54 @@ def infer_regions(args, cfg, qc, hits, bim_coords, vstats, gt):
         ):
             q["Evidence_Tier"] = "Tier 2"
 
+    # Assign deterministic same-chromosome long-range LD clusters (connected components at r2 >= cluster_cut)
+    cluster_cut = float(ccfg.get("samechr_cluster_r2", max(0.60, samechr_r2_cut)))
+    by_chr = defaultdict(list)
+    for idx_q, q in enumerate(qtls):
+        by_chr[q["CHR"]].append(idx_q)
+    for ch, idxs in sorted(by_chr.items()):
+        if ld_status == "LD_CALC_FAILED":
+            for i in idxs:
+                qtls[i]["SameChr_LD_Cluster"] = "LD_CALC_FAILED"
+                qtls[i]["SameChr_LD_Cluster_Size"] = "NA"
+            continue
+        adj = {i: set() for i in idxs}
+        for pos_a, ia in enumerate(idxs):
+            sa = qtls[ia]["Rep_SNP"]
+            if sa not in present_snps:
+                continue
+            for ib in idxs[pos_a + 1:]:
+                sb = qtls[ib]["Rep_SNP"]
+                if sb not in present_snps:
+                    continue
+                val = 1.0 if sa == sb else r2_map.get((sa, sb))
+                if val is not None and val >= cluster_cut:
+                    adj[ia].add(ib)
+                    adj[ib].add(ia)
+        seen_c = set()
+        comps = []
+        for i in idxs:
+            if i in seen_c:
+                continue
+            stack = [i]
+            comp = []
+            seen_c.add(i)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nxt in adj[cur]:
+                    if nxt not in seen_c:
+                        seen_c.add(nxt)
+                        stack.append(nxt)
+            comps.append(comp)
+        comps.sort(key=lambda c: (min(qtls[i]["Start"] for i in c), min(qtls[i]["QTL_ID"] for i in c)))
+        for c_num, comp in enumerate(comps, 1):
+            cid = f"Chr{ch}_LD{c_num}"
+            csize = len(comp)
+            for i in comp:
+                qtls[i]["SameChr_LD_Cluster"] = cid
+                qtls[i]["SameChr_LD_Cluster_Size"] = csize
+
     return qtls
 
 
@@ -728,7 +781,8 @@ def main():
     env_cols = [f"MinP_{tr}" for tr in sorted(env_traits.keys())]
     audit_cols = [*COUNT_FIELDS, *SIGNAL_FIELDS,
         "Rep_P", "Rep_P_Model", "Min_P_SNP", "Min_P_Model", "Rep_Nominations",
-        "REMMAX_Fit",
+        "REMMAX_Fit", "REMMAX_BH_Exploratory",
+        "SameChr_LD_Cluster", "SameChr_LD_Cluster_Size",
         "CampA_Bonf_Models", "CampA_Peff_Models",
         "Regional_Tier", "N_Linked_CampA_Bonf", "N_Linked_CampA_Peff", "N_Linked_CampB",
         "Model_Lead_r2", "Tier1_Min_Lead_r2", "StudyWide_Model", "Primary_Model_Min_P",

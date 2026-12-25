@@ -65,7 +65,21 @@ def fit_summary(manifest):
         if status in ("NOT_CONVERGED", "UNVERIFIED"):
             message += "本模型仅保留诊断结果，不能据此判断有无关联或互作。"
         if model == "REMMAX" and status != "DISABLED":
-            message += f"原始筛选报告 {manifest['remmax_reported_pairs']} 对标记。"
+            approx = manifest.get("remmax_approx_screened_pairs")
+            exact = manifest["remmax_reported_pairs"]
+            bonf = manifest.get("remmax_sig_bonf")
+            bh = manifest.get("remmax_sig_bh_fdr")
+            if approx is not None:
+                message += f"近似初筛报告 {approx:,} 对，精确检验过线报告 {exact:,} 对"
+            else:
+                message += f"精确检验过线报告 {exact:,} 对"
+            if bonf is not None and bh is not None:
+                message += f"（全集 Bonferroni 显著 {bonf:,} 对；BH 显著 {bh:,} 对仅作探索性参考，不计入严格互作命中）。"
+            else:
+                message += "。"
+            if manifest.get("remmax_hub_warning"):
+                message += (f" [WARN_HUB_INFLATION: 位点 {manifest.get('remmax_top_hub_snp')} 占全部 BH 命中 "
+                            f"{manifest.get('remmax_top_hub_share', 0)*100:.1f}%，提示主效泄漏/非独立膨胀。]")
         messages.append(message + "\n")
     scans = manifest.get("gapit", {})
     for name, fit in scans.items():
@@ -185,8 +199,12 @@ def main():
     elif len(mf["batch_traits"]) < total:
         md.append("- 未提供 Stage13 跨批次名单，只报告本批 BH_Batch。\n")
     md.extend(fit_summary(mf))
+    ld_clusters = {r.get("SameChr_LD_Cluster") for r in qtl_rows if r.get("SameChr_LD_Cluster") not in (None, "", "NA", "LD_CALC_FAILED")}
+    t12_clusters = {r.get("SameChr_LD_Cluster") for r in t12 if r.get("SameChr_LD_Cluster") not in (None, "", "NA", "LD_CALC_FAILED")}
+    cluster_note = (f"（按同染色体长距离高 LD 去重后共 {len(ld_clusters)} 个独立 LD 簇，其中一、二级涉及 {len(t12_clusters)} 簇）"
+                    if ld_clusters else "")
     md.append(f"- 一级区间 {tiers.get('Tier 1', 0)} 个，二级区间 {tiers.get('Tier 2', 0)} 个，"
-              f"附表保留三级区间 {tiers.get('Tier 3', 0)} 个。\n")
+              f"附表保留三级区间 {tiers.get('Tier 3', 0)} 个{cluster_note}。\n")
     md.append(f"- 相对区域规则变级 {changed} 个。完整病例复核状态为 {counts(args.complete_case, 'CompleteCase_Status')}。\n")
     md.append(f"- 条件模型状态为 {counts(args.cond_lmm, 'Status')}。单倍型检验状态为 {counts(args.hap_contrasts, 'Hap_Test_Status')}。失败或不可估计的检验不可用作阴性证据。\n")
     md.append("- Stage 08 的共识区间数不等同于独立因果基因数。Stage 09 条件 LMM 用于遗传敏感性诊断。"

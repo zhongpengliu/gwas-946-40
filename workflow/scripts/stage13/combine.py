@@ -21,7 +21,7 @@ def shared_settings(cfg):
     settings["slurm"] = {"max_threads": cfg["slurm"].get("max_threads")}
     settings["traits"] = {k: v for k, v in cfg["traits"].items() if k not in ("gwas_traits", "primary_trait")}
     settings["input"] = {k: v for k, v in cfg["input"].items()
-                         if k not in ("traits_table", "heritability_table", "vcf", "keep_samples_list")}
+                         if k not in ("traits_table", "heritability_table", "trait_meta", "vcf", "keep_samples_list")}
     # A batch building the panel can be combined with batches reusing that exact output.
     settings["panel_dir"] = cfg.get("panel_dir", cfg["output_dir"])
     return settings

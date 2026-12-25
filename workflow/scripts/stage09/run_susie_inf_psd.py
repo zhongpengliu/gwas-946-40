@@ -391,18 +391,26 @@ def fit_window(w, gwas_idx, *, args, global_fp_parts, non_miss_iids, model=None)
         win_status = "OK" if converged else "NOT_CONVERGED"
         if not converged:
             print(f"[Stage09 SuSiE-inf WARN] Window {wname} ({qid}) failed to converge even after maxiter={used_maxiter}; excluded from formal Dim1 CS scoring.")
+        diag = fit.get("diagnostics") or {}
+        actual_iters = diag.get("iterations")
+        tausq_val = float(fit["tausq"]) if fit.get("tausq") is not None and np.isfinite(fit["tausq"]) else None
+        sigmasq_val = float(fit["sigmasq"]) if fit.get("sigmasq") is not None and np.isfinite(fit["sigmasq"]) else None
         meta = {
             **base, **audit, "n_snps": len(pip),
             "pip_sha256": digest(w_pip_p), "cs_sha256": digest(w_cs_p),
             "n_credible_sets": len(cs_list) if converged else 0,
             "n_credible_sets_raw_unconverged": 0 if converged else len(cs_list),
             "max_pip": float(np.max(pip)),
-            "converged": converged, "maxiter_used": used_maxiter,
+            "converged": converged,
+            "maxiter_limit": used_maxiter,
+            "iterations_used": actual_iters,
+            "maxiter_used": actual_iters if isinstance(actual_iters, int) else used_maxiter,
             "solver_warnings": warnings, "solver_diagnostics": fit.get("diagnostics"),
             "boundary_ties": boundary_ties(pip_mat, cs_list, names, args.coverage),
             "upstream_boundary_ties": raw_ties,
-            **{key: float(fit[key]) if fit.get(key) is not None and np.isfinite(fit[key]) else None
-               for key in ("sigmasq", "tausq")},
+            "sigmasq": sigmasq_val,
+            "tausq": tausq_val,
+            "tausq_at_lower_bound": bool(tausq_val is not None and tausq_val <= 1e-11),
             "prior": "uniform", "status": win_status, "cache_fingerprint": expected_fp,
         }
         meta_p.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

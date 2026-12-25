@@ -42,13 +42,17 @@ def interval_genes(gff3, qtl_intervals):
         is_te = "Yes" if any(k in note.lower() for k in ("transposon", "retrotransposon", "ty1-copia", "ty3-gypsy")) else "No"
         genes_by_chr[ch].append({"Gene_ID": gid, "CHR": ch, "Start": int(ps[3]), "End": int(ps[4]), "Strand": ps[6], "Is_TE": is_te, "Note": note})
 
-    # Target genes inside any Tier 1/2 window
+    # Target genes inside any Tier 1/2 window; preserve every covering window in deterministic order.
     target_genes = {}
     for qid, wlist in qtl_intervals.items():
         for ch, ws, we, wname in wlist:
             for g in genes_by_chr.get(ch, []):
                 if not (g["End"] < ws or g["Start"] > we):
-                    target_genes[(qid, g["Gene_ID"])] = (g, wname)
+                    key = (qid, g["Gene_ID"])
+                    if key not in target_genes:
+                        target_genes[key] = (g, [wname])
+                    elif wname not in target_genes[key][1]:
+                        target_genes[key][1].append(wname)
     return target_genes
 
 
@@ -97,7 +101,7 @@ def read_susie(pip_file, win_to_qtl, source=None):
                 raise ValueError(f"Invalid PIP for {wn}")
             in_cs = r["cs_id"].strip().startswith("CS")
             is_conv = win_conv_map[wn] and r.get("converged", "").strip().lower() in ("yes", "true", "1")
-            pips_by_qtl[qid].append((int(r["POS"]), pip, in_cs, is_conv))
+            pips_by_qtl[qid].append((int(r["POS"]), pip, in_cs, is_conv, wn))
     if source:
         for item in summary:
             name = item["window"]
@@ -242,7 +246,7 @@ def main():
 
     windows = list(csv.DictReader(open(args.windows_tsv, newline="", encoding="utf-8"), delimiter="\t"))
     hdr_all = "QTL_ID\tWindow\tCHR\tGene_ID\tKnown_Symbol\tStart\tEnd\tStrand\tIs_TE\tSuSiE_Converged\tMax_PIP\tIn_CS\tCS_Coverage\tMAGMA_P\tMAGMA_FDR\tMAGMA_FDR_Sig\tN_High_Mod\tN_Func_P\tFunc_Var_Status\tFunc_Var_MLM_P\tRicePilaf_Rank\tRicePilaf_Score\tDim1\tDim2\tDim2_Strict_FDR\tDim3\tDim4\tEvidence_Dimensions_Met\tMSU7_Note"
-    hdr_all += "\tNext_Same_Score_Gene\tNext_Same_Score_PIP"
+    hdr_all += "\tNext_Same_Score_Gene\tNext_Same_Score_PIP\tCovering_Windows\tEvidence_Window\tSuSiE_Window_Status"
     hdr_all += "".join("\t" + field for field in source) + "\n"
     if not windows:
         if source:
@@ -277,7 +281,7 @@ def main():
     win_conv_map, pips_by_qtl, pos_index = susie
 
     all_rows = []
-    for (qid, gid), (g, wname) in target_genes.items():
+    for (qid, gid), (g, covering_wins) in target_genes.items():
         ch = g["CHR"]
         # Strand-aware window: + -> [start-up, end+down]; - -> [start-down, end+up]
         if g["Strand"] == "-":
@@ -287,31 +291,53 @@ def main():
 
         idxs = pos_index.get(qid, [])
         i0, i1 = bisect.bisect_left(idxs, lo), bisect.bisect_right(idxs, hi)
-        max_pip_conv, in_cs_conv = 0.0, "No"
-        saw_conv, saw_unconv = False, False
-        for _, pv, cs_flag, is_conv in pips_by_qtl.get(qid, [])[i0:i1]:
+        conv_by_win = {}
+        saw_unconv = False
+        for _, pv, cs_flag, is_conv, wn in pips_by_qtl.get(qid, [])[i0:i1]:
             if is_conv:
-                saw_conv = True
-                if pv > max_pip_conv:
-                    max_pip_conv = pv
-                if cs_flag:
-                    in_cs_conv = "Yes"
+                prev_pip, prev_cs = conv_by_win.get(wn, (0.0, False))
+                conv_by_win[wn] = (pv if pv > prev_pip else prev_pip, prev_cs or cs_flag)
             else:
                 saw_unconv = True
 
+        cov_order = {w: idx for idx, w in enumerate(covering_wins)}
+        any_cov_unconv = saw_unconv or any(win_conv_map.get(w) is False for w in covering_wins)
+        any_cov_conv = any(win_conv_map.get(w) is True for w in covering_wins)
+
         # Non-converged SuSiE windows NEVER earn Dim1 formal PIP/CS points!
-        if saw_conv:
+        # Attribute Max_PIP, In_CS and Window to the single best converged evidence window.
+        if conv_by_win:
+            best_wn = max(
+                conv_by_win,
+                key=lambda w: (
+                    1 if (conv_by_win[w][1] or conv_by_win[w][0] >= d1_pip) else 0,
+                    1 if conv_by_win[w][1] else 0,
+                    conv_by_win[w][0],
+                    -cov_order.get(w, 999999),
+                    w,
+                ),
+            )
             susie_conv_lbl = "Yes"
-            max_pip = max_pip_conv
-            in_cs = in_cs_conv
-        elif saw_unconv or (wname in win_conv_map and not win_conv_map[wname]):
+            max_pip = conv_by_win[best_wn][0]
+            in_cs = "Yes" if conv_by_win[best_wn][1] else "No"
+            wname = best_wn
+            ev_window = best_wn
+            win_status = "PARTIAL_UNCONVERGED" if any_cov_unconv else "ALL_CONVERGED"
+        elif any_cov_unconv and not any_cov_conv:
             susie_conv_lbl = "No"
             max_pip = 0.0
             in_cs = "NA"
+            wname = covering_wins[0]
+            ev_window = "NA"
+            win_status = "NOT_CONVERGED"
         else:
             susie_conv_lbl = "NA"
             max_pip = 0.0
             in_cs = "No"
+            wname = next((w for w in covering_wins if win_conv_map.get(w) is True), covering_wins[0])
+            ev_window = "NA"
+            win_status = "PARTIAL_UNCONVERGED" if any_cov_unconv else "NO_SNPS"
+        cov_windows_str = ";".join(covering_wins)
 
         mp = magma_p.get(gid, 1.0)
         mfdr = magma_fdr.get(gid, 1.0)
@@ -346,6 +372,8 @@ def main():
             "RicePilaf_Rank": rp_rk if rp_rk < 999999 else "NA", "RicePilaf_Score": rp_sc,
             "Dim1": d1, "Dim2": d2, "Dim2_Strict_FDR": d2_strict, "Dim3": d3, "Dim4": d4,
             "Evidence_Dimensions_Met": dims, "MSU7_Note": g["Note"],
+            "Covering_Windows": cov_windows_str, "Evidence_Window": ev_window,
+            "SuSiE_Window_Status": win_status,
         })
 
     all_rows.sort(key=lambda r: (r["QTL_ID"], 0 if r["Is_TE"] == "No" else 1, -r["Evidence_Dimensions_Met"], -(r["Max_PIP"] if r["SuSiE_Converged"] == "Yes" else 0.0), r["MAGMA_P"], -r["RicePilaf_Score"]))
@@ -366,7 +394,8 @@ def main():
                     r["RicePilaf_Rank"], f"{r['RicePilaf_Score']:.3f}",
                     r["Dim1"], r["Dim2"], r["Dim2_Strict_FDR"], r["Dim3"], r["Dim4"],
                     r["Evidence_Dimensions_Met"], r["MSU7_Note"], r.get("Next_Same_Score_Gene", "NA"),
-                    r.get("Next_Same_Score_PIP", "NA"), *source.values()
+                    r.get("Next_Same_Score_PIP", "NA"), r["Covering_Windows"], r["Evidence_Window"],
+                    r["SuSiE_Window_Status"], *source.values()
                 ])) + "\n")
         tmp.replace(path)
 

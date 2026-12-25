@@ -4,8 +4,9 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.8.0"
-REVIEW_SOURCES = ("4.7.0", VERSION)
+VERSION = "4.8.1"
+V48_SOURCES = ("4.8.0", VERSION)
+REVIEW_SOURCES = ("4.7.0", *V48_SOURCES)
 SIGNAL_SOURCES = ("4.6.0-rc.2", *REVIEW_SOURCES)
 V46_SOURCES = ("4.6.0", *SIGNAL_SOURCES)
 Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product bound
@@ -23,7 +24,7 @@ def scan_qc_path(cfg):
     out = Path(cfg["output_dir"])
     if "panel_dir" in cfg:
         models = cfg["models"]
-        if cfg.get("pipeline_version", VERSION) == VERSION and (models["blink"] or models["mlmm"]):
+        if cfg.get("pipeline_version", VERSION) in V48_SOURCES and (models["blink"] or models["mlmm"]):
             return out / "Stage05_GAPIT_Panel/qc_metrics.json"
         out = Path(cfg["panel_dir"])
     return out / "Stage01_GenotypeQC/qc_metrics.json"
@@ -48,11 +49,40 @@ def remmax_fit(path):
         return "DISABLED", 0
     audit = json.loads(Path(path).read_text(encoding="utf-8"))
     fit = audit.get("variance_fit")
-    n = audit.get("n_prefiltered_pairs")
+    n = audit.get("n_exact_lt_pcut_pairs", audit.get("n_prefiltered_pairs"))
     if (audit.get("model") != "remmax_aa" or fit not in ("CONVERGED", "NOT_CONVERGED", "UNVERIFIED")
             or type(n) is not int or n < 0):
         raise ValueError(f"Invalid REMMAX fit audit: {path}")
     return fit, n
+
+
+def remmax_audit_summary(path):
+    """Return REMMAX fit, screening counts, and hub-SNP inflation diagnostics."""
+    if not path:
+        return {
+            "variance_fit": "DISABLED",
+            "n_approx_screened_pairs": None,
+            "n_exact_lt_pcut_pairs": 0,
+            "n_sig_bonf": None,
+            "n_sig_bh_fdr": None,
+            "top_hub_snp": None,
+            "top_hub_snp_pairs": 0,
+            "top_hub_snp_share": 0.0,
+            "hub_inflation_warning": False,
+        }
+    fit, n_exact = remmax_fit(path)
+    audit = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {
+        "variance_fit": fit,
+        "n_approx_screened_pairs": audit.get("n_approx_screened_pairs"),
+        "n_exact_lt_pcut_pairs": n_exact,
+        "n_sig_bonf": audit.get("n_sig_bonf"),
+        "n_sig_bh_fdr": audit.get("n_sig_bh_fdr"),
+        "top_hub_snp": audit.get("top_hub_snp"),
+        "top_hub_snp_pairs": audit.get("top_hub_snp_pairs", 0),
+        "top_hub_snp_share": audit.get("top_hub_snp_share", 0.0),
+        "hub_inflation_warning": bool(audit.get("hub_inflation_warning", False)),
+    }
 
 
 def validate_models(cfg):
@@ -60,7 +90,7 @@ def validate_models(cfg):
     unknown = switches.keys() - SUPPORTED
     if unknown:
         raise ValueError(f"Unknown model switches: {sorted(unknown)}")
-    current = cfg.get("pipeline_version", VERSION) == VERSION
+    current = cfg.get("pipeline_version", VERSION) in V48_SOURCES
     for key in SUPPORTED if current else SUPPORTED - {"mlmm"}:
         if not isinstance(switches.get(key), bool):
             raise ValueError(f"models.{key} must be true or false")

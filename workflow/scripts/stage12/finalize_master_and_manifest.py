@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.gapit import collect_audits
 from workflow.fast3 import NOTICES, validate_evidence
-from workflow.models import remmax_fit
+from workflow.models import remmax_audit_summary
 from workflow.scripts.stage12.delivery import (
     batch_settings, delivery_counts, prioritized_labels, read_finemapping, read_single_locus, validate_counts,
 )
@@ -36,7 +36,9 @@ def model_diagnostics(args, models):
                         ("remmax", args.remmax_audit)):
         if models[model] != bool(path):
             raise ValueError(f"Model switch and fit audit disagree: {model}")
-    remmax, pair_count = remmax_fit(args.remmax_audit)
+    remmax_info = remmax_audit_summary(args.remmax_audit)
+    remmax = remmax_info["variance_fit"]
+    pair_count = remmax_info["n_exact_lt_pcut_pairs"]
     blup, notes = "DISABLED", ["DISABLED"]
     if args.blup_audit:
         audit = json.loads(Path(args.blup_audit).read_text())
@@ -68,6 +70,12 @@ def model_diagnostics(args, models):
             "fast3_evidence": evidence, "fast3_n_sig": n_sig, "fast3_n_withheld_lod": withheld,
             "fast3_calibration": mode, "fast3_pilot_notes": pilot, "fast3_calibration_rows": rows,
             "fast3_result": result, "remmax_variance_fit": remmax, "remmax_reported_pairs": pair_count,
+            "remmax_approx_screened_pairs": remmax_info["n_approx_screened_pairs"],
+            "remmax_sig_bonf": remmax_info["n_sig_bonf"],
+            "remmax_sig_bh_fdr": remmax_info["n_sig_bh_fdr"],
+            "remmax_top_hub_snp": remmax_info["top_hub_snp"],
+            "remmax_top_hub_share": remmax_info["top_hub_snp_share"],
+            "remmax_hub_warning": remmax_info["hub_inflation_warning"],
             "blup_variance_fit": blup, "fast3_fit_notes": notes}
 
 

@@ -1,12 +1,12 @@
-# 水稻定量性状 GWAS · v4.8.0
+# 定量性状全基因组关联分析流程 · v4.8.1
 
-**[本版改动与验收方法](docs/release-4.8.0.md)**　BLINK Kansas 和 MLMM 共用按基因型剪枝的高密度面板。默认多位点组合还包括全密度 rMVP FarmCPU 和稀疏面板 BLUPmrMLM。Fast3 默认关闭，可另建对照批次启用。保留 v4.7.0 的单标记模型、分级规则、配套精细定位、单倍型检验、跨批校正与并行策略。模型和面板改变后，请按基因组区间核对新旧候选。
+**[本版改动与验收方法](docs/release-4.8.1.md)**　在 [v4.8.0](docs/release-4.8.0.md)（高密度剪枝面板 BLINK Kansas + MLMM、全密度 rMVP FarmCPU、稀疏面板 BLUPmrMLM、Fast3 默认关闭）基础上，修复 Stage11 跨窗口证据归属、严格化 REMMAX 互作口径并新增 Hub 膨胀诊断、增加同染色体高 LD 自动分簇与 Stage15 未声明方向保护，同时支持 `--site` / `GWAS_SITE` 通用站点解耦、`--trait-meta` 初始化冻结及 `--resume` 断点续跑。
 
 **[Stage08 局部信号与代表位点](docs/stage08-signals.md)**　保留物理合并区间。跨界的种子位点在全体与有表型材料中都呈低连锁时，分开选代表并独立分级。Stage09 提供双向条件复核。请使用新批次，保留已有分析。
 
-在已部署的崖州湾账号下，复用同一套水稻基因型时，只需准备一张新表型表和一个未用过的批次名。默认采用 926 份材料的独立面板。每次只执行指定阶段，完成后停止。
+完成一次站点配置（`--site site.yaml` 或 `export GWAS_SITE=/path/to/site.yaml`）后，复用同一套质控基因型面板时，**只需替换表型 TSV 文件并指定新的批次名即可直接运行**。每次只执行指定阶段，完成后停止。
 
-**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0、v4.5.0、v4.6.0、v4.6.0-rc.2 和 v4.7.0 批次。旧批次没有记录的诊断不作推断。已有的 Stage13 继续负责候选检验校正。
+**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0、v4.5.0、v4.6.0、v4.6.0-rc.2、v4.7.0 和 v4.8.0 批次。旧批次没有记录的诊断不作推断。已有的 Stage13 继续负责候选检验校正。
 
 默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.6.0.md#分阶段并行策略)。
 
@@ -36,8 +36,9 @@ python3 gwas.py audit ~/data/raw.tsv raw_review --traits Height_SiteA Height_Sit
 ```
 
 ```bash
-cd ~/population_snp/rice_gwas_v4_8_0_verified
-~/miniconda3/bin/python3 gwas.py init height_01 ~/data/height.tsv
+# 首次或任意集群：先设置站点配置（或通过 --site 传入）
+export GWAS_SITE=/path/to/site.yaml
+/path/to/python3 gwas.py init height_01 /path/to/height.tsv --site "$GWAS_SITE"
 ```
 
 批次名和研究名最多 100 个字符，使用英文字母、数字和下划线，非首位还可用 `.` 和 `-`。检查 `panel_samples`、每列的 `n_valid` 和 `excluded_observed`，确认性状、启用模型及研究范围。程序把所选列和生效参数分别写入 `runs/height_01/input/traits.tsv` 和 `runs/height_01/config/config.yaml`。请保留这两个文件原样。更换表型时使用新的批次名。
@@ -55,13 +56,14 @@ cd ~/population_snp/rice_gwas_v4_8_0_verified
 | Fast3 对照 | `--fast3-qtn` 在本版多位点组合上额外启用 Fast3，默认 `full`。原生历史对照需同时使用 `--fast3-qtn --fast3-calibration original`。若需复现旧结果请使用对应旧版与原配置 |
 | 方差求解对照 | `--finemap-solver original` 用原 SuSiE-inf 方差求解。默认 `profile`。选择矩估计时使用 `original` |
 | 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
-| 自定义站点或面板 | `--site config/site.local.yaml` 或 `--panel /path/to/panel` |
+| 冻结性状方向与标签 | `--trait-meta trait_meta.tsv`，声明 `Direction`（`higher`/`lower`）供 Stage15 优异排名与综合评分使用 |
+| 自定义站点或面板 | `--site /path/to/site.yaml`（或环境变量 `GWAS_SITE`）与 `--panel /path/to/panel` |
 | 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 15 |
 
-例如，下面这条命令新建一个只将 MAGMA 切换为串行的批次，需另行逐阶段提交。
+例如，下面这条命令新建一个带性状方向表、将 MAGMA 切换为串行的批次，需另行逐阶段提交。
 
 ```bash
-~/miniconda3/bin/python3 gwas.py init height_serial ~/data/height.tsv --magma-mode serial
+/path/to/python3 gwas.py init height_serial /path/to/height.tsv --site "$GWAS_SITE" --trait-meta examples/trait_meta.tsv --magma-mode serial
 ```
 
 ## 3. 单独提交每个阶段
@@ -69,7 +71,7 @@ cd ~/population_snp/rice_gwas_v4_8_0_verified
 **复用固定面板按 00 → 02 → 04 至 15 的顺序操作，跳过 01 和 03。** 从仓库根目录运行。以下每个命令对应一个独立操作。等前一个主控作业在 Slurm 显示 `COMPLETED` 且退出码为 `0:0`，再执行下一条。
 
 ```bash
-# 环境和调度实测。查看 slurm-作业号.out 末尾的 PASS 或 FAIL。
+# 环境与工具探针检查（集群模式同时核验 sbatch 可用，不提交计算子作业）。查看 slurm-作业号.out 末尾的 PASS 或 FAIL。
 sbatch --cpus-per-task=8 slurm/stage.sbatch height_01 00
 ```
 
@@ -79,18 +81,21 @@ sbatch slurm/stage.sbatch height_01 02
 ```
 
 ```bash
-# 只预览 Stage04，不提交计算。没有上游文件会报错。
-~/miniconda3/bin/python3 gwas.py step height_01 04 --dry-run
+# 只预览 Stage04，不提交计算（支持在已有部分输出时做只读检查）。
+/path/to/python3 gwas.py step height_01 04 --dry-run
 ```
 
 ```bash
-# 正式运行 Stage04。以后逐步把末尾两位换成 05、06 等。
-sbatch slurm/stage.sbatch height_01 04
+# 正式运行 Stage04。多性状长阶段（02/04/05/06）建议显式提高主控时限，避免 12 小时默认上限中断控制器。
+sbatch --time=2-00:00:00 slurm/stage.sbatch height_01 04
+
+# 若某阶段中途因单性状 OOM/超时中断，排查后可加 --resume 续跑未完成子作业（触发 Snakemake --rerun-incomplete）：
+sbatch --time=2-00:00:00 slurm/stage.sbatch height_01 04 --resume
 ```
 
-查询使用 `sacct -X -j 作业号 -o JobID,State,ExitCode,Elapsed`。失败后先检查主控日志，再看本批 `log/stage编号/` 及 `log/slurm-*`。已有部分输出时另建批次。不要删除锁或覆盖目录。
+`slurm/stage.sbatch` 会自动优先使用环境变量 `GWAS_PYTHON` 或当前批次冻结的 `runtime.host_python`（要求 Python ≥ 3.10），不再受计算节点默认旧版 `/usr/bin/python3` 影响。查询作业状态使用 `sacct -X -j 作业号 -o JobID,State,ExitCode,Elapsed`。失败后先检查主控日志，再看本批 `log/stage编号/` 及 `log/slurm-*`。默认不加 `--resume` 时，已有阶段输出受保护防止误覆盖；不要手动删除锁文件。
 
-主控默认 2 核、12 小时，使用站点默认分区。00 直接在主控内做独立的工具检查，上例给它 8 核。01–14 单独为计算子作业分配 CPU。15 直接使用主控分配到的核数。长作业可显式选择分区和时限，例如 `sbatch --partition=Low --time=4-00:00:00 slurm/stage.sbatch height_01 06`。主控和子作业都省略 Slurm 内存参数。调整子作业线程上限、分区和账号见[调度说明](profiles/cluster_generic/README.md)。
+主控默认 2 核、12 小时，使用站点默认分区。00 直接在主控内做独立的工具检查，上例给它 8 核。01–14 单独为计算子作业分配 CPU。15 直接使用主控分配到的核数。长作业建议显式指定时限，例如 `sbatch --time=2-00:00:00 slurm/stage.sbatch height_01 04` 或 `--time=4-00:00:00`（Stage06）。主控和子作业都省略 Slurm 内存参数。调整子作业线程上限、分区和账号见[调度说明](profiles/cluster_generic/README.md)。
 
 | 阶段 | 完成后查看 | 需要 |
 |---|---|---|
@@ -111,7 +116,7 @@ sbatch slurm/stage.sbatch height_01 04
 | 14 | `AllTraits_Tier_Robustness.*.tsv` 和 `AllTraits_Model_Sensitivity.*.tsv` | 04、08、12 |
 | 15 | [绘图与汇总](docs/stage15.md)，先看 `figures/批次名/00_Index.html` | 完成 00–14，面板可以复用 |
 
-01–14 的输出相对于 `runs/批次名/output/`。05–07 在 `traits/性状/` 下，08–12 再分为 `no_bpea` 或 `with_bpea`。阶段之间不会自动补跑。已有阶段目录包括失败后留下的部分结果均受保护，重新分析请另建批次。
+01–14 的输出相对于 `runs/批次名/output/`。05–07 在 `traits/性状/` 下，08–12 再分为 `no_bpea` 或 `with_bpea`。阶段之间不会自动补跑。默认不加 `--resume` 时已有阶段目录均受保护；中途失败可用 `--resume` 续跑未完成目标，更换参数或数据请另建批次。
 
 ```bash
 # Stage14 完成后单独绘图。只重画时加 --job-name height_01_fig2。
@@ -127,14 +132,14 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 以下示例把同一表的两列分别建批。每个批次仍按第 3 节单独运行各阶段。两条初始化命令不会提交计算。
 
 ```bash
-~/miniconda3/bin/python3 gwas.py init growth_a ~/data/traits.tsv --traits Height --study-plan examples/study_plan.tsv
-~/miniconda3/bin/python3 gwas.py init growth_b ~/data/traits.tsv --traits GrainWeight --study-plan examples/study_plan.tsv
+/path/to/python3 gwas.py init growth_a /path/to/traits.tsv --site "$GWAS_SITE" --traits Height --study-plan examples/study_plan.tsv
+/path/to/python3 gwas.py init growth_b /path/to/traits.tsv --site "$GWAS_SITE" --traits GrainWeight --study-plan examples/study_plan.tsv
 ```
 
 每批 Stage13 均完成后，从本版仓库根目录执行一次合并。若要并发读取，可在已分配相应 CPU 的计算节点加 `--workers 4`。
 
 ```bash
-~/miniconda3/bin/python3 gwas.py combine Growth growth_a growth_b
+/path/to/python3 gwas.py combine Growth growth_a growth_b
 ```
 
 查看 `studies/Growth/Stage13_Candidates/Trait_Coverage.tsv`，按名单核实批次、性状、候选与可检验数。无候选的性状也必须到齐。随后读取同目录的 `Candidates.tsv`。合并使用 Stage11 的原始 P 值，按名单顺序合并后统一校正。程序对照各批 Stage00、配置、Stage08、Stage11 与 Stage13 表。漏批、重复性状、设置不匹配、既有输出都会中止。
@@ -155,12 +160,14 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 - Stage09 位点表保留单点模型的 `BETA`、`SE` 和 `z`。实际输入见 `z_input` 和 `SuSiE_Input`。正式候选计算使用六位有效数字的 `PIP`，另有 `PIP_Full` 便于复算。`cs_id` 可含多个可信集，边界并列见 `susie_summary.json` 的 `boundary_ties`。[方法和诊断](docs/release-4.6.0.md#精细定位输入与对照)说明两种模式、异常处理及适用范围。Stage13 的候选表、覆盖表均标明方法，跨批汇总只接受相同分析设置。
 - Stage12 报告列出候选末位与紧随其后的同分基因。个别窗口的 PIP 对数值精度敏感，若两者主要靠很小的 PIP 差异分出先后，实验前请复核 Stage11 全部基因表和其他独立证据。
 
+- **Stage08 分级公式与阈值口径**：单性状严格阈值 $P_{\text{Bonf}} = 0.05 / M$，LD 剪枝有效标记参考阈值 $P_{\text{eff}} = 0.05 / M_{\text{eff}}$（$M_{\text{eff}}$ 为 Stage01 独立 LD 剪枝后剩余标记数）。通过位点 QC 后，Tier 1 要求满足 `(N_Linked_CampA_Bonf >= 1 或 N_Linked_CampA_Peff >= 2) 且 (N_Linked_CampB >= 1 或 N_Linked_CampA_Bonf >= 3)`，其中所有支持模型主峰须与代表位点直接 $r^2 \ge 0.60$。Tier 1 属于多模型优先级分层，不等同于跨性状研究范围 Bonferroni 显著（请同时核查 `Pass_StudyWide_Bonf`）；同染色体长距离高 LD 区间请按 `SameChr_LD_Cluster` 合并计数。
 - Stage08 的 `Model_Lead_r2` 仍来自全质控面板。`Model_Lead_r2_Pheno` 和 `Model_Lead_N_Pheno` 分别给出该性状有测值且两个位点均有分型时的剂量相关平方和人数。`Lead_LD_Sensitivity` 的 CROSSED 表示跨过分级阈值，NA 表示无法比较，二者都需要复核。
 - Stage05 的 `blink_audit.json` 记录 Kansas 来源。没有显著位点时仍保存扫描表。BLUPmrMLM 的 `intermediate.csv` 用 `Status` 区分正常、单态、异常方差与异常效应。不可估计的 P 值为 NA，不参加筛选。
 - Stage10 的 `ricepilaf_boundary_ties.tsv` 列出评分截断处全部同分基因。总分相同时按基因 ID 升序，固定取前 N。该次序没有生物学优先含义。
 - Stage12 即使没有入选区间也报告单位点模型 QC。检查 `Single_Locus_Warnings`、每个模型的有效和无效行数、λGC。保留警告模型，结合 Stage14 复核。
-- 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。互作标志为 NA 表示无法判断。DISABLED 表示关掉了该模型。
-- Stage12 汇总和 Stage15 表 S1 的 `HD_SNPs`、`HD_Bonferroni` 报告实际剪枝标记数和阈值。`HD_N_Invariant` 列出在该性状实测材料中分型不足两类的标记数，`HD_N_Tested` 列出实际送入拟合的数量。多重检验分母保持为剪枝后标记总数。分别核对 `BLINK_N_Sig`、`MLMM_N_Selected`、`MLMM_N_Passing_P` 和 `MLMM_N_Sig`。最后一项只取后两类标记的交集。若 `MLMM_Optimum_At_Limit` 为真，应检查搜索上限对解释的影响。
+- 先看 Stage12 的 `AllTraits_Pipeline_Summary.*.tsv` 中的 `BLUPmrMLM_Fit`、`REMMAX_Fit`、`REMMAX_Hub_Warn` 和 `Fast3_Notes`。方差分量未收敛（NOT_CONVERGED）或无法核实（UNVERIFIED）时，BLUPmrMLM 位点和 REMMAX 互作只供诊断，不计入共识证据。`REMMAX_Epi_Hit` 仅采用全集 Bonferroni 显著（`SIG_BONF=Yes`）；`REMMAX_BH_Exploratory` 受强主效位点与位点共享非独立性影响，仅作探索性参考（出现 `REMMAX_Hub_Warn=Yes` 时切勿按严格互作解读）。
+- Stage11 基因表新增 `Covering_Windows`、`Evidence_Window` 和 `SuSiE_Window_Status`，明确区分所有覆盖窗口与实际贡献 `Max_PIP`/`In_CS` 的单一收敛窗口。
+- Stage12 汇总和 Stage15 表 S1 的 `HD_SNPs`、`HD_Bonferroni` 报告实际剪枝标记数和阈值。`HD_N_Invariant` 列出在该性状实测材料中分型不足两类的标记数，`HD_N_Tested` 列出实际送入拟合的数量。多重检验分母保持为剪枝后标记总数。分别核对 `BLINK_N_Sig`、`MLMM_N_Selected`、`MLMM_N_Passing_P` 和 `MLMM_N_Sig`。最后一项只取后两类标记的交集。若 `MLMM_Max_Forward < 9`，通常说明 GAPIT `mlmm_cof` 在残余伪遗传力 `< 0.01` 时按防过拟合规则提前终止前向搜索；若 `MLMM_Optimum_At_Limit` 为真，应检查搜索上限对解释的影响。
 
 ### 可选 Fast3 对照
 
@@ -187,4 +194,4 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[站点准备](docs/portable-linux.md)和[版本说明](docs/release-4.8.0.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。
+[站点准备](docs/portable-linux.md)和[版本说明](docs/release-4.8.1.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。

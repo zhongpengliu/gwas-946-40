@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 
@@ -93,6 +94,7 @@ def main():
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--raw-dir", type=Path)
     source.add_argument("--annotated", type=Path)
+    p.add_argument("--raw-approx", type=Path, help="Optional raw GMAT approximate screening output (epiAA)")
     p.add_argument("--bim-30k", type=Path, required=True)
     p.add_argument("--fit-log", type=Path, required=True, help="This trait's GMAT fit log")
     p.add_argument("--pheno", type=Path)
@@ -108,6 +110,20 @@ def main():
         if len(annotated) != 1:
             p.error(f"expected one annotated REMMAX file, found {annotated}")
         args.annotated = annotated[0]
+        if args.raw_approx is None:
+            cand = args.annotated.with_suffix("")
+            if cand.is_file():
+                args.raw_approx = cand
+    elif args.raw_approx is None and args.annotated.suffix == ".anno":
+        cand = args.annotated.with_suffix("")
+        if cand.is_file():
+            args.raw_approx = cand
+
+    n_approx_screened = None
+    if args.raw_approx is not None and args.raw_approx.is_file():
+        with args.raw_approx.open("rb") as fh:
+            n_lines = sum(1 for _ in fh)
+        n_approx_screened = max(0, n_lines - 1)
 
     panel = read_panel(args.bim_30k)
     n_snps = len(panel)
@@ -126,6 +142,7 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(str(out) + ".tmp")
     n_bonf = n_fdr = n_exp = 0
+    bh_snp_counts = Counter()
     with tmp.open("w", encoding="utf-8") as fh:
         fh.write("SNP1\tCHR1\tBP1\tSNP2\tCHR2\tBP2\tEFF\tCHI\tP\tBH_FDR_FullSet\tSIG_BONF\tSIG_BH_FDR\tEXPLORATORY_1E8\tVARIANCE_FIT\n")
         for rec, fdr in zip(pairs, bh_vals):
@@ -136,28 +153,46 @@ def main():
                 s_fdr = "Yes" if fdr < args.fdr_alpha else "No"
                 s_exp = "Yes" if rec["P"] < args.exploratory_p else "No"
                 n_bonf += s_bonf == "Yes"
-                n_fdr += s_fdr == "Yes"
+                if s_fdr == "Yes":
+                    n_fdr += 1
+                    bh_snp_counts[rec["SNP1"]] += 1
+                    bh_snp_counts[rec["SNP2"]] += 1
                 n_exp += s_exp == "Yes"
             fh.write(f"{rec['SNP1']}\t{rec['CHR1']}\t{rec['BP1']}\t{rec['SNP2']}\t{rec['CHR2']}\t{rec['BP2']}\t"
                      f"{rec['EFF']}\t{rec['CHI']}\t{rec['P']:.17g}\t{fdr:.17g}\t{s_bonf}\t{s_fdr}\t{s_exp}\t{fit}\n")
     tmp.replace(out)
 
+    top_hub_snp = None
+    top_hub_pairs = 0
+    top_hub_share = 0.0
+    if usable and n_fdr > 0 and bh_snp_counts:
+        top_hub_snp, top_hub_pairs = min(bh_snp_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        top_hub_share = round(top_hub_pairs / n_fdr, 4)
+    hub_warning = bool(usable and n_fdr >= 20 and top_hub_share >= 0.20)
+
     audit = {
         "model": "remmax_aa",
         "source_file": str(args.annotated),
+        "raw_approx_file": str(args.raw_approx) if args.raw_approx is not None and args.raw_approx.is_file() else None,
         "variance_fit": fit,
         "status": ("OK" if pairs else "NO_REPORTED_PAIRS") if usable else fit,
         "n_observed": len(args.pheno.read_text().splitlines()) if args.pheno else None,
-        "bh_method": "upper bound with unreported pairs assigned P=1",
+        "bh_method": "upper bound with unreported pairs assigned P=1; exploratory under hub/LD dependence",
         "n_snps_30k": n_snps,
         "M_pairs": m_pair,
         "bonf_p_fullset": bonf_pair,
         "fdr_alpha": args.fdr_alpha,
         "exploratory_p": args.exploratory_p,
+        "n_approx_screened_pairs": n_approx_screened,
+        "n_exact_lt_pcut_pairs": len(pairs),
         "n_prefiltered_pairs": len(pairs),
         "n_sig_bonf": n_bonf if usable else None,
         "n_sig_bh_fdr": n_fdr if usable else None,
         "n_exploratory_1e8": n_exp if usable else None,
+        "top_hub_snp": top_hub_snp,
+        "top_hub_snp_pairs": top_hub_pairs,
+        "top_hub_snp_share": top_hub_share,
+        "hub_inflation_warning": hub_warning,
     }
     tmp_a = Path(args.out_audit + ".tmp")
     tmp_a.write_text(json.dumps(audit, indent=2) + "\n", encoding="utf-8")

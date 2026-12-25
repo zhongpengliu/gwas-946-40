@@ -40,3 +40,4 @@ Thumbs.db
 /studies/
 /figures/
 /config/site.local.yaml
+/config/site.*.yaml

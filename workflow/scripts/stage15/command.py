@@ -1,5 +1,6 @@
 """One Stage 15 job reads finished tables, then stops. It never invokes upstream rules."""
 import argparse
+import fcntl
 import os
 import re
 import sys
@@ -30,7 +31,7 @@ def add_options(parser):
         option(key)
     for key in ("threads", "max-labels", "grid-cols", "auto-top-loci", "window-kb", "dpi"):
         option(key, type=int)
-    for key in ("known-genes", "sample-info", "trait-meta", "marker-plan"):
+    for key in ("known-genes", "sample-info", "trait-meta", "marker-plan", "site"):
         option(key, type=Path)
     for key in ("hide-interchr-ld", "no-known-genes", "no-labels", "all-known-genes", "all-loci",
                 "no-candidate-labels"):
@@ -73,26 +74,39 @@ def cpu_limit(local, options):
     return count
 
 
+def _is_panel_dir(panel):
+    return panel.name == "panel" or panel.name.startswith("panel_")
+
+
 def panel_defaults(cfg):
-    """A fixed reference may ship optional tables in annotation/ next to its panel/."""
-    panel = Path(cfg.get("panel_dir", ""))
-    if panel.name != "panel":
-        return {}
-    directory = panel.parent/"annotation"
-    candidates = {"sample_info": directory/"samples.tsv", "known_genes": directory/"known_genes.tsv"}
-    return {k: v for k, v in candidates.items() if v.is_file()}
+    """A fixed reference may ship optional tables in annotation/ next to its panel directory."""
+    defaults = {}
+    panel_raw = cfg.get("panel_dir", "")
+    if panel_raw:
+        panel = Path(panel_raw)
+        if _is_panel_dir(panel):
+            directory = panel.parent / "annotation"
+            for k, fname in (("sample_info", "samples.tsv"), ("known_genes", "known_genes.tsv")):
+                cand = directory / fname
+                if cand.is_file():
+                    defaults[k] = cand
+    meta = cfg.get("input", {}).get("trait_meta")
+    if meta and Path(meta).is_file():
+        defaults["trait_meta"] = Path(meta)
+    return defaults
 
 
 def validate_destination(dest, source, panel):
     protected = [source, panel]
-    if panel.name == "panel":
-        protected.append(panel.parent/"annotation")
+    if _is_panel_dir(panel):
+        protected.append(panel.parent / "annotation")
     if any(dest.resolve().is_relative_to(p.resolve()) for p in protected):
         raise ValueError("Write figures outside the input batch, genotype panel and annotation directory")
 
 
 def publish(root, args):
     raw = settings(args)
+    site_override = raw.pop("site", None)
     source = raw.pop("source_run", root/"runs"/args.name).expanduser().resolve()
     job = raw.pop("job_name", args.name)
     if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", job):
@@ -108,16 +122,24 @@ def publish(root, args):
     version = "with_bpea" if cfg["models"]["bpea"] else "no_bpea"
     if raw.pop("version", version) != version:
         raise ValueError("Requested BPEA mode differs from the source")
-    # The current initialized batch can use an isolated plotting environment.
-    # An explicitly supplied archive never chooses an executable for the caller.
-    interpreter = cfg.get("runtime",{}).get("plot_python")
-    if (not listing and not hasattr(args,"plot_source_run") and interpreter
-            and os.path.abspath(sys.executable)!=interpreter):
-        if not Path(interpreter).is_absolute() or not os.access(interpreter,os.X_OK):
+    # The current initialized batch can use its own plot_python.
+    # An archive passed via --source-run NEVER chooses an executable for the caller,
+    # unless the caller explicitly provides a trusted local --site file.
+    interpreter = None
+    if site_override is not None and not os.environ.get("GWAS_STAGE15_REEXEC"):
+        site_cfg = yaml.safe_load(site_override.read_text(encoding="utf-8")) or {}
+        raw_interp = (site_cfg.get("runtime") or {}).get("plot_python")
+        if raw_interp:
+            interpreter = os.path.abspath(site_override.absolute().parent / Path(raw_interp).expanduser())
+    elif not hasattr(args, "plot_source_run"):
+        interpreter = cfg.get("runtime", {}).get("plot_python")
+    if not listing and interpreter and os.path.abspath(sys.executable) != interpreter:
+        if not Path(interpreter).is_absolute() or not os.access(interpreter, os.X_OK):
             raise ValueError(f"Unavailable plot_python: {interpreter}")
-        # Pass the validated batch explicitly. Even a wrapper that changes sys.executable
-        # enters the same --source-run path as a direct caller and cannot relaunch itself.
-        os.execv(interpreter, [interpreter, str(root/"gwas.py"), *sys.argv[1:], "--source-run", str(source)])
+        # Pass the validated batch explicitly and mark re-exec so we never loop.
+        os.environ["GWAS_STAGE15_REEXEC"] = "1"
+        extra = [] if hasattr(args, "plot_source_run") else ["--source-run", str(source)]
+        os.execv(interpreter, [interpreter, str(root/"gwas.py"), *sys.argv[1:], *extra])
     workers = cpu_limit(args.local, raw)
     # Limit inner math libraries before parsing coordinates or importing NumPy.
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
@@ -133,4 +155,10 @@ def publish(root, args):
         return
     print(f"[Stage 15] {source}  ->  {dest.resolve()}  workers={workers}", flush=True)
     from .render import render
-    render(source, cfg, digest, preflight, opts, dest.resolve(), workers, args.dry_run)
+    cfg_file = source / "config/config.yaml"
+    with cfg_file.open("r") as lock_stream:
+        try:
+            fcntl.flock(lock_stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Another controller holds an exclusive lock on this run") from exc
+        render(source, cfg, digest, preflight, opts, dest.resolve(), workers, args.dry_run)

@@ -83,6 +83,9 @@ class Atlas:
     def direction(self, t):
         return self.directions[t]
 
+    def is_direction_declared(self, t):
+        return self.directions[t] in ("higher", "lower")
+
     def title(self, t):
         label = self.meta.get(t, {}).get("Label")
         return f"{t}  ·  {label}" if label and label != t else t

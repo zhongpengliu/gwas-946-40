@@ -1,7 +1,7 @@
 """Bilingual methods for the analysis actually selected in the source batch."""
 
 from workflow.gapit import hd_threshold
-from workflow.models import SINGLE_LOCUS, VERSION
+from workflow.models import SINGLE_LOCUS, V48_SOURCES, VERSION
 from workflow.scripts.stage09.variance_profile import MAX_SWEEPS, PROFILE_TOL, SCORE_LIMIT, STABLE_SWEEPS
 from workflow.scripts.stage11.missingness import MIN_CALL_RATE, MIN_FLANK_DP, FLANK_BP
 
@@ -38,7 +38,7 @@ def scans(batch, rows):
     if models["rmvp_farmcpu"]:
         cn.append("rMVP FarmCPU 使用全密度面板和该面板的 Bonferroni 阈值。")
         en.append("rMVP FarmCPU used the full marker panel and its Bonferroni threshold.")
-    if c.get("pipeline_version",VERSION) == VERSION and (models["blink"] or models["mlmm"]):
+    if c.get("pipeline_version",VERSION) in V48_SOURCES and (models["blink"] or models["mlmm"]):
         p = hd_threshold(qc)
         n = qc["panel_hd_snps"]
         w, step, r2 = (qc["panel_hd_ld_" + k] for k in ("window", "step", "r2"))

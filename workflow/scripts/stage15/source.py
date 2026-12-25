@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from workflow.gapit import collect_audits, summary as gapit_summary
-from workflow.models import VERSION, REVIEW_SOURCES, V46_SOURCES, scan_qc_path, analysis_tag, validate_models
+from workflow.models import VERSION, REVIEW_SOURCES, V46_SOURCES, V48_SOURCES, scan_qc_path, analysis_tag, validate_models
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 from workflow.scripts.stage12.delivery import (
@@ -183,7 +183,7 @@ class Batch:
         required = dict(self.identity, **delivery_counts(qtls, genes), trait=t, qc_metrics=self.qc,
                         env_versions=preflight, phenotype_audit=self.audit,
                         single_locus_qc=self.scans[t], finemapping_qc=fine)
-        if self.cfg["pipeline_version"] == VERSION:
+        if self.cfg["pipeline_version"] in V48_SOURCES:
             root = base.parent / "Stage05_MultiLocus_GWAS"
             audits = {m: root / m / f"{m}_audit.json" if self.cfg["models"][m] else None
                       for m in ("blink","mlmm")}
@@ -210,7 +210,11 @@ class Batch:
                                  N_Candidates=len(genes), **fast3_summary(manifest),
                                  SuSiE_Solver=manifest.get("susie_solver", "original"),
                                  SuSiE_Boundary_Ties=sum(len(w.get("boundary_ties", [])) for w in fine),
-                                 REMMAX=manifest["remmax_variance_fit"], BLUP=manifest["blup_variance_fit"],
+                                 REMMAX=manifest["remmax_variance_fit"],
+                                 REMMAX_Hub_Warn="Yes" if manifest.get("remmax_hub_warning") else "No",
+                                 REMMAX_Top_Hub=manifest.get("remmax_top_hub_snp") or "-",
+                                 REMMAX_Top_Hub_Share=manifest.get("remmax_top_hub_share", 0.0),
+                                 BLUP=manifest["blup_variance_fit"],
                                  RicePilaf_Ties=len(manifest["ricepilaf_boundary_ties"]))
         if "gapit" in required:
             self.summaries[t].update(gapit_summary(required["gapit"]))

@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Create one independent rice GWAS run, or execute just one numbered step."""
+"""Create one independent quantitative GWAS run, or execute just one numbered step."""
+import sys
+if sys.version_info < (3, 10):
+    raise SystemExit(
+        "This GWAS workflow requires Python >= 3.10 (got %d.%d.%d). "
+        "Invoke with your configured host_python or set GWAS_PYTHON." % sys.version_info[:3]
+    )
+
 import argparse
 import csv
 import fcntl
@@ -8,7 +15,6 @@ import math
 import os
 import re
 import shutil
-import sys
 import subprocess
 from pathlib import Path
 
@@ -102,6 +108,20 @@ def initialize(args, run):
     if args.heritability:
         read_heritability(args.heritability, traits)
         cfg["input"]["heritability_table"] = str(run / "input/h2.csv")
+    trait_meta = getattr(args, "trait_meta", None)
+    if trait_meta:
+        from workflow.tables import table as _read_table
+        _, meta_rows = _read_table(trait_meta, ["Trait"])
+        seen_meta = set()
+        for mrow in meta_rows:
+            mt = mrow["Trait"].strip()
+            if not mt or mt in seen_meta:
+                raise ValueError(f"Expected unique nonempty Trait in {trait_meta}")
+            seen_meta.add(mt)
+            direction = (mrow.get("Direction") or "").strip().lower()
+            if direction not in ("", "lower", "higher", "increasing"):
+                raise ValueError(f"Invalid Direction for {mt} in {trait_meta}: {direction!r}")
+        cfg["input"]["trait_meta"] = str(run / "input/trait_meta.tsv")
     if codes:
         cfg["traits"]["missing_codes"] = codes
     if "panel_dir" in cfg:
@@ -130,6 +150,8 @@ def initialize(args, run):
             writer.writerow([sid, *(row[t].strip() for t in traits)])
     if args.heritability:
         shutil.copyfile(args.heritability, run / "input/h2.csv")
+    if trait_meta:
+        shutil.copyfile(trait_meta, run / "input/trait_meta.tsv")
     (run / "profiles").symlink_to(ROOT / "profiles", target_is_directory=True)
     (run / "config/config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
     print(f"{run} | input_rows={len(rows)} traits={len(traits)} study_size={total}")
@@ -163,27 +185,34 @@ def run_step(args, run, config, cfg):
             raise ValueError(f"--local {args.local} exceeds SLURM_CPUS_PER_TASK={allocated}")
     if "panel_dir" in cfg and step in ("01", "03"):
         raise ValueError("Panel reuse is read-only. Skip stages 01 and 03.")
-    # Stop before invoking Snakemake if any product of this step already exists.
+    resume = bool(getattr(args, "resume", False))
+    # Stop before invoking Snakemake if any product of this step already exists,
+    # unless performing a read-only --dry-run preview or an explicit --resume recovery.
     out = run / "output"
-    patterns = [f"Stage{step}*", f"traits/*/Stage{step}*", f"traits/*/*/Stage{step}*"]
-    if step == "12":
-        patterns.extend(["AllTraits_Master_*", "AllTraits_Pipeline_*", "AllTraits_Tier_x_*"])
-    if step == "14":
-        patterns.extend(["AllTraits_Tier_Robustness.*", "AllTraits_Model_Sensitivity.*"])
-    for pattern in patterns:
-        existing = next(out.glob(pattern), None)
-        if existing is not None:
-            raise ValueError(f"Stage output exists: {existing}. Use a new run.")
+    if not args.dry_run and not resume:
+        patterns = [f"Stage{step}*", f"traits/*/Stage{step}*", f"traits/*/*/Stage{step}*"]
+        if step == "12":
+            patterns.extend(["AllTraits_Master_*", "AllTraits_Pipeline_*", "AllTraits_Tier_x_*"])
+        if step == "14":
+            patterns.extend(["AllTraits_Tier_Robustness.*", "AllTraits_Model_Sensitivity.*"])
+        for pattern in patterns:
+            existing = next(out.glob(pattern), None)
+            if existing is not None:
+                raise ValueError(f"Stage output exists: {existing}. Use --resume to finish an incomplete step or start a new run.")
     if any((run / ".snakemake/locks").glob("*.lock")):
         raise ValueError("Snakemake holds a lock. Wait for the controller to exit and review its log.")
     if step == "00":
         if args.dry_run:
             raise ValueError("00 is a real environment check. Omit --dry-run.")
-        (run / "Stage00").mkdir()
+        (run / "Stage00").mkdir(exist_ok=resume)
         # Stage 00 runs inside the controller allocation, unlike the later child jobs.
         workers = args.local if args.local is not None else int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
         cmd = [sys.executable, str(ROOT / "env/check_env.py"), str(config),
                "--workers", str(workers), "--out-json", cfg["env_versions_file"]]
+        if args.local is not None:
+            cmd.append("--local")
+        else:
+            cmd.append("--check-slurm")
     else:
         if not args.dry_run:
             if not Path(cfg["env_versions_file"]).is_file():
@@ -202,6 +231,8 @@ def run_step(args, run, config, cfg):
             cmd.extend(["--profile", "profiles/cluster_generic"])
             if cfg["slurm"].get("max_threads"):
                 cmd.extend(["--max-threads", str(cfg["slurm"]["max_threads"])])
+        if resume and not args.dry_run:
+            cmd.append("--rerun-incomplete")
         if args.dry_run:
             cmd.append("--dry-run")
     # Keep Snakemake's source cache inside this run, including the Stage 00 probe.
@@ -228,8 +259,12 @@ def main():
     init.add_argument("--panel", type=Path, help="Override the site panel containing Stage01 and Stage03")
     init.add_argument("--vcf", type=Path, help="Build a new panel using this indexed VCF")
     init.add_argument("--keep-samples", type=Path, help="Genotype sample list for --vcf")
-    init.add_argument("--site", type=Path, default=ROOT / "config/config.yaml")
+    default_site = Path(os.environ["GWAS_SITE"]) if os.environ.get("GWAS_SITE") else ROOT / "config/config.yaml"
+    init.add_argument("--site", type=Path, default=default_site,
+                      help="Site YAML (defaults to $GWAS_SITE or config/config.yaml)")
     init.add_argument("--heritability", type=Path, help="Optional CSV with output_col,H2")
+    init.add_argument("--trait-meta", type=Path,
+                      help="Optional TSV with Trait and Direction (higher/lower/increasing) frozen for Stage 15")
     init.add_argument("--gemma-mode", choices=("chromosome", "serial"),
                       help="Scan with the same genome-wide kinship per chromosome or in one GEMMA invocation")
     init.add_argument("--magma-mode", choices=("chromosome", "serial"),
@@ -248,6 +283,8 @@ def main():
     stage.add_argument("name")
     stage.add_argument("step", choices=STEPS)
     stage.add_argument("--dry-run", action="store_true")
+    stage.add_argument("--resume", action="store_true",
+                       help="Resume an incomplete step with Snakemake --rerun-incomplete (or rerun Stage 00)")
     stage.add_argument("--local", type=int, metavar="CORES", help="Run on this node without Slurm")
     from workflow.scripts.stage15.command import add_options, publish
     add_options(stage)

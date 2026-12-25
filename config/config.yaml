@@ -1,28 +1,29 @@
-# 崖州湾的独立资源。迁移时只需按站点修改本段，与每批表型分开。
+# 通用分析默认参数与站点资源占位路径。实际部署请复制 config/linux.example.yaml 为站点文件，
+# 通过 --site /path/to/site.yaml 或环境变量 GWAS_SITE 传入，避免把集群私有路径写进仓库。
 prefix: rice946
-panel_dir: ~/population_snp/rice_gwas_reference_msu7/panel
+panel_dir: ./panel
 random_seed: 2026
 runtime:
   container_engine: singularity
-  plot_python: ~/population_snp/rice_gwas_reference_msu7/plot-env/bin/python3
-  sif: ~/population_snp/rice_gwas_reference_msu7/site/gwas.sif
-  singularity_bind: /public
-  snakemake_bin: ~/miniconda3/envs/braker4_env/bin/snakemake
-  host_python: ~/miniconda3/bin/python3
-  host_plink: ~/population_snp/rice_gwas_reference_msu7/site/plink
-  blink_rscript: ~/miniconda3/envs/gwas_analysis/bin/Rscript
-  conda_sh: ~/miniconda3/etc/profile.d/conda.sh
+  plot_python: ./envs/plots/bin/python3
+  sif: ./site/gwas.sif
+  singularity_bind: /data
+  snakemake_bin: ./envs/workflow/bin/snakemake
+  host_python: ./envs/analysis/bin/python3
+  host_plink: ./site/plink
+  blink_rscript: ./envs/gwas_analysis/bin/Rscript
+  conda_sh: ./conda/etc/profile.d/conda.sh
   fast3_conda_env: Fast3VmrMLM
   remmax_conda_env: remmax_gmat
   ricepilaf_conda_env: ricepilaf
-  bpea_bin: ~/population_snp/rice_gwas_reference_msu7/site/BPEA/bpea
-  ricepilaf_dir: ~/population_snp/rice_gwas_reference_msu7/site/ricepilaf
-  susie_inf_dir: ~/population_snp/rice_gwas_reference_msu7/site/fine-mapping-inf
-  r_libs_dir: ~/population_snp/rice_gwas_reference_msu7/site/R_libs
+  bpea_bin: ./site/BPEA/bpea
+  ricepilaf_dir: ./site/ricepilaf
+  susie_inf_dir: ./site/fine-mapping-inf
+  r_libs_dir: ./site/R_libs
 input:
-  chrom_map: ~/population_snp/rice_gwas_reference_msu7/site/chrom.mapid
-  ref_fasta: ~/population_snp/rice_gwas_reference_msu7/site/msu7/msu.genome.fa
-  ref_gff3: ~/population_snp/rice_gwas_reference_msu7/site/msu7/msu.gff3
+  chrom_map: ./site/chrom.mapid
+  ref_fasta: ./site/msu7/msu.genome.fa
+  ref_gff3: ./site/msu7/msu.gff3
 qc:
   scratch_min_kb: 45000000  # 单条染色体中间 VCF，节点 /tmp，单位 KiB
   enable_sample_filter: true

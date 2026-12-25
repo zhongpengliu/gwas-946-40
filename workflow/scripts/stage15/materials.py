@@ -139,16 +139,40 @@ def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, wo
     targets = [(t, t, -1 if atlas.direction(t) == "lower" else 1) for t in opts.traits]
     scores, fields, top, audit, panels = score_tables(qtls, batch.values.reset_index(), meta, geno, mapping,
                                                      targets, batch.cfg["random_seed"], workers, batch.names)
+    declared = {t: (atlas.direction(t) in ("higher", "lower")) for t in opts.traits}
     for r in audit:
         r["Direction"] = atlas.direction(r["Trait"])
+        r["Direction_Declared"] = "Yes" if declared.get(r["Trait"], False) else "No"
     for r in top:
-        r["Target_Direction"] = atlas.direction(r["Breeding_Trait"])
+        tr = r["Breeding_Trait"]
+        r["Target_Direction"] = atlas.direction(tr)
+        r["Direction_Declared"] = "Yes" if declared.get(tr, False) else "No"
     names = {"Breeding_Trait": "Trait", "Elite_Alleles_Carried": "Rounded_Score",
              "Total_Independent_QTLs": "Spaced_Loci"}
-    fields = [names.get(k, k) for k in fields]
+    fields = [names.get(k, k) for k in fields] + ["Direction_Declared"]
     top = [{names.get(k, k): v for k, v in r.items()} for r in top]
     write_tsv(folder/"Top20_Accessions.tsv", fields, top)
     write_tsv(folder/"Pyramiding_5Fold_CV_Audit.tsv", list(audit[0]), audit)
+    # Exclude undeclared-direction traits from Composite_Score so inverted traits never distort breeding ranks.
+    declared_ratio_cols = [
+        c for c in scores.columns
+        if "_EliteN(/" in c and declared.get(c.split("_EliteN(/")[0], False)
+    ]
+    comp_sum = np.zeros(len(scores), dtype=float)
+    comp_cnt = np.zeros(len(scores), dtype=float)
+    for rc in declared_ratio_cols:
+        tot = int(rc.split("(/")[1].rstrip(")"))
+        if tot > 0:
+            vals = scores[rc].to_numpy(dtype=float) / float(tot)
+            ok = ~np.isnan(vals)
+            comp_sum[ok] += vals[ok]
+            comp_cnt[ok] += 1.0
+    scores["Composite_N_Traits"] = comp_cnt.astype(int)
+    scores["Composite_Elite_Index"] = np.where(
+        comp_cnt > 0, np.round(comp_sum / np.maximum(comp_cnt, 1.0), 4), np.nan
+    )
+    if declared_ratio_cols:
+        scores = scores.sort_values("Composite_Elite_Index", ascending=False)
     scores.columns = score_columns(scores.columns)
     if not scores.columns.is_unique:
         raise ValueError("Duplicate material summary columns")
