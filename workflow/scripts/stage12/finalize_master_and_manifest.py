@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.scripts.stage10.ricepilaf_audit import interval_map, window_qc
 from workflow.gapit import collect_audits
 from workflow.fast3 import NOTICES, validate_evidence
-from workflow.models import VERSION, remmax_audit_summary
+from workflow.models import VERSION, hub_diagnostics, remmax_audit_summary
 from workflow.scripts.stage12.delivery import (
     batch_settings, delivery_counts, prioritized_labels, read_finemapping, read_single_locus, validate_counts,
 )
@@ -172,6 +172,7 @@ def main():
         "phenotype_audit": ph,
         "env_versions": preflight,
     }
+    hub_diagnostics(manifest)  # Reject conflicting Stage06 fields before publishing any tables.
 
     tmp_m = Path(args.out_master + ".tmp")
     tmp_m.parent.mkdir(parents=True, exist_ok=True)

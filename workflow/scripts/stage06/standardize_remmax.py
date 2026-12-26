@@ -6,6 +6,10 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.models import remmax_hub_warning
 
 
 def position(chrom, bp):
@@ -168,7 +172,7 @@ def main():
     if usable and n_fdr > 0 and bh_snp_counts:
         top_hub_snp, top_hub_pairs = min(bh_snp_counts.items(), key=lambda kv: (-kv[1], kv[0]))
         top_hub_share = round(top_hub_pairs / n_fdr, 4)
-    hub_warning = bool(usable and n_fdr >= 20 and top_hub_share >= 0.20)
+    hub_warning = bool(usable and remmax_hub_warning(n_fdr, top_hub_share))
 
     audit = {
         "model": "remmax_aa",

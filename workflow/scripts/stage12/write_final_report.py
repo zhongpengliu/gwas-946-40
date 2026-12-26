@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from workflow.fast3 import NOTICES, diagnostic_message, null_message
+from workflow.models import hub_diagnostics
 
 
 def finemapping_report(records):
@@ -77,9 +78,12 @@ def fit_summary(manifest):
                 message += f"（全集 Bonferroni 显著 {bonf:,} 对；BH 显著 {bh:,} 对仅作探索性参考，不计入严格互作命中）。"
             else:
                 message += "。"
-            if manifest.get("remmax_hub_warning"):
-                message += (f" [WARN_HUB_INFLATION: 位点 {manifest.get('remmax_top_hub_snp')} 占全部 BH 命中 "
-                            f"{manifest.get('remmax_top_hub_share', 0)*100:.1f}%，提示主效泄漏/非独立膨胀。]")
+            hub = hub_diagnostics(manifest)
+            if hub["REMMAX_Hub_Warn"] == "Yes":
+                message += (f" [WARN_HUB_INFLATION: 位点 {hub['REMMAX_Top_Hub']} 占全部 BH 命中 "
+                            f"{hub['REMMAX_Top_Hub_Share']*100:.1f}%，提示主效泄漏/非独立膨胀。]")
+            elif status == "CONVERGED" and hub["REMMAX_Hub_Warn"] == "NOT_RECORDED":
+                message += "来源批次没有记录完整的互作集中度，无法判断是否触发警告。"
         messages.append(message + "\n")
     scans = manifest.get("gapit", {})
     for name, fit in scans.items():

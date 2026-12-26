@@ -101,6 +101,38 @@ class ArchiveTest(unittest.TestCase):
         rec["remmax_variance_fit"] = "NOT_CONVERGED"
         self.assertEqual(hub_diagnostics(rec)["REMMAX_Top_Hub_Share"], "NA")
 
+    def test_new_manifest_rejects_contradictory_or_lost_hub_diagnostics(self):
+        from workflow.models import VERSION, hub_diagnostics
+        record = dict(pipeline_version=VERSION, remmax_variance_fit="CONVERGED",
+                      remmax_reported_pairs=4176, remmax_sig_bh_fdr=95, remmax_top_hub_snp="m7",
+                      remmax_top_hub_share=0.4632, remmax_hub_warning=True)
+        self.assertEqual(hub_diagnostics(record)["REMMAX_Hub_Warn"], "Yes")
+        for key in ("remmax_top_hub_snp", "remmax_top_hub_share", "remmax_sig_bh_fdr",
+                    "remmax_hub_warning", "remmax_reported_pairs"):
+            with self.subTest(missing=key), self.assertRaisesRegex(ValueError, "REMMAX"):
+                hub_diagnostics({k:v for k,v in record.items() if k != key})
+        for change in (dict(remmax_hub_warning=False), dict(remmax_top_hub_snp=""),
+                       dict(remmax_sig_bh_fdr=0), dict(remmax_top_hub_share=float("nan")),
+                       dict(remmax_top_hub_share=0., remmax_hub_warning=False),
+                       dict(remmax_top_hub_share=0.4631), dict(remmax_reported_pairs=94),
+                       dict(remmax_variance_fit="NOT_CONVERGED"), dict(remmax_sig_bh_fdr=True)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "REMMAX"):
+                hub_diagnostics({**record, **change})
+
+    def test_hub_cutoffs_and_inactive_models_preserve_distinct_states(self):
+        from workflow.models import VERSION, hub_diagnostics
+        rec = dict(pipeline_version=VERSION, remmax_variance_fit="CONVERGED")
+        for n, share, warn in ((0,0.,False), (19,1.,False), (20,.20,True), (100,.19,False)):
+            result = hub_diagnostics(dict(rec, remmax_top_hub_share=share, remmax_sig_bh_fdr=n, remmax_reported_pairs=n,
+                                          remmax_hub_warning=warn, remmax_top_hub_snp="m" if n else None))
+            self.assertEqual(result["REMMAX_Hub_Warn"], "Yes" if warn else "No")
+        for fit, expected in (("DISABLED","DISABLED"), ("NOT_CONVERGED","NOT_ESTIMABLE"),
+                              ("UNVERIFIED","NOT_ESTIMABLE")):
+            rec["remmax_variance_fit"] = fit
+            self.assertEqual(hub_diagnostics(rec)["REMMAX_Hub_Warn"], expected)
+            legacy = dict(rec, pipeline_version="4.8.0")
+            self.assertEqual(hub_diagnostics(legacy)["REMMAX_Hub_Warn"], "NOT_RECORDED")
+
     def test_window_comparison_requires_only_the_fields_of_the_source(self):
         from workflow.scripts.stage15.evidence import check_windows
         from workflow.scripts.stage13.candidate_review import WINDOW_FIELDS

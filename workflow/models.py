@@ -57,20 +57,44 @@ def remmax_fit(path):
     return fit, n
 
 
+def remmax_hub_warning(bh_hits, share):
+    """The same cutoffs apply when reporting and checking the Stage06 decision."""
+    return bh_hits >= 20 and share >= 0.20
+
+
 def hub_diagnostics(manifest):
     """Never infer a negative decision from absent or unusable interaction evidence."""
     warning = manifest.get("remmax_hub_warning")
     share = manifest.get("remmax_top_hub_share")
     fit = manifest.get("remmax_variance_fit")
-    if warning is None or share is None:
+    marker = manifest.get("remmax_top_hub_snp")
+    hits = manifest.get("remmax_sig_bh_fdr")
+    current = manifest.get("pipeline_version") == VERSION
+    if not current and (warning is None or share is None):
         status = "NOT_RECORDED"
     elif fit != "CONVERGED":
+        if current and (fit not in ("DISABLED", "NOT_CONVERGED", "UNVERIFIED")
+                        or warning or marker or share or hits):
+            raise ValueError("REMMAX hub evidence conflicts with the model fit")
         status = "DISABLED" if fit == "DISABLED" else "NOT_ESTIMABLE"
     else:
         if type(warning) is not bool or type(share) not in (int, float) or not 0 <= share <= 1:
             raise ValueError("Malformed REMMAX hub diagnostics")
+        if current:
+            if type(hits) is not int or hits < 0 or "remmax_top_hub_snp" not in manifest:
+                raise ValueError("Incomplete REMMAX hub diagnostics")
+            reported = manifest.get("remmax_reported_pairs")
+            if type(reported) is not int or hits > reported or warning != remmax_hub_warning(hits, share):
+                raise ValueError("Inconsistent REMMAX hit count or hub warning")
+            if hits:
+                # Stage06 rounds the fraction to four places. At least one pair must contain the marker.
+                pairs = max(1, round(hits * share))
+                if not isinstance(marker, str) or not marker.strip() or round(pairs / hits, 4) != share:
+                    raise ValueError("Inconsistent REMMAX hub marker or share")
+            elif share or marker is not None:
+                raise ValueError("REMMAX hub recorded without any BH hits")
         return dict(REMMAX_Hub_Warn="Yes" if warning else "No",
-                    REMMAX_Top_Hub=manifest.get("remmax_top_hub_snp") or "NA",
+                    REMMAX_Top_Hub=marker or "NA",
                     REMMAX_Top_Hub_Share=share)
     return dict(REMMAX_Hub_Warn=status, REMMAX_Top_Hub="NA", REMMAX_Top_Hub_Share="NA")
 
