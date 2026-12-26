@@ -126,7 +126,7 @@ class GeneralTests(unittest.TestCase):
             run = self.create(name, models={"bpea": True}, bpea=explicit)
             cfg = yaml.safe_load((run / "config/config.yaml").read_text())
             self.assertIs(cfg["models"]["bpea"], expected)
-        for key in ("gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "ricepilaf", "snpeff",
+        for key in ("gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff",
                     "emmax", "typo_model"):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 self.create("invalid", models={key: False})

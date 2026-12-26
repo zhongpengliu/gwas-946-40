@@ -34,7 +34,7 @@ class BatchModes(unittest.TestCase):
                 self.assertEqual(cfg["magma"]["mode"], mode)
                 self.assertEqual(cfg["finemapping"]["input_mode"], "wald" if label == "serial" else "matched")
                 self.assertEqual(cfg["slurm"]["max_threads"], 12)
-                self.assertEqual(cfg["pipeline_version"], "4.8.1")
+                self.assertEqual(cfg["pipeline_version"], "4.9.0")
                 self.assertEqual(cfg["fast3"]["calibration"], "original" if label == "serial" else "full")
                 self.assertEqual(cfg["finemapping"]["solver"], "original" if label == "serial" else "profile")
                 site = (ROOT / "config/site").resolve()

@@ -10,7 +10,9 @@ set -euo pipefail
 #   sbatch --time=2-00:00:00 slurm/stage.sbatch height 04
 # 部分失败续跑加 --resume：
 #   sbatch --time=2-00:00:00 slurm/stage.sbatch height 04 --resume
-cd "$SLURM_SUBMIT_DIR"
+if [ -n "${SLURM_JOB_ID:-}" ] && [ -n "${SLURM_SUBMIT_DIR:-}" ]; then
+  cd "$SLURM_SUBMIT_DIR"
+fi
 
 # 自动解析解释器：优先 GWAS_PYTHON -> 当前批次冻结的 runtime.host_python -> PATH python3
 PY=""
@@ -31,7 +33,11 @@ elif [ $# -ge 1 ] && [ -f "runs/$1/config/config.yaml" ]; then
     PY="$cand"
   fi
 fi
-if [ -z "$PY" ]; then
+if [ -n "$PY" ]; then
+  case "$PY" in
+    */*) export PATH="$(dirname "$PY"):${PATH:-}" ;;
+  esac
+else
   PY="python3"
 fi
 exec "$PY" gwas.py step "$@"

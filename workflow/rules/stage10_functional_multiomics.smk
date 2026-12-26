@@ -123,45 +123,46 @@ rule s10_snpeff_annotate_tier12:
         """
 
 
-rule s10_ricepilaf_score:
-    input:
-        impl = f"{SCRIPTS}/stage10/run_ricepilaf_summary.py",
-        windows = f"{T_S08}/tier12_windows.tsv",
-    output:
-        top_genes = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",
-        ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
-        done = f"{T_S10}/ricepilaf/ricepilaf.done",
-    wildcard_constraints:
-        trait = TRAIT_REGEX,
-    params:
-        install_dir = RT["ricepilaf_dir"],
-        env = RT["ricepilaf_conda_env"],
-        net = config["ricepilaf"]["coexpression_network"],
-        alg = config["ricepilaf"]["coexpression_algorithm"],
-        msize = config["ricepilaf"]["coexpression_module_size"],
-        top_n = config["ricepilaf"]["top_n"],
-        evidence_top_n = config["gene_prioritization"]["dim4_ricepilaf_top_n"],
-        outdir = f"{T_S10}/ricepilaf",
-    log:
-        f"{LOG_DIR}/stage10/s10_ricepilaf_{DOWNSTREAM_TAG}_{{trait}}.log",
-    benchmark:
-        f"{BENCH_DIR}/stage10/s10_ricepilaf_{DOWNSTREAM_TAG}_{{trait}}.tsv",
-    threads: config["ricepilaf"]["n_threads"]
-    resources:
-        mem_mb = 16000,
-        runtime = 720,
-    shell:
-        r"""
-        set -euo pipefail
-        mkdir -p {params.outdir}/by_interval $(dirname {log})
-        set +u
-        source {CONDA_SH}
-        conda activate {params.env}
-        set -u
-        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-        python {input.impl:q} --workers {threads} \
-            --install-dir {params.install_dir} --windows-tsv {input.windows} \
-            --network {params.net} --algorithm {params.alg} \
-            --module-size {params.msize} --top-n {params.top_n} --evidence-top-n {params.evidence_top_n} \
-            --out-dir {params.outdir} > {log} 2>&1
-        """
+if M_SW.get("ricepilaf", True):
+    rule s10_ricepilaf_score:
+        input:
+            impl = f"{SCRIPTS}/stage10/run_ricepilaf_summary.py",
+            windows = f"{T_S08}/tier12_windows.tsv",
+        output:
+            top_genes = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",
+            ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
+            done = f"{T_S10}/ricepilaf/ricepilaf.done",
+        wildcard_constraints:
+            trait = TRAIT_REGEX,
+        params:
+            install_dir = RT["ricepilaf_dir"],
+            env = RT["ricepilaf_conda_env"],
+            net = config["ricepilaf"]["coexpression_network"],
+            alg = config["ricepilaf"]["coexpression_algorithm"],
+            msize = config["ricepilaf"]["coexpression_module_size"],
+            top_n = config["ricepilaf"]["top_n"],
+            evidence_top_n = config["gene_prioritization"]["dim4_ricepilaf_top_n"],
+            outdir = f"{T_S10}/ricepilaf",
+        log:
+            f"{LOG_DIR}/stage10/s10_ricepilaf_{DOWNSTREAM_TAG}_{{trait}}.log",
+        benchmark:
+            f"{BENCH_DIR}/stage10/s10_ricepilaf_{DOWNSTREAM_TAG}_{{trait}}.tsv",
+        threads: config["ricepilaf"]["n_threads"]
+        resources:
+            mem_mb = 16000,
+            runtime = 720,
+        shell:
+            r"""
+            set -euo pipefail
+            mkdir -p {params.outdir}/by_interval $(dirname {log})
+            set +u
+            source {CONDA_SH}
+            conda activate {params.env}
+            set -u
+            export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+            python {input.impl:q} --workers {threads} \
+                --install-dir {params.install_dir} --windows-tsv {input.windows} \
+                --network {params.net} --algorithm {params.alg} \
+                --module-size {params.msize} --top-n {params.top_n} --evidence-top-n {params.evidence_top_n} \
+                --out-dir {params.outdir} > {log} 2>&1
+            """

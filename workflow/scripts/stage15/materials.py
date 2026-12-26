@@ -39,6 +39,7 @@ def plot_frequencies(rows, ind, jap, opts, folder):
         save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
         return
     classes = {"Indica_Japonica_Divergent": (RED, "Divergent", "D"),
+               "Subgroup_Divergent": (RED, "Divergent", "D"),
                "Moderate_Subpop_Shift": (GOLD, "Moderate shift", "s"),
                "Within_Subpop_Polymorphic": (TEAL, "Polymorphic in both", "o"),
                "Rare_or_Subpop_Specific": (PURPLE, "Rare or group specific", "^")}
@@ -63,8 +64,10 @@ def plot_frequencies(rows, ind, jap, opts, folder):
                     textcoords="offset points", ha="right" if start > .7 else "left", fontsize=8)
         if len(marked) >= 10:
             break
-    ax.set(xlim=(-.04, 1.04), ylim=(-.04, 1.04), xlabel=f"Indica    ·    n={len(ind)}",
-           ylabel=f"Japonica    ·    n={len(jap)}")
+    lbl_a = rows[0].get("_group_a", "Indica")
+    lbl_b = rows[0].get("_group_b", "Japonica")
+    ax.set(xlim=(-.04, 1.04), ylim=(-.04, 1.04), xlabel=f"{lbl_a}    ·    n={len(ind)}",
+           ylabel=f"{lbl_b}    ·    n={len(jap)}")
     ax.legend(loc="upper center", bbox_to_anchor=(.5, -.115), ncol=2, fontsize=8)
     save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
 
@@ -143,14 +146,18 @@ def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, wo
     for r in audit:
         r["Direction"] = atlas.direction(r["Trait"])
         r["Direction_Declared"] = "Yes" if declared.get(r["Trait"], False) else "No"
+    # Emit Top20 breeding parent selections ONLY for traits with an explicitly declared direction (higher/lower).
+    filtered_top = []
     for r in top:
         tr = r["Breeding_Trait"]
+        if not declared.get(tr, False):
+            continue
         r["Target_Direction"] = atlas.direction(tr)
-        r["Direction_Declared"] = "Yes" if declared.get(tr, False) else "No"
+        filtered_top.append(r)
     names = {"Breeding_Trait": "Trait", "Elite_Alleles_Carried": "Rounded_Score",
              "Total_Independent_QTLs": "Spaced_Loci"}
-    fields = [names.get(k, k) for k in fields] + ["Direction_Declared"]
-    top = [{names.get(k, k): v for k, v in r.items()} for r in top]
+    fields = [names.get(k, k) for k in fields]
+    top = [{names.get(k, k): v for k, v in r.items()} for r in filtered_top]
     write_tsv(folder/"Top20_Accessions.tsv", fields, top)
     write_tsv(folder/"Pyramiding_5Fold_CV_Audit.tsv", list(audit[0]), audit)
     # Exclude undeclared-direction traits from Composite_Score so inverted traits never distort breeding ranks.

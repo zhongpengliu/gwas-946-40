@@ -15,8 +15,10 @@ rule s11_gene_prioritization:
         magma_fdr = f"{T_S07}/magma.{{trait}}.genes.fdr.tsv",
         ann_vcf = f"{T_S10}/snpeff/tier12_all.ann.vcf",
         gwas_mlm = f"{S04_STD}/rmvp_mlm.{{trait}}.gwas.tsv",
-        rp_top = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv",
-        rp_done = f"{T_S10}/ricepilaf/ricepilaf.done",
+        rp_top = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv" if M_SW.get("ricepilaf", True) else [],
+        rp_done = f"{T_S10}/ricepilaf/ricepilaf.done" if M_SW.get("ricepilaf", True) else [],
+    params:
+        rp_opt = f"--ricepilaf-dir {T_S10}/ricepilaf" if M_SW.get("ricepilaf", True) else "",
     output:
         all_genes = f"{T_S11}/Master_Gene_Prioritization_All.tsv",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
@@ -39,7 +41,7 @@ rule s11_gene_prioritization:
             --config {input.config_file} --trait {wildcards.trait:q} --windows-tsv {input.windows} --gff3 {input.gff3} \
             --susie-pips {input.susie_pips} --magma-fdr {input.magma_fdr} \
             --ann-vcf {input.ann_vcf} --gwas-mlm {input.gwas_mlm} \
-            --ricepilaf-dir $(dirname {input.rp_done}) \
+            {params.rp_opt} \
             --out-all {output.all_genes} --out-top {output.top_genes} > {log} 2>&1
         """
 

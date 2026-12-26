@@ -6,14 +6,14 @@ from pathlib import Path
 import yaml
 
 from workflow.gapit import collect_audits, summary as gapit_summary
-from workflow.models import VERSION, REVIEW_SOURCES, V46_SOURCES, V48_SOURCES, scan_qc_path, analysis_tag, validate_models
+from workflow.models import VERSION, REVIEW_SOURCES, V46_SOURCES, V48_SOURCES, V49_SOURCES, scan_qc_path, analysis_tag, validate_models
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 from workflow.scripts.stage12.delivery import (
     manifest_identity, read_single_locus, validate_counts, delivery_counts, read_finemapping,
     finemapping_counts, prioritized_labels,
 )
-from workflow.scripts.stage13.candidate_review import FIELDS, COVERAGE, read_batch, summarize
+from workflow.scripts.stage13.candidate_review import FIELDS, LEGACY_FIELDS, COVERAGE, read_batch, summarize
 from workflow.scripts.stage13.combine import verify_table
 from workflow.fast3 import validate_evidence
 from workflow.scripts.stage14.audit_robustness import AUDIT_COLUMNS
@@ -138,7 +138,8 @@ class Batch:
         groups = read_batch(self.out/"traits", self.tag, self.names, run.name, workers, self.mode)
         self.candidates, self.coverage = summarize(groups, cfg.get("candidate_plan"),
                                                     self.identity["study_wide_n_traits"], self.mode)
-        verify_table(candidates/"Candidates.tsv", FIELDS, self.candidates)
+        cand_fields = FIELDS if cfg["pipeline_version"] in V49_SOURCES else LEGACY_FIELDS
+        verify_table(candidates/"Candidates.tsv", cand_fields, self.candidates)
         verify_table(candidates/"Trait_Coverage.tsv", COVERAGE, self.coverage)
         self.audit_fields, self.robust = read_audit(self.out/f"AllTraits_Tier_Robustness.{self.tag}.tsv")
         verify_sensitivity(self.out, self.tag, self.robust, workers)
@@ -215,7 +216,7 @@ class Batch:
                                  REMMAX_Top_Hub=manifest.get("remmax_top_hub_snp") or "-",
                                  REMMAX_Top_Hub_Share=manifest.get("remmax_top_hub_share", 0.0),
                                  BLUP=manifest["blup_variance_fit"],
-                                 RicePilaf_Ties=len(manifest["ricepilaf_boundary_ties"]))
+                                 RicePilaf_Ties=(len(manifest.get("ricepilaf_boundary_ties", [])) if self.cfg["models"].get("ricepilaf", True) else "DISABLED"))
         if "gapit" in required:
             self.summaries[t].update(gapit_summary(required["gapit"]))
         return [dict(Trait=t, **r) for r in delivered]

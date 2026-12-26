@@ -178,7 +178,9 @@ def main():
     md.append("## 二、预先规定的核心做法\n\n")
     md.append(f"1. 先保留物理合并区间，再按全体和有表型材料的直接 LD 区分局部信号。除固定代表外，各模型在每个信号内各提名一个主峰，优先选直接支持模型最多的代表。Tier 1 只计入与代表 SNP 相同或直接 LD 达到 r² ≥ {mf['tier1_min_lead_r2']} 的模型主峰。各模型共享样本，不能视作独立重复。\n")
     md.append("2. 对 Tier 1/2 区间开展精细定位，高缺失主峰用 GEMMA 在完整病例中复核。计分仅纳入明确收敛窗口的 PIP。\n")
-    md.append("3. 结合 SuSiE、MAGMA、snpEff 和 RicePilaf 排序。完整常见纯合单倍型在检查可估计性后进行 Q+K 近似 F 检验，另列缺失敏感性分析。\n\n")
+    rp_on = "ricepilaf" in mf.get("enabled_models", [])
+    dim_desc = "SuSiE、MAGMA、snpEff 和 RicePilaf（0–4 维）" if rp_on else "SuSiE、MAGMA 和 snpEff（0–3 维通用模式，未启用 RicePilaf）"
+    md.append(f"3. 结合 {dim_desc} 排序（多窗口区间按距内部分割边界净距最大的单一收敛主窗口归属 PIP/可信集，并记录跨窗口一致性）。完整常见纯合单倍型在检查可估计性后进行 Q+K 近似 F 检验，另列缺失敏感性分析。\n\n")
 
     md.append("## 三、主要结果和可检验性\n\n")
     info = ph.get("phenotype_qc_by_trait", {}).get(args.trait, {})
@@ -208,7 +210,7 @@ def main():
     md.append(f"- 相对区域规则变级 {changed} 个。完整病例复核状态为 {counts(args.complete_case, 'CompleteCase_Status')}。\n")
     md.append(f"- 条件模型状态为 {counts(args.cond_lmm, 'Status')}。单倍型检验状态为 {counts(args.hap_contrasts, 'Hap_Test_Status')}。失败或不可估计的检验不可用作阴性证据。\n")
     md.append("- Stage 08 的共识区间数不等同于独立因果基因数。Stage 09 条件 LMM 用于遗传敏感性诊断。"
-              "Stage 11 的 0–4 星排序和分层效应供筛选参考，因果关系仍需独立验证。低覆盖或过量缺失归为 Untyped。"
+              "Stage 11 的多维证据排序和分层效应供筛选参考，因果关系仍需独立验证。低覆盖或过量缺失归为 Untyped。"
               "启用深度阈值时，已分型位置深度不完整归为 Depth_Missing。两者均不能证明基因缺失。\n\n")
     md.append(finemapping_report(mf["finemapping_qc"]))
     with open(args.top_genes, newline="", encoding="utf-8") as fh:
@@ -231,7 +233,7 @@ def main():
     md.append("\nWARN_COUNT 表示有效行数与原始或预期行数不一致。WARN_LAMBDA 表示 λGC 超出 0.85 至 1.15。"
               "请核查模型与样本结构，流程保留这些模型的证据。\n\n")
 
-    if mf["ricepilaf_boundary_ties"]:
+    if mf.get("ricepilaf_boundary_ties"):
         md.append("### RicePilaf 截断位置同分\n\n同分时按基因 ID 升序取固定名额。"
                   "该顺序仅用于复现，解读时请同时考虑落在名额外的同分基因。\n\n"
                   "| 区间 | 基因 | 总分 | 排名 | 截断名次 | 在该名额内 |\n|---|---|---:|---:|---:|---|\n")

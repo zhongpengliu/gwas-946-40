@@ -1,3 +1,7 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import normalize_subspecies
 """Descriptive allele scores. Select directions explicitly for this set of traits."""
 import subprocess
 from scipy import stats
@@ -65,11 +69,38 @@ def extract_plink_genotypes(plink_bin, bfile_prefix, snp_list, work_dir, workers
     return raw_df, snp_col_map, bim_alleles
 
 
+def _standardize_sample_meta(meta_df):
+    df = meta_df.copy()
+    for cn_col, en_col in (("亚种", "Subspecies"), ("品种名", "Name"), ("Z编号", "Code")):
+        if cn_col not in df.columns and en_col in df.columns:
+            df[cn_col] = df[en_col]
+        elif cn_col not in df.columns:
+            df[cn_col] = ""
+    df["亚种"] = [normalize_subspecies(v) for v in df["亚种"]]
+    return df
+
+
 def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, snp_col_map):
     """Calculate differentiation once for both the standalone tool and Stage 15."""
-    subsp_map = meta_df.set_index("Taxa")["亚种"].to_dict()
-    ind_ids = [i for i in geno_df.index if subsp_map.get(i) == "Indica"]
-    jap_ids = [i for i in geno_df.index if subsp_map.get(i) == "Japonica"]
+    meta_std = _standardize_sample_meta(meta_df)
+    subsp_map = meta_std.set_index("Taxa")["亚种"].to_dict()
+    by_grp = {}
+    for sid in geno_df.index:
+        g = subsp_map.get(sid, "")
+        if g and g.lower() not in ("admixed", "intermediate", "unknown", "unassigned", "na"):
+            by_grp.setdefault(g, []).append(sid)
+    if len(by_grp.get("Indica", ())) >= 20 and len(by_grp.get("Japonica", ())) >= 20:
+        grp_a, grp_b = "Indica", "Japonica"
+    else:
+        ranked_grps = sorted(((g, ids) for g, ids in by_grp.items() if len(ids) >= 20),
+                             key=lambda item: (-len(item[1]), item[0]))
+        if len(ranked_grps) >= 2:
+            grp_a, grp_b = ranked_grps[0][0], ranked_grps[1][0]
+        else:
+            grp_a, grp_b = "Indica", "Japonica"
+    ind_ids = by_grp.get(grp_a, [])
+    jap_ids = by_grp.get(grp_b, [])
+    is_ij = (grp_a, grp_b) == ("Indica", "Japonica")
 
     # Map (Trait, QTL_ID) -> known label / novel TierA label
     qtl_known_sym = {}
@@ -115,7 +146,7 @@ def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, sn
         else:
             cls = "Rare_or_Subpop_Specific"
 
-        diff_rows.append({
+        rec = {
             "Trait": t,
             "QTL_ID": qid,
             "Evidence_Tier": q["Evidence_Tier"],
@@ -124,24 +155,46 @@ def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, sn
             "Counted_Allele": al,
             "Min_P": q["Min_P"],
             "Freq_All": "{:.4f}".format(f_all),
-            "Freq_Indica": "{:.4f}".format(f_ind),
-            "Freq_Japonica": "{:.4f}".format(f_jap),
-            "Delta_Ind_minus_Jap": "{:+.4f}".format(dfreq),
             "Wright_Fst": "{:.4f}".format(fst),
-            "Differentiation_Class": cls,
+            "Differentiation_Class": cls if is_ij or cls != "Indica_Japonica_Divergent" else "Subgroup_Divergent",
             "Known_Gene_In_QTL": qtl_known_sym.get((t, qid), "-"),
             "Novel_TierA_Gene": qtl_novel_gid.get((t, qid), "-"),
             "_f_ind": f_ind,
             "_f_jap": f_jap,
             "_fst": fst,
-        })
+            "_group_a": grp_a,
+            "_group_b": grp_b,
+        }
+        if is_ij:
+            rec.update({
+                "Freq_Indica": "{:.4f}".format(f_ind),
+                "Freq_Japonica": "{:.4f}".format(f_jap),
+                "Delta_Ind_minus_Jap": "{:+.4f}".format(dfreq),
+            })
+        else:
+            rec.update({
+                "Group_A": grp_a,
+                "Group_B": grp_b,
+                "Freq_GroupA": "{:.4f}".format(f_ind),
+                "Freq_GroupB": "{:.4f}".format(f_jap),
+                "Delta_GroupA_minus_GroupB": "{:+.4f}".format(dfreq),
+            })
+        diff_rows.append(rec)
 
     diff_rows.sort(key=lambda x: (-x["_fst"], x["Trait"]))
-    cols_diff = [
-        "Trait", "QTL_ID", "Evidence_Tier", "CHR", "Rep_SNP", "Counted_Allele", "Min_P",
-        "Freq_All", "Freq_Indica", "Freq_Japonica", "Delta_Ind_minus_Jap", "Wright_Fst",
-        "Differentiation_Class", "Known_Gene_In_QTL", "Novel_TierA_Gene"
-    ]
+    if is_ij:
+        cols_diff = [
+            "Trait", "QTL_ID", "Evidence_Tier", "CHR", "Rep_SNP", "Counted_Allele", "Min_P",
+            "Freq_All", "Freq_Indica", "Freq_Japonica", "Delta_Ind_minus_Jap", "Wright_Fst",
+            "Differentiation_Class", "Known_Gene_In_QTL", "Novel_TierA_Gene"
+        ]
+    else:
+        cols_diff = [
+            "Trait", "QTL_ID", "Evidence_Tier", "CHR", "Rep_SNP", "Counted_Allele", "Min_P",
+            "Group_A", "Group_B", "Freq_All", "Freq_GroupA", "Freq_GroupB",
+            "Delta_GroupA_minus_GroupB", "Wright_Fst",
+            "Differentiation_Class", "Known_Gene_In_QTL", "Novel_TierA_Gene"
+        ]
     return cols_diff, diff_rows, ind_ids, jap_ids
 
 
@@ -158,7 +211,7 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
     """Shared full-panel selection and five-fold direction/slope evaluation, without plotting."""
     # Each requested trait has its own direction and panel of eligible loci.
     phe_idx = phe_df.set_index("Taxa")
-    meta_idx = meta_df.set_index("Taxa")
+    meta_idx = _standardize_sample_meta(meta_df).set_index("Taxa")
 
     # Collect columns together so a wide phenotype table keeps a compact layout.
     score_columns = {}
@@ -512,7 +565,8 @@ def main():
     targets = [(t, t, 1 if t in args.higher else -1) for t in chosen]
     meta = pd.read_csv(args.sample_meta, sep="\t", dtype=str, keep_default_na=False)
     phe = pd.read_csv(out / "Stage02_Phenotype/traits.clean.tsv", sep="\t", dtype={"Taxa": str})
-    if (not {"Taxa", "亚种", "品种名", "Z编号"} <= set(meta) or meta.Taxa.duplicated().any()
+    meta = _standardize_sample_meta(meta)
+    if ("Taxa" not in set(meta) or meta.Taxa.duplicated().any()
             or set(phe.Taxa) - set(meta.Taxa)):
         raise ValueError("Missing sample metadata or duplicate IDs")
     novel = read_rows(catalog / "03_Novel_Star_Candidates_Ranked.tsv")

@@ -34,8 +34,12 @@ def selected_regions(qtls, opts):
 
 
 @lru_cache(maxsize=1)
-def load_panel(prefix, count, markers):
-    # Per process, reuse the same immutable BIM index for successive traits.
+def load_panel(prefix, count, markers, ref_fasta="", chrom_map=""):
+    # Per process, configure assembly bounds and reuse the immutable BIM index.
+    from workflow.genome_meta import read_fasta_chrom_lengths
+    from .genome import configure_genome_lengths
+    ref_lens = read_fasta_chrom_lengths(ref_fasta or None, chrom_map or None)
+    configure_genome_lengths(ref_lens, explicit=(len(ref_lens) == 12 and sum(ref_lens.values()) >= 50_000_000))
     return Panel(prefix, count, markers)
 
 
@@ -63,7 +67,7 @@ def draw_trait(t, batch, atlas, dest, regions, markers, targets):
     if "phenotype" in opts.plots:
         phenotype(batch, atlas, t, dest)
     if models:
-        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"])
+        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"], batch.cfg.get("input", {}).get("ref_fasta", ""), batch.cfg.get("input", {}).get("chrom_map", ""))
     if set(opts.plots) & {"gene", "locus", "tables"}:
         changes = VariantContext(batch, t, ev.genes, panel)
         ev.annotate_variants(changes)
@@ -122,7 +126,7 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
     paper = dest/"13_Publication_Panels"
     targets = {}
     if "panels" in opts.plots or opts.detail_genes:
-        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"])
+        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"], batch.cfg.get("input", {}).get("ref_fasta", ""), batch.cfg.get("input", {}).get("chrom_map", ""))
         targets, genes = panels.detail_targets(panel, opts, markers, batch.cfg["input"]["ref_gff3"])
     regions = shared_regions(qtls, atlas.family)
     draw = partial(draw_trait, batch=batch, atlas=atlas, dest=dest, regions=regions,
@@ -159,10 +163,10 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
         anchors = {k: v for _, part, _ in results for k, v in part.items()}
         effects = effect_tables(regions, anchors, opts, folder)
     if set(opts.plots) & {"differentiation", "pyramiding", "tables", "panels"}:
-        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"])
+        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"], batch.cfg.get("input", {}).get("ref_fasta", ""), batch.cfg.get("input", {}).get("chrom_map", ""))
         freq, top, scores = summarize_materials(batch, atlas, panel, qtls, known, candidates, dest/"08_Alleles", workers)
     if set(opts.plots) & {"stacking","panels"}:
-        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"])
+        panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"], batch.cfg.get("input", {}).get("ref_fasta", ""), batch.cfg.get("input", {}).get("chrom_map", ""))
         stacks = combinations(batch, atlas, panel, qtls, dest/"08_Alleles/Stacking", marker_groups)
     if "panels" in opts.plots:
         panels.phenotype_panels(batch, atlas, paper)

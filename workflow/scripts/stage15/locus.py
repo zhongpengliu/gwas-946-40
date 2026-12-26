@@ -52,8 +52,12 @@ def contrasts(geno):
                          Mean_A2A2=vals[0].mean() if n else "NA", Mean_A1A1=vals[1].mean() if m else "NA"))
         data.append(vals)
     eligible = [i for i, v in enumerate(data) if min(map(len, v)) >= 4]
-    subspecies = [i for name in ("Indica", "Japonica") for i in eligible
-                  if rows[i]["Stratum"] == "Subspecies" and rows[i]["Group"] == name]
+    pref_order = {"Indica": 0, "Japonica": 1}
+    subspecies = sorted(
+        [i for i in eligible if rows[i]["Stratum"] == "Subspecies"
+         and rows[i]["Group"].lower() not in ("admixed", "unknown", "unassigned", "na")],
+        key=lambda i: (pref_order.get(rows[i]["Group"], 2), -sum(map(len, data[i])), rows[i]["Group"]),
+    )[:3]
     subpop = [i for i in eligible if rows[i]["Stratum"] == "Subpop" and rows[i]["Group"] != "Admixed"]
     selected = [0]+subspecies
     if subpop:
@@ -92,7 +96,7 @@ def allele_axes(left, right, selected, alleles, seed):
 
 def gene_axis(ax, genes, lead, variants, *, local=True, primary=False):
     if not genes:
-        empty(ax, "No corresponding MSU7 genes in this interval")
+        empty(ax, "No annotated genes in this interval")
         return
     positions = [v for g in genes for v in (g["Start"], g["End"])]
     if local:

@@ -1,3 +1,4 @@
+from workflow.genome_meta import canonical_gene_id
 """Validated inputs for regional figures. Keep each posterior attached to its own QTL and window."""
 from collections import defaultdict
 import csv
@@ -96,24 +97,26 @@ def gene_models(gff, windows, wanted=()):
                 continue
             c, left, right = int(chrom), int(cols[3]), int(cols[4])
             raw = dict(v.split("=", 1) for v in cols[8].split(";") if "=" in v)
-            gid = raw.get("ID")
+            raw_id = raw.get("ID")
+            gid = canonical_gene_id(raw_id) if cols[2] == "gene" else raw_id
+            parent_gene = canonical_gene_id(raw.get("Parent", "")) if cols[2] in ("mRNA", "transcript") else ""
             if cols[2] == "gene":
                 if gid not in wanted and not any(left <= hi and right >= lo for lo, hi in regions.get(c, ())):
                     continue
                 if not gid or gid in genes:
-                    raise ValueError(f"Invalid or duplicate gene in GFF3: {gid}")
-                note = unquote(raw.get("Note", ""))
+                    raise ValueError(f"Invalid or duplicate gene in GFF3: {raw_id}")
+                note = unquote(raw.get("Note", "") or raw.get("Description", ""))
                 te = bool(re.search(r"transpos|retroelement|retroviral", note, re.I))
                 genes[gid] = dict(Gene_ID=gid, CHR=c, Start=left, End=right, Strand=cols[6],
                                   Note=note, Is_TE=te, exons=set(), transcripts={})
-            elif cols[2] in ("mRNA", "transcript") and raw.get("Parent") in genes:
+            elif cols[2] in ("mRNA", "transcript") and parent_gene in genes:
                 if not gid or gid in parents:
                     raise ValueError(f"Invalid or duplicate transcript ID: {gid}")
-                parents[gid] = raw["Parent"]
-                genes[raw["Parent"]]["transcripts"][gid] = set()
+                parents[gid] = parent_gene
+                genes[parent_gene]["transcripts"][gid] = set()
             elif cols[2] == "exon":
                 for transcript in raw.get("Parent", "").split(","):
-                    gene = parents.get(transcript, transcript)
+                    gene = parents.get(transcript) or canonical_gene_id(transcript)
                     if gene in genes:
                         genes[gene]["exons"].add((left, right))
                         if transcript in parents:
@@ -138,7 +141,8 @@ def local_genes(genes, c, bp, atlas):
             continue
         distance = max(g["Start"]-bp, bp-g["End"], 0)
         if distance <= 50_000:
-            symbol = short_symbol(atlas.known[gid]) if gid in atlas.known else "-"
+            kg = atlas.lookup_known(gid) if hasattr(atlas, "lookup_known") else atlas.known.get(gid)
+            symbol = short_symbol(kg) if kg else "-"
             result.append(dict(g, Known_Symbol=symbol, Dist_to_Lead_kb=distance/1000, Role="Nearby"))
     result.sort(key=lambda r: (r["Dist_to_Lead_kb"], r["Gene_ID"]))
     featured = [r for r in result if not r["Is_TE"]][:3] or result[:2]

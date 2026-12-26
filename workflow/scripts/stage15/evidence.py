@@ -1,3 +1,5 @@
+import re
+from workflow.genome_meta import canonical_gene_id
 """Annotate existing candidates without refitting, changing ranks or correcting a plot subset."""
 from collections import defaultdict
 
@@ -75,11 +77,16 @@ class Evidence:
         for q in qtls:
             qid = q["QTL_ID"]
             hits = {g["MSUID"] for g in atlas.near(q, flank=0)}
-            hits.update(g for k, g in by_gene if k == qid and g in atlas.known)
+            for k, g in by_gene:
+                if k == qid:
+                    kg_hit = atlas.lookup_known(g)
+                    if kg_hit:
+                        hits.add(kg_hit["MSUID"])
             for gid in sorted(hits):
                 kg = atlas.known[gid]
-                ref = by_gene.get((qid, gid), {})
-                top = by_id.get((qid, gid), {})
+                alt_ids = [gid, *(canonical_gene_id(tok) for tok in re.split(r"[;|,\s]+", str(kg.get("RAPID") or "")) if canonical_gene_id(tok))]
+                ref = next((by_gene[(qid, aid)] for aid in alt_ids if (qid, aid) in by_gene), {})
+                top = next((by_id[(qid, aid)] for aid in alt_ids if (qid, aid) in by_id), {})
                 bp = int(q["Rep_BP"])
                 distance = "NA"
                 if kg["Start"] and kg["Stop"]:
@@ -97,15 +104,18 @@ class Evidence:
         for r in selected:
             qid, gid = r["QTL_ID"], r["Gene_ID"]
             g = by_gene[(qid, gid)]
-            for key in ("Max_PIP", "In_CS", "Evidence_Dimensions_Met", "N_High_Mod", "MAGMA_FDR"):
+            check_keys = ["Max_PIP", "In_CS", "Evidence_Dimensions_Met", "N_High_Mod", "MAGMA_FDR"]
+            if "Evidence_Window" in g:
+                check_keys.extend(["Covering_Windows", "Evidence_Window", "SuSiE_Window_Status", "Cross_Window_PIP_Note"])
+            for key in check_keys:
                 if r[key] != g[key]:
                     raise ValueError(f"Stage11/13 differ for {t} {qid} {gid}: {key}")
             # Use only the formally delivered planned correction. A missing catalog cannot establish novelty.
-            group = priority_class(gid in atlas.known, parse_float(r["QK_Net_Contrast_P"]),
+            catalog = atlas.lookup_known(gid) or {}
+            group = priority_class(bool(catalog), parse_float(r["QK_Net_Contrast_P"]),
                                    parse_float(r["BH_Planned"]), int(r["Evidence_Dimensions_Met"]),
                                    int(r["N_High_Mod"])) if atlas.known else "No_Catalog"
             label = "Yes" if symbols[qid] else ("No" if atlas.known else "NA")
-            catalog = atlas.known.get(gid,{})
             self.candidates.append(dict(r, Catalog_Hit="Yes" if catalog else ("No" if atlas.known else "NA"),
                                         Catalog_Symbol=catalog.get("Known_Symbol","-"),
                                         Catalog_Traits=catalog.get("Known_Traits","-"),

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .genome import SPAN
+from .genome import span
 
 
 PEAK_FIELDS = """Trait Model QTL_ID Evidence_Tier Plot_Tier_Key QC_Flag CHR Start End Rep_SNP Rep_BP
@@ -116,7 +116,7 @@ def track(batch, panel, scan, opts, atlas, t, model, qtls):
     high = scan.p[idx] <= 10**-3.5
     background = idx[~high]
     # Occupancy of a fine grid for sub-pixel overplotting, keeping real SNP coordinates.
-    cell = (panel.gx[background]*5000//SPAN)*256 + (-np.log10(scan.p[background])*55).astype(int)
+    cell = (panel.gx[background]*5000//span())*256 + (-np.log10(scan.p[background])*55).astype(int)
     _, first = np.unique(cell, return_index=True)
     seen = np.r_[background[first], idx[high]]
     code = np.where(codes[seen], codes[seen].astype(int), -(panel.chrom[seen] % 2))

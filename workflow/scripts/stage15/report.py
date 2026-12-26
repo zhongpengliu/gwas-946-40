@@ -171,7 +171,7 @@ def methods(batch, atlas, qc_rows):
 
 共享区间由同一染色体间隔不超过 100 kb 的一级和二级区间合并，至少涉及两个性状。选取 Min_P 最小的区间，用该区间的代表位点作锚点，以 BIM A1 为效应等位基因。共享区域内涉及的性状检验数用于 Bonferroni 校正。共享和同向只描述当前样本。表型相关性使用成对完整记录。高低极端组、分层秩和检验、分化、剂量评分及可选标记比较均为探索性结果。
 
-累加评分在同一条染色体上选相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证仅复核方向与斜率，位点发现使用了整组材料。未指定方向时按表型升高计分，排名只用于描述。组合计数只使用完整分型。表 S5 要求籼、粳各至少 20 份有分型的材料。
+累加评分在同一条染色体上选相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证仅复核方向与斜率，位点发现使用了整组材料。未声明育种方向的性状按数值升高作描述性计分，不输出 Top20 优异材料榜单亦不计入综合得分。组合计数只使用完整分型。表 S5 要求两个主要亚种/亚群各至少 20 份有分型的材料。
 
 ## Analysis and visualization
 
@@ -181,7 +181,7 @@ The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNP
 
 Tier 1/2 intervals separated by at most 100 kb on a chromosome were merged and retained if shared across traits. The representative of the lowest Min_P interval was used as the anchor. rMVP MLM effects are reported relative to BIM A1 with Bonferroni correction over planned region–trait comparisons. Phenotype correlations use pairwise-complete observations. Shared signals cannot distinguish linkage from pleiotropy.
 
-Descriptive scores used at most ten representatives separated by at least 1 Mb on each chromosome, requiring calls at ≥70% of loci. Five-fold evaluation assessed direction and slope after full-panel discovery. With no declared direction, scores describe increasing values. Stack counts require all genotypes. Differentiation required at least 20 called accessions per subspecies. Subgroup, marker and stacking comparisons are exploratory.
+Descriptive scores used at most ten representatives separated by at least 1 Mb on each chromosome, requiring calls at ≥70% of loci. Five-fold evaluation assessed direction and slope after full-panel discovery. With no declared breeding direction, scores describe increasing values and are omitted from Top20 parent tables and composite rankings. Stack counts require all genotypes. Differentiation required at least 20 called accessions in each of two major subgroups. Subgroup, marker and stacking comparisons are exploratory.
 
 ## 本批记录 / Run details
 
@@ -234,13 +234,13 @@ def index(batch, atlas, qc_rows, dest):
     scope = scope_text(batch.coverage, len(qc_rows))
     warnings = locus_warnings(dest)
     if not atlas.has_subspecies:
-        warnings.append("没有亚种注释，籼粳分化无法估计。ADMIXTURE 分组单独显示。")
+        warnings.append("没有亚种/分组注释，亚群等位基因分化表为空；ADMIXTURE 群体结构分组单独显示。")
     if not atlas.known:
         warnings.append("没有已知基因参考表，未分类为新基因。")
     if batch.coverage[0]["Correction_Scope"] != "COMPLETE":
         warnings.append("计划内候选校正未完成。BH_Planned 为空，合并全部计划批次后再作判读。")
     if any(r["Direction"] == "increasing" for r in qc_rows):
-        warnings.append("未指定方向的列仅描述数值升高，已从 Composite_Score 综合排名中排除；如需育种优异排名请通过 --trait-meta / --higher / --lower 声明方向。")
+        warnings.append("未指定育种方向的列（Direction=increasing）仅输出数值升高方向的描述性等位基因计分，不会生成 Top20_Accessions / Table_S6_Top20 优异材料榜单，亦不计入 Composite_Score；如需优异材料筛选请通过 --trait-meta / --higher / --lower 声明 higher 或 lower。")
     if batch.mode != "matched":
         warnings.append("本批为 Wald 对照模式。请和配套计算分开解读。")
     for t in opts.traits:

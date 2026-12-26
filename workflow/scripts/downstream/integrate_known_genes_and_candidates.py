@@ -31,10 +31,12 @@ from openpyxl.utils import get_column_letter
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import canonical_gene_id
 from workflow.models import VERSION
 
-MSU_RE = re.compile(r"LOC_Os\d{2}g\d{5}", re.IGNORECASE)
+MSU_RE = re.compile(r"LOC_Os\d{2}g\d{5,7}", re.IGNORECASE)
 RAP_RE = re.compile(r"Os\d{2}g\d{7}", re.IGNORECASE)
+GENERIC_GENE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{3,}$")
 
 
 if __package__:
@@ -141,10 +143,21 @@ def load_and_clean_known_genes(xlsx_path, out_clean_tsv):
         if msu_raw is not None:
             found = MSU_RE.findall(str(msu_raw))
             for m in found:
-                # Canonical case: LOC_OsXXgYYYYY
-                m_can = "LOC_Os" + m[6:8] + "g" + m[9:]
-                if m_can not in msu_ids:
+                m_can = canonical_gene_id(m)
+                if m_can and m_can not in msu_ids:
                     msu_ids.append(m_can)
+            if not msu_ids:
+                for tok in re.split(r"[,;|\s/]+", str(msu_raw).strip()):
+                    tok_clean = canonical_gene_id(tok)
+                    if (tok_clean and tok_clean.lower() not in ("none", "na", "n/a", "null", "uncloned")
+                            and GENERIC_GENE_RE.fullmatch(tok_clean) and any(ch.isdigit() for ch in tok_clean)):
+                        if tok_clean not in msu_ids:
+                            msu_ids.append(tok_clean)
+        if not msu_ids and rapid is not None:
+            for rp in RAP_RE.findall(str(rapid)):
+                rp_can = canonical_gene_id(rp)
+                if rp_can and rp_can not in msu_ids:
+                    msu_ids.append(rp_can)
 
         if not msu_ids:
             no_msu_rows += 1
@@ -292,8 +305,7 @@ def parse_snpeff_mutations(vcf_path):
                 if not gene_id:
                     continue
                 m = MSU_RE.search(gene_id)
-                if m:
-                    gene_id = "LOC_Os" + m.group(0)[6:8] + "g" + m.group(0)[9:]
+                gene_id = canonical_gene_id(m.group(0)) if m else canonical_gene_id(gene_id)
                 change = hgvs_p if hgvs_p else hgvs_c
                 short_eff = effect.split("&")[0].replace("_variant", "")
                 key = (chrom, pos, change)

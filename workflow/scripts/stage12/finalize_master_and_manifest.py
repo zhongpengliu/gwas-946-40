@@ -95,7 +95,7 @@ def main():
     p.add_argument("--fast3-audit", default="")
     p.add_argument("--blup-audit", default="")
     p.add_argument("--lambda-qc", required=True)
-    p.add_argument("--ricepilaf-ties", required=True)
+    p.add_argument("--ricepilaf-ties", default="")
     p.add_argument("--env-json", nargs="?", const="", default="")
     p.add_argument("--trait", required=True)
     p.add_argument("--downstream-tag", required=True)
@@ -135,10 +135,17 @@ def main():
     observed = ph["phenotype_qc_by_trait"][args.trait]["n_valid"]
     fine = read_finemapping(args.windows, args.susie_summary, args.trait, observed, cfg["finemapping"], rows,
                             source.get("Source_Batch"))
-    _, ties = table(args.ricepilaf_ties, ["name", "QTL_ID", "interval", "rank", "Gene",
-                                         "combined_score", "Cutoff", "Selected"])
-    if {r["QTL_ID"] for r in ties} - {r["QTL_ID"] for r in rows}:
-        raise ValueError("Unmatched RicePilaf boundary tie")
+    if cfg["models"].get("ricepilaf", True):
+        if not args.ricepilaf_ties:
+            raise ValueError("Missing --ricepilaf-ties while ricepilaf is enabled")
+        _, ties = table(args.ricepilaf_ties, ["name", "QTL_ID", "interval", "rank", "Gene",
+                                             "combined_score", "Cutoff", "Selected"])
+        if {r["QTL_ID"] for r in ties} - {r["QTL_ID"] for r in rows}:
+            raise ValueError("Unmatched RicePilaf boundary tie")
+    else:
+        if args.ricepilaf_ties:
+            raise ValueError("Disabled ricepilaf supplied boundary ties")
+        ties = []
     hdr.append("Top_Prioritized_Genes")
     for row, label in zip(rows, prioritized_labels(rows, genes)):
         if row["REMMAX_Fit"] != fits["remmax_variance_fit"]:

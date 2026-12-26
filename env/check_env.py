@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import yaml
 
@@ -96,8 +97,9 @@ if "vcf" in inp:
 # 2. Runtime binaries & repos
 rt = cfg.get("runtime", {})
 use_gapit = models["blink"] or models["mlmm"]
+use_ricepilaf = models.get("ricepilaf", True)
 for k in ("sif", "snakemake_bin", "host_python", "host_plink", "blink_rscript", "conda_sh", "bpea_bin", "ricepilaf_dir"):
-    if (k == "bpea_bin" and not use_bpea) or (k == "blink_rscript" and not use_gapit):
+    if (k == "bpea_bin" and not use_bpea) or (k == "blink_rscript" and not use_gapit) or (k == "ricepilaf_dir" and not use_ricepilaf):
         continue
     p = Path(rt.get(k, ''))
     ok = p.is_dir() if k == "ricepilaf_dir" else p.is_file() and p.stat().st_size > 0
@@ -281,27 +283,34 @@ if models["remmax"]:
 for result in independent_probes(conda_jobs):
     record_environment(*result)
 
-# Exercise Stage 10 on a small nonempty MSU7 interval. The probe has its own cache.
-pilaf = cfg["ricepilaf"]
-app = Path(rt["ricepilaf_dir"])
-needed = ["callbacks/lift_over/util.py", "callbacks/summary/util.py", "callbacks/constants.py",
-          "config/parse_config.py", "static/app_data/annotations/Nb", "static/app_data/network_modules"]
-missing = [name for name in needed if not (app / name).exists()]
-record("runtime", "ricepilaf_data", not missing, str(missing) if missing else str(app))
-if not missing:
-    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
-        windows = Path(folder) / "probe.tsv"
-        windows.write_text("name\tQTL_ID\tchrom\tstart\tend\nprobe\tprobe\t1\t250000\t370000\n")
-        script = Path(cfg["project_dir"]) / "workflow/scripts/stage10/run_ricepilaf_summary.py"
-        probe = conda_command("ricepilaf_conda_env", "python", str(script), "--install-dir", str(app),
-                              "--windows-tsv", str(windows), "--network", pilaf["coexpression_network"],
-                              "--algorithm", pilaf["coexpression_algorithm"],
-                              "--module-size", str(pilaf["coexpression_module_size"]), "--top-n", "1",
-                              "--out-dir", folder)
-        record_environment("ricepilaf", *run_cmd(probe))
-        genes = Path(folder) / "ricepilaf_top_genes.tsv"
-        scored = genes.is_file() and len(genes.read_text().splitlines()) == 2
-        record("conda", "ricepilaf_score", scored, "MSU7 probe scored" if scored else "No result for MSU7 probe")
+if use_ricepilaf:
+    sys.path.insert(0, str(Path(cfg["project_dir"])))
+    from workflow.genome_meta import is_nipponbare_coordinate_system, read_fasta_chrom_lengths
+    ref_lengths = read_fasta_chrom_lengths(inp.get("ref_fasta"), inp.get("chrom_map"))
+    nb_ok, nb_detail = is_nipponbare_coordinate_system(ref_lengths)
+    record("input", "ricepilaf_coordinates", nb_ok,
+           nb_detail if nb_ok else f"Non-Nipponbare coordinates ({nb_detail}); re-init with --no-ricepilaf")
+    # Exercise Stage 10 on a small nonempty Nipponbare interval. The probe has its own cache.
+    pilaf = cfg["ricepilaf"]
+    app = Path(rt["ricepilaf_dir"])
+    needed = ["callbacks/lift_over/util.py", "callbacks/summary/util.py", "callbacks/constants.py",
+              "config/parse_config.py", "static/app_data/annotations/Nb", "static/app_data/network_modules"]
+    missing = [name for name in needed if not (app / name).exists()]
+    record("runtime", "ricepilaf_data", not missing, str(missing) if missing else str(app))
+    if not missing:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            windows = Path(folder) / "probe.tsv"
+            windows.write_text("name\tQTL_ID\tchrom\tstart\tend\nprobe\tprobe\t1\t250000\t370000\n")
+            script = Path(cfg["project_dir"]) / "workflow/scripts/stage10/run_ricepilaf_summary.py"
+            probe = conda_command("ricepilaf_conda_env", "python", str(script), "--install-dir", str(app),
+                                  "--windows-tsv", str(windows), "--network", pilaf["coexpression_network"],
+                                  "--algorithm", pilaf["coexpression_algorithm"],
+                                  "--module-size", str(pilaf["coexpression_module_size"]), "--top-n", "1",
+                                  "--out-dir", folder)
+            record_environment("ricepilaf", *run_cmd(probe))
+            genes = Path(folder) / "ricepilaf_top_genes.tsv"
+            scored = genes.is_file() and len(genes.read_text().splitlines()) == 2
+            record("conda", "ricepilaf_score", scored, "Nipponbare probe scored" if scored else "No result for Nipponbare probe")
 
 if out_json is not None:
     out_json.parent.mkdir(parents=True, exist_ok=True)

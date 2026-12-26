@@ -11,7 +11,9 @@ from workflow.models import validate_models
 
 def active_runtime(models):
     keys = ["sif", "singularity_bind", "snakemake_bin", "host_python", "host_plink",
-            "conda_sh", "ricepilaf_conda_env", "ricepilaf_dir", "susie_inf_dir"]
+            "conda_sh", "susie_inf_dir"]
+    if models.get("ricepilaf", True):
+        keys += ["ricepilaf_conda_env", "ricepilaf_dir"]
     if models["blink"] or models["mlmm"]:
         keys += ["blink_rscript", "r_libs_dir"]
     if models["fast3_qtn"] or models["blupmrllm"]:
@@ -38,14 +40,17 @@ def selected_paths(cfg, section, keys, directory):
 
 
 def validate_active_settings(cfg):
-    for section, key in (("ricepilaf", "top_n"), ("gene_prioritization", "dim4_ricepilaf_top_n"),
-                         ("gene_prioritization", "top_genes_per_qtl")):
+    use_rp = cfg["models"].get("ricepilaf", True)
+    count_checks = [("gene_prioritization", "top_genes_per_qtl")]
+    if use_rp:
+        count_checks = [("ricepilaf", "top_n"), ("gene_prioritization", "dim4_ricepilaf_top_n")] + count_checks
+    for section, key in count_checks:
         count = cfg[section].get(key)
         if type(count) is not int or count < 1:
             raise ValueError(f"{section}.{key} must be a positive integer")
-    if cfg["ricepilaf"]["top_n"] < cfg["gene_prioritization"]["dim4_ricepilaf_top_n"]:
+    if use_rp and cfg["ricepilaf"]["top_n"] < cfg["gene_prioritization"]["dim4_ricepilaf_top_n"]:
         raise ValueError("ricepilaf.top_n cannot be smaller than dim4_ricepilaf_top_n")
-    sections = ["ricepilaf", "finemapping"]
+    sections = (["ricepilaf"] if use_rp else []) + ["finemapping"]
     for model, section in (("fast3_qtn", "fast3"), ("blupmrllm", "blupmrllm"),
                            ("bpea", "bpea"), ("remmax", "remmax")):
         if cfg["models"][model]:
@@ -76,8 +81,13 @@ def load_site(args):
         defaults = yaml.safe_load((Path(__file__).resolve().parents[1]/"config/config.yaml").read_text())
         cfg = {**{k:v for k,v in defaults.items() if k not in allowed}, "slurm":{}, **cfg}
         cfg.pop("site_only")
-    for key in ("runtime", "input", "qc", "models", "structure", "traits", "finemapping",
-                "consensus", "gene_prioritization", "ricepilaf", "slurm"):
+    if getattr(args, "ricepilaf", None) is not None and isinstance(cfg.get("models"), dict):
+        cfg["models"]["ricepilaf"] = args.ricepilaf
+    req_sections = ["runtime", "input", "qc", "models", "structure", "traits", "finemapping",
+                    "consensus", "gene_prioritization", "slurm"]
+    if isinstance(cfg.get("models"), dict) and cfg["models"].get("ricepilaf", True):
+        req_sections.append("ricepilaf")
+    for key in req_sections:
         if not isinstance(cfg.get(key), dict):
             raise ValueError(f"Missing or invalid site section: {key}")
     if not isinstance(cfg.get("prefix"), str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", cfg["prefix"]):

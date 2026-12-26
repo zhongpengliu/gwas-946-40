@@ -4,8 +4,9 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.8.1"
-V48_SOURCES = ("4.8.0", VERSION)
+VERSION = "4.9.0"
+V49_SOURCES = (VERSION,)
+V48_SOURCES = ("4.8.0", "4.8.1", *V49_SOURCES)
 REVIEW_SOURCES = ("4.7.0", *V48_SOURCES)
 SIGNAL_SOURCES = ("4.6.0-rc.2", *REVIEW_SOURCES)
 V46_SOURCES = ("4.6.0", *SIGNAL_SOURCES)
@@ -14,9 +15,9 @@ Z_LD_LIMIT = 1.0 + 1e-8  # numerical tolerance on the matched inner-product boun
 MAGMA_MIN_N = 50
 SINGLE_LOCUS = ("rmvp_mlm", "gemma_lmm", "emmax", "emmax_cov")
 MULTI_LOCUS = ("rmvp_farmcpu", "fast3_qtn", "blink", "mlmm", "blupmrllm")
-REQUIRED = {"gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff", "ricepilaf"}
+REQUIRED = {"gemma_lmm", "rmvp_mlm", "magma", "susie_inf", "snpeff"}
 SUPPORTED = REQUIRED.union(SINGLE_LOCUS, MULTI_LOCUS,
-                           {"bpea", "remmax", "fast3_qei", "conditional_lmm", "ldblockshow"})
+                           {"ricepilaf", "bpea", "remmax", "fast3_qei", "conditional_lmm", "ldblockshow"})
 
 
 def scan_qc_path(cfg):

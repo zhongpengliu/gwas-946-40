@@ -20,7 +20,7 @@ rule s12_backfill_and_manifest:
         susie_summary = f"{T_S09}/susie_inf/susie_summary.json",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
-        ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv",
+        ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv" if M_SW.get("ricepilaf", True) else [],
         qc_json = SCAN_QC,
         pheno_json = f"{S02_OUT}/phenotype_audit.json",
         remmax_audit = f"{T_S06}/remmax/remmax_audit.json" if M_SW["remmax"] else [],
@@ -41,6 +41,7 @@ rule s12_backfill_and_manifest:
         downstream_tag = DOWNSTREAM_TAG,
         use_bpea = str(USE_BPEA).lower(),
         effective_sha = S12_CONFIG_SHA,
+        ties_opt = f'--ricepilaf-ties "{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv"' if M_SW.get("ricepilaf", True) else "",
     wildcard_constraints:
         trait = TRAIT_REGEX,
     log:
@@ -62,7 +63,7 @@ rule s12_backfill_and_manifest:
             --blink-audit "{input.blink_audit}" --mlmm-audit "{input.mlmm_audit}" \
             --qc-json {input.qc_json} --pheno-json {input.pheno_json} \
             --remmax-audit "{input.remmax_audit}" --fast3-audit "{input.fast3_audit}" \
-            --blup-audit "{input.blup_audit}" --ricepilaf-ties {input.ties:q} \
+            --blup-audit "{input.blup_audit}" {params.ties_opt} \
             --lambda-qc {input.lambda_qc} --env-json {input.env_json:q} \
             --trait {wildcards.trait:q} --downstream-tag {params.downstream_tag:q} \
             --use-bpea {params.use_bpea} --effective-config-sha256 {params.effective_sha} \

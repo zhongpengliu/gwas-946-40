@@ -1,19 +1,43 @@
-"""Read the MSU7 panel and standardized associations. Row indices always refer to BIM."""
+"""Read the rice PLINK panel and standardized associations. Row indices always refer to BIM."""
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from workflow.genome_meta import NIPPONBARE_LENGTHS
 from workflow.scripts.stage04.standardize_gwas import STD_HDR, genomic_inflation
 from .source import read_json
 
 
-LENGTH = np.array([0, 43270923, 35937250, 36413819, 35502694, 29958434, 31248787,
-                   29697621, 28443022, 23012720, 23207287, 29021106, 27531856])
-OFFSET = np.r_[0, 0, np.cumsum(LENGTH[1:-1]+4_000_000)]
-SPAN = OFFSET[-1] + LENGTH[-1]
-CENTER = (OFFSET + LENGTH/2)[1:]
+_DEFAULT_LEN = np.array([0, *(NIPPONBARE_LENGTHS[c] for c in range(1, 13))], dtype=np.int64)
+LENGTH = _DEFAULT_LEN.copy()
+OFFSET = np.r_[0, 0, np.cumsum(LENGTH[1:-1] + 4_000_000)].astype(np.int64)
+SPAN = int(OFFSET[-1] + LENGTH[-1])
+CENTER = ((OFFSET + LENGTH / 2)[1:]).astype(np.float64)
+_EXPLICIT_LENGTHS = False
+MAX_RICE_CHR_BP = 120_000_000
+
+
+def span() -> int:
+    return int(OFFSET[-1] + LENGTH[-1])
+
+
+def configure_genome_lengths(lengths_by_chr: dict[int, int] | None = None, *, explicit: bool = False) -> int:
+    """Update rice Chr1..Chr12 coordinate geometry in-place so all Stage 15 modules share exact assembly bounds."""
+    global SPAN, _EXPLICIT_LENGTHS
+    LENGTH[:] = _DEFAULT_LEN
+    if lengths_by_chr:
+        for c, val in lengths_by_chr.items():
+            if 1 <= int(c) <= 12 and int(val) >= 1:
+                LENGTH[int(c)] = int(val)
+    OFFSET[0] = 0
+    OFFSET[1] = 0
+    OFFSET[2:] = np.cumsum(LENGTH[1:-1] + 4_000_000)
+    CENTER[:] = (OFFSET + LENGTH / 2)[1:]
+    SPAN = int(OFFSET[-1] + LENGTH[-1])
+    _EXPLICIT_LENGTHS = bool(explicit and lengths_by_chr)
+    return SPAN
 
 
 class Panel:
@@ -31,9 +55,18 @@ class Panel:
         if (not self.snp.is_unique or (self.snp == ".").any() or not df[4].isin(list("ACGT")).all()
                 or not df[5].isin(list("ACGT")).all() or (self.a1 == self.a2).any()):
             raise ValueError("Invalid biallelic markers in BIM")
-        if (np.any((self.chrom < 1) | (self.chrom > 12)) or
-                np.any((self.bp < 1) | (self.bp > LENGTH[self.chrom]))):
-            raise ValueError("Outside MSU7 coordinates")
+        if np.any((self.chrom < 1) | (self.chrom > 12)) or np.any((self.bp < 1) | (self.bp > MAX_RICE_CHR_BP)):
+            raise ValueError("Outside rice nuclear chromosome coordinates")
+        if np.any(self.bp > LENGTH[self.chrom]):
+            if _EXPLICIT_LENGTHS:
+                raise ValueError("Marker position exceeds reference FASTA chromosome length")
+            # Auto-adapt when running on a non-Nipponbare rice panel without an indexed FASTA
+            expanded = {c: int(LENGTH[c]) for c in range(1, 13)}
+            for c in range(1, 13):
+                mask = self.chrom == c
+                if mask.any():
+                    expanded[c] = max(expanded[c], int(self.bp[mask].max()))
+            configure_genome_lengths(expanded, explicit=False)
         self.gx = self.bp + OFFSET[self.chrom]
         if np.any(np.diff(self.gx) < 0):
             raise ValueError("Expected a coordinate-sorted PLINK panel")
@@ -91,7 +124,7 @@ def read_scan(path, model, panel):
     p, beta, se = [np.full(len(panel.snp), np.nan) for _ in range(3)]
     top = None
     fields = {k: str for k in ("SNP", "MODEL", "A1", "A2")}
-    fields.update(CHR=int, BP=int, BETA=float, SE=float, P=float)
+    fields.update(CHR=int, BP=np.int64, P=np.float64, BETA=np.float64, SE=np.float64)
     # pandas 3.1 provides round-trip parsing by default and deprecates the old option.
     precision = {} if np.lib.NumpyVersion(pd.__version__) >= "3.1.0" else {"float_precision": "round_trip"}
     with pd.read_csv(path, sep="\t", keep_default_na=False, na_values={"SE": ["NA"]},

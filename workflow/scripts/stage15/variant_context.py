@@ -1,3 +1,4 @@
+from workflow.genome_meta import canonical_gene_id
 """Keep positional annotations for plots separate from the Tier 1/2 counts used by Stage11."""
 from collections import defaultdict
 import re
@@ -43,7 +44,7 @@ def consequences(c, bp, sid, ref, alt, info):
         if len(fields)<5 or fields[2] not in ("HIGH","MODERATE"):
             continue
         fields += [""]*11
-        yield dict(Gene_ID=fields[4], CHR=c, BP=bp, SNP=sid, REF=ref, ALT=alt,
+        yield dict(Gene_ID=canonical_gene_id(fields[4]), CHR=c, BP=bp, SNP=sid, REF=ref, ALT=alt,
                    Impact=fields[2], Effect=fields[1], Transcript=fields[6] or "-",
                    Change=fields[10] or fields[9] or "-")
 

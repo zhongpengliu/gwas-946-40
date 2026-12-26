@@ -96,6 +96,15 @@ def initialize(args, run):
     if total < size:
         raise ValueError("Study size cannot be smaller than the number of planned traits")
     cfg = load_site(args)
+    if cfg["models"].get("ricepilaf", True):
+        from workflow.genome_meta import is_nipponbare_coordinate_system, read_fasta_chrom_lengths
+        lengths = read_fasta_chrom_lengths(cfg["input"].get("ref_fasta"), cfg["input"].get("chrom_map"))
+        nb_ok, nb_detail = is_nipponbare_coordinate_system(lengths)
+        if not nb_ok:
+            raise ValueError(
+                f"Reference FASTA chromosome lengths differ from Nipponbare IRGSP-1.0/MSU7 ({nb_detail}). "
+                "Pass --no-ricepilaf so non-Nipponbare coordinates are scored with 3D evidence (SuSiE + MAGMA + SnpEff) without misalignment."
+            )
     analysis_tag(cfg)
     cfg["pipeline_version"] = VERSION
     cfg["candidate_plan"] = plan
@@ -121,6 +130,12 @@ def initialize(args, run):
             direction = (mrow.get("Direction") or "").strip().lower()
             if direction not in ("", "lower", "higher", "increasing"):
                 raise ValueError(f"Invalid Direction for {mt} in {trait_meta}: {direction!r}")
+        missing_meta = [t for t in traits if t not in seen_meta]
+        if missing_meta:
+            raise ValueError(
+                f"Selected batch traits missing from {trait_meta}: {missing_meta}. "
+                "Check for trait name typos in --trait-meta."
+            )
         cfg["input"]["trait_meta"] = str(run / "input/trait_meta.tsv")
     if codes:
         cfg["traits"]["missing_codes"] = codes
@@ -204,6 +219,9 @@ def run_step(args, run, config, cfg):
     if step == "00":
         if args.dry_run:
             raise ValueError("00 is a real environment check. Omit --dry-run.")
+        if resume and (any(out.glob("traits/*/*/Stage12_Final_Delivery/run_manifest.json"))
+                       or any(out.glob("AllTraits_Master_*"))):
+            raise ValueError("Stage 12 delivery already sealed Stage 00 provenance; do not overwrite Stage 00")
         (run / "Stage00").mkdir(exist_ok=resume)
         # Stage 00 runs inside the controller allocation, unlike the later child jobs.
         workers = args.local if args.local is not None else int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
@@ -235,8 +253,15 @@ def run_step(args, run, config, cfg):
             cmd.append("--rerun-incomplete")
         if args.dry_run:
             cmd.append("--dry-run")
-    # Keep Snakemake's source cache inside this run, including the Stage 00 probe.
-    env = dict(os.environ, XDG_CACHE_HOME=str(run / "tmp/cache"))
+    # Keep Snakemake's source cache inside this run and prepend host_python's bin dir so cluster
+    # profile wrappers (e.g. python3 profiles/cluster_generic/submit.py) never fall back to system Python.
+    host_py = cfg.get("runtime", {}).get("host_python", "")
+    host_bin = os.path.dirname(os.path.abspath(host_py)) if host_py else ""
+    cur_path = os.environ.get("PATH", "")
+    merged_path = f"{host_bin}{os.pathsep}{cur_path}" if host_bin else cur_path
+    env = dict(os.environ, XDG_CACHE_HOME=str(run / "tmp/cache"), PATH=merged_path)
+    if host_py:
+        env["GWAS_PYTHON"] = host_py
     raise SystemExit(subprocess.run(cmd, cwd=run, env=env).returncode)
 
 
@@ -278,6 +303,8 @@ def main():
     init.add_argument("--fast3-calibration", choices=("full", "original"),
                       help="Use all supported ratios (default) or reproduce Fast3 3.0 sampling")
     init.add_argument("--bpea", action=argparse.BooleanOptionalAction, default=None)
+    init.add_argument("--ricepilaf", action=argparse.BooleanOptionalAction, default=None,
+                      help="Enable RicePilaf 4th dimension (default on for Nipponbare; pass --no-ricepilaf for other rice assemblies)")
     stage = commands.add_parser("step", allow_abbrev=False,
                                 help="Run one stage without scheduling earlier or later stages")
     stage.add_argument("name")
@@ -317,6 +344,8 @@ def main():
         elif args.command == "combine":
             combine(ROOT, args.name, args.batches, args.workers)
         elif args.step == "15":
+            if getattr(args, "resume", False):
+                raise ValueError("--resume applies only to stages 00-14; for Stage 15 specify a new --job-name or --out-dir")
             publish(ROOT, args)
         else:
             if any(k.startswith("plot_") for k in vars(args)):

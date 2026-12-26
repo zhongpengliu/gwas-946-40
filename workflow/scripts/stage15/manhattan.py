@@ -11,7 +11,7 @@ from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import Bbox
 
 from .catalog_view import KEYS as CATALOG_KEYS
-from .genome import CENTER, SPAN
+from .genome import CENTER, span
 from .peaks import KEYS, WARN, Scale
 from .style import INK, LIGHT, MODEL, RED, SLATE, fit_line, plt, save, title, write_tsv
 
@@ -142,7 +142,7 @@ def panel(ax, tr, opts, bonf, eff, *, small=False, count=10, peak=None):
             margin += 20
         scale.limit = max(scale.limit, scale(max(highest, bonf))/(1-min(.41, margin/height)))
     y = scale(tr.y)
-    ax.set(xlim=(-.005*SPAN, 1.005*SPAN), ylim=(0, scale.limit), ylabel="−log₁₀(P)")
+    ax.set(xlim=(-.005*span(), 1.005*span()), ylim=(0, scale.limit), ylabel="−log₁₀(P)")
     ax.set_xticks(CENTER, [str(i) if small else f"Chr{i}" for i in range(1, 13)], weight="bold")
     ax.tick_params(labelsize=8 if small else 9)
     if scale.split:

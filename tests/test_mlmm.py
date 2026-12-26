@@ -320,7 +320,7 @@ class Review(unittest.TestCase):
         from workflow.scripts.stage15.methods import scans
 
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
-        cfg["pipeline_version"] = "4.8.1"
+        cfg["pipeline_version"] = "4.9.0"
         qc = dict(
             panel_hd_snps=180000,
             panel30k_snps=29999,

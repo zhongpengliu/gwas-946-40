@@ -157,22 +157,39 @@ def evidence(batch):
     )
     mag = c["magma"]
     limit = g["top_genes_per_qtl"]
-    criteria = (
-        f"PIP ≥ {g['dim1_pip_min']}, MAGMA P < {g['dim2_magma_p_max']}, "
-        f"rMVP MLM P < {g['dim3_mlm_p_max']}, RicePilaf rank ≤ {g['dim4_ricepilaf_top_n']} "
-        f"& score ≥ {g['dim4_ricepilaf_min_score']}"
-    )
+    use_rp = c["models"].get("ricepilaf", True)
     window = f"{int(g['gene_up_bp']) // 1000}/{int(g['gene_down_bp']) // 1000} kb"
-    cn += (
-        f"\n\nMAGMA 使用 {mag['source_model']} 的 P 值，执行方式为 {mag['mode']}，上下游窗口为 {window}。"
-        f"非转座元件基因按四项证据等权计分，每项一分。判据为 {criteria}。第一项也接受收敛窗口可信集成员，第三项限 SnpEff 高或中等影响变异。"
-        f"按总分、可用 PIP、MAGMA P 和 RicePilaf 分数排序，每区间最多选 {limit} 个。"
-    )
-    en += (
-        f"\n\nMAGMA used {mag['source_model']} P values in {mag['mode']} mode and upstream/downstream windows of {window}. "
-        f"Non-transposon genes received one point per dimension under {criteria}. Converged credible-set membership also satisfied dimension one. Dimension three considered SnpEff high- or moderate-impact variants. "
-        f"Genes were ordered by total points, eligible PIP, MAGMA P and RicePilaf score, retaining up to {limit} per interval."
-    )
+    if use_rp:
+        criteria = (
+            f"PIP ≥ {g['dim1_pip_min']}, MAGMA P < {g['dim2_magma_p_max']}, "
+            f"rMVP MLM P < {g['dim3_mlm_p_max']}, RicePilaf rank ≤ {g['dim4_ricepilaf_top_n']} "
+            f"& score ≥ {g['dim4_ricepilaf_min_score']}"
+        )
+        cn += (
+            f"\n\nMAGMA 使用 {mag['source_model']} 的 P 值，执行方式为 {mag['mode']}，上下游窗口为 {window}。"
+            f"非转座元件基因按四项证据等权计分（0–4 分），每项一分。判据为 {criteria}。第一项仅评估距区间内部分割边界净距最大的单一收敛主窗口，也接受该窗口可信集成员，并单列跨窗口差异提示；第三项限 SnpEff 高或中等影响变异。"
+            f"按总分、可用 PIP、MAGMA P 和 RicePilaf 分数排序，每区间最多选 {limit} 个。"
+        )
+        en += (
+            f"\n\nMAGMA used {mag['source_model']} P values in {mag['mode']} mode and upstream/downstream windows of {window}. "
+            f"Non-transposon genes received one point per dimension (0–4 points) under {criteria}. Dimension one evaluated the single converged primary window maximizing interior-cut clearance (also accepting credible-set membership) and audited cross-window discordance separately. Dimension three considered SnpEff high- or moderate-impact variants. "
+            f"Genes were ordered by total points, eligible PIP, MAGMA P and RicePilaf score, retaining up to {limit} per interval."
+        )
+    else:
+        criteria = (
+            f"PIP ≥ {g['dim1_pip_min']}, MAGMA P < {g['dim2_magma_p_max']}, "
+            f"rMVP MLM P < {g['dim3_mlm_p_max']}"
+        )
+        cn += (
+            f"\n\nMAGMA 使用 {mag['source_model']} 的 P 值，执行方式为 {mag['mode']}，上下游窗口为 {window}。"
+            f"本批未启用 RicePilaf，非转座元件基因按三项通用基因组证据等权计分（SuSiE + MAGMA + SnpEff，0–3 分），判据为 {criteria}。第一项仅评估距区间内部分割边界净距最大的单一收敛主窗口（含可信集成员）；第三项限 SnpEff 高或中等影响变异。"
+            f"按总分、可用 PIP 和 MAGMA P 排序，每区间最多选 {limit} 个。"
+        )
+        en += (
+            f"\n\nMAGMA used {mag['source_model']} P values in {mag['mode']} mode and upstream/downstream windows of {window}. "
+            f"With RicePilaf disabled, non-transposon genes were scored across three reference-agnostic dimensions (SuSiE + MAGMA + SnpEff, 0–3 points) under {criteria}. Dimension one evaluated the single converged primary window maximizing interior-cut clearance (including credible-set membership), and dimension three considered SnpEff high- or moderate-impact variants. "
+            f"Genes were ordered by total points, eligible PIP and MAGMA P, retaining up to {limit} per interval."
+        )
     return cn, en
 
 

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from workflow.genome_meta import canonical_gene_id, normalize_subspecies
 from workflow.scripts.downstream.integrate_known_genes_and_candidates import (
     category_matches_known_traits, load_and_clean_known_genes,
 )
@@ -23,16 +24,31 @@ def by_key(path, key, columns=()):
 
 
 def catalog(path):
-    if path and path.suffix.lower() == ".xlsx":
+    if not path:
+        return {}
+    if path.suffix.lower() == ".xlsx":
         with tempfile.TemporaryDirectory() as work:
-            result, _, _ = load_and_clean_known_genes(path, Path(work)/"catalog.tsv")
-        if not result:
-            raise ValueError(f"No MSU gene records found in {path}")
+            raw_result, _, _ = load_and_clean_known_genes(path, Path(work)/"catalog.tsv")
+        if not raw_result:
+            raise ValueError(f"No valid gene records found in {path}")
     else:
-        result = by_key(path, "MSUID", ["Known_Symbol", "Known_Traits", "CHR", "Start", "Stop"])
+        with Path(path).open(encoding="utf-8-sig") as fh:
+            hdr = [h.strip() for h in fh.readline().rstrip("\r\n").split("\t")]
+        id_col = "MSUID" if "MSUID" in hdr else ("Gene_ID" if "Gene_ID" in hdr else "MSUID")
+        raw_rows = by_key(path, id_col, ["Known_Symbol", "Known_Traits", "CHR", "Start", "Stop"])
+        raw_result = {}
+        for gid, row in raw_rows.items():
+            rec = dict(row)
+            rec.setdefault("MSUID", gid)
+            raw_result[gid] = rec
     # Only import catalog fields. Never merge arbitrary columns into the association record.
     fields = "MSUID Known_Symbol Known_Traits CHR Start Stop RAPID Known_Annotation_CN RiceData_URL".split()
-    result = {gid: {k: row.get(k, "") for k in fields} for gid, row in result.items()}
+    result = {}
+    for gid, row in raw_result.items():
+        cid = canonical_gene_id(gid) or gid
+        entry = {k: row.get(k, "") for k in fields}
+        entry["MSUID"] = cid
+        result[cid] = entry
     for gene in result.values():
         coords = [gene[k] for k in ("CHR", "Start", "Stop")]
         if any(coords) and not all(coords):
@@ -70,15 +86,30 @@ class Atlas:
         if info and set(samples)-info.keys():
             raise ValueError("Some FAM IDs are missing from sample_info")
         self.samples = pd.DataFrame(index=pd.Index(samples, name="Taxa"))
-        for key in ("Name", "Code", "Subspecies"):
-            self.samples[key] = [info.get(s, {}).get(key, "") or "" for s in samples]
+        for key, cn_key in (("Name", "品种名"), ("Code", "Z编号"), ("Subspecies", "亚种")):
+            vals = [(info.get(s, {}).get(key) or info.get(s, {}).get(cn_key) or "").strip() for s in samples]
+            if key == "Subspecies":
+                vals = [normalize_subspecies(v) for v in vals]
+            self.samples[key] = vals
         self.samples["Subpop"] = [groups[s] for s in samples]
         self.has_subspecies = self.samples.Subspecies.ne("").any()
         self.known = {} if opts.no_known_genes else catalog(opts.known_genes)
+        self.known_aliases = {}
         self.by_chr = defaultdict(list)
-        for gene in self.known.values():
+        for gid, gene in self.known.items():
+            for tok in re.split(r"[;|,\s]+", str(gene.get("RAPID") or "")):
+                cid = canonical_gene_id(tok)
+                if cid and cid not in self.known:
+                    self.known_aliases.setdefault(cid, gid)
             if all(gene[k] for k in ("CHR", "Start", "Stop")):
                 self.by_chr[gene["CHR"]].append(gene)
+
+    def lookup_known(self, gid):
+        cid = canonical_gene_id(gid) or gid
+        if cid in self.known:
+            return self.known[cid]
+        mapped = self.known_aliases.get(cid)
+        return self.known.get(mapped) if mapped else None
 
     def direction(self, t):
         return self.directions[t]

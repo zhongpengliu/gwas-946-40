@@ -41,7 +41,8 @@ class V481FixesTest(unittest.TestCase):
         return cfg
 
     def test_v481_models_accept_v480_archives(self):
-        self.assertEqual(VERSION, "4.8.1")
+        self.assertEqual(VERSION, "4.9.0")
+        self.assertIn("4.8.1", V48_SOURCES)
         self.assertIn("4.8.0", V48_SOURCES)
         cfg = self._make_site_cfg()
         cfg["pipeline_version"] = "4.8.0"
@@ -302,7 +303,7 @@ class V481FixesTest(unittest.TestCase):
         self.assertTrue(df_a["Composite_Score"].isna().all())
         with (out_a / "Top20_Accessions.tsv").open(encoding="utf-8") as fh:
             top_a = list(csv.DictReader(fh, delimiter="\t"))
-        self.assertTrue(all(r["Direction_Declared"] == "No" for r in top_a))
+        self.assertEqual(top_a, [])
 
         # Case B: only DeclaredLow declared -> Composite_N_Traits == 1 (excludes Undeclared)
         opts_one = choices({"plots": "tables", "lower": "DeclaredLow"}, ["DeclaredLow", "Undeclared"], ["gemma_lmm"])
@@ -313,6 +314,10 @@ class V481FixesTest(unittest.TestCase):
         df_b = pd.read_csv(out_b / "Allele_Scores_All.tsv", sep="\t")
         self.assertTrue((df_b["Composite_N_Traits"] == 1).all())
         self.assertTrue(df_b["Composite_Score"].notna().all())
+        with (out_b / "Top20_Accessions.tsv").open(encoding="utf-8") as fh:
+            top_b = list(csv.DictReader(fh, delimiter="\t"))
+        self.assertEqual(len(top_b), 20)
+        self.assertTrue(all(r["Trait"] == "DeclaredLow" for r in top_b))
 
     def test_dry_run_resume_and_sbatch_host_python_resolution(self):
         """--dry-run works on partial outputs; --resume passes --rerun-incomplete; sbatch auto-picks host_python."""

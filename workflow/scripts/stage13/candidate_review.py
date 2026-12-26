@@ -19,12 +19,16 @@ UNAVAILABLE = {
     "ZERO_RESIDUAL_VARIANCE", "NUMERICAL_FAILURE", "NO_VARIANTS", "FORMAT_DP_ABSENT", "NO_OBSERVED_DP",
 }
 
-CORE = """Trait QTL_ID Evidence_Tier Rank Gene_ID Known_Symbol N_Typed_Pheno N_Pheno
+LEGACY_CORE = """Trait QTL_ID Evidence_Tier Rank Gene_ID Known_Symbol N_Typed_Pheno N_Pheno
 Coverage N_Typed_Haps Hap_Test_Status QK_Net_Contrast_P QK_FDR_Trait
 Rep_SNP QC_Flag Primary_Model_Min_P Pass_StudyWide_Bonf Max_PIP SuSiE_Converged
 In_CS CS_Coverage MAGMA_FDR N_High_Mod N_Func_P Func_Var_Status Func_Var_MLM_P RicePilaf_Rank RicePilaf_Score Evidence_Dimensions_Met
 Depth_Status Untyped_Test_Status Untyped_Sensitivity_QK_P MSU7_Note""".split()
-FIELDS = CORE + "SuSiE_Input Batch Study Correction_Scope M_Batch BH_Batch M_Planned BH_Planned".split()
+WINDOW_FIELDS = "Covering_Windows Evidence_Window SuSiE_Window_Status Cross_Window_PIP_Note".split()
+CORE = LEGACY_CORE + WINDOW_FIELDS
+TAIL_FIELDS = "SuSiE_Input Batch Study Correction_Scope M_Batch BH_Batch M_Planned BH_Planned".split()
+LEGACY_FIELDS = LEGACY_CORE + TAIL_FIELDS
+FIELDS = CORE + TAIL_FIELDS
 COVERAGE = ("Study Trait Batch Stage08_N_Traits Planned_Traits Included_Traits "
             "N_Candidates N_Estimable M_Batch M_Planned Correction_Scope SuSiE_Input").split()
 
@@ -66,7 +70,8 @@ def collect(trait, base, batch=None, mode=None):
         n, total = int(test["N_Typed_Pheno"]), int(qtl["N_Pheno"])
         if total < 1 or not 0 <= n <= total:
             raise ValueError(f"Invalid sample counts: {trait} {key}")
-        row = {**qtl, **gene, **test, "Trait": trait, "Rank": ranks[key[0]],
+        defaults = {wf: "NA" for wf in WINDOW_FIELDS}
+        row = {**defaults, **qtl, **gene, **test, "Trait": trait, "Rank": ranks[key[0]],
                "Coverage": n / total}
         if not set(CORE) <= row.keys() or "QK_Net_Contrast_P" not in test:
             raise ValueError(f"Missing candidate data: {trait} {key}")

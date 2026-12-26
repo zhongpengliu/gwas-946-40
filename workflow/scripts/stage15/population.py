@@ -8,7 +8,7 @@ from scipy import stats
 
 from workflow.scripts.downstream.shared_regions import summarize_anchor
 from .peaks import p_order
-from .genome import CENTER, OFFSET, SPAN
+from .genome import CENTER, OFFSET, span
 from .style import RED, GOLD, SLATE, TEAL, boxes, display_p, empty, fit_line, plt, save, title, write_tsv
 
 
@@ -37,7 +37,7 @@ def group_panels(axes, batch, atlas, t):
         labels = sorted((g for g in groups.unique() if g), key=lambda g: (g == "Admixed", g))
         vectors = [y[groups == g].to_numpy() for g in labels]
         test, p = "Not estimable", None
-        eligible = [g in ("Indica", "Japonica") and len(v) >= 2 if key == "Subspecies"
+        eligible = [g.lower() not in ("admixed", "unknown", "unassigned", "na") and len(v) >= 2 if key == "Subspecies"
                     else len(v) >= 3 for g, v in zip(labels, vectors)]
         ok = [v for v, use in zip(vectors, eligible) if use]
         if len(ok) >= 2 and np.ptp(np.concatenate(ok)) > 0:
@@ -173,7 +173,7 @@ def label_regions(ax, regions, group):
         ax.axvspan(gx+h["Start"], gx+h["End"], color=TEAL, alpha=.28, zorder=1, lw=1.)
     last = [-.15, -.15]
     for i, h in enumerate(sorted(top, key=lambda x: (x["CHR"], x["Start"]))):
-        center = (OFFSET[h["CHR"]] + (h["Start"]+h["End"])/2)/SPAN
+        center = (OFFSET[h["CHR"]] + (h["Start"]+h["End"])/2)/span()
         lane = i % 2
         later = (len(top)-1-i)//2
         x = min(max(.063, center, last[lane]+.14), .937-later*.14)
@@ -220,7 +220,7 @@ def landscape(regions, qtls, atlas, dest):
                        edgecolor="white", lw=.5, zorder=3 if one else 2)
         ax.set_xticks(CENTER, [f"Chr{c}" for c in range(1, 13)], weight="bold")
         ax.set_yticks(range(len(group)), group, fontsize=8.5)
-        ax.set(xlim=(0, SPAN), ylim=(len(group)-.5, -.5))
+        ax.set(xlim=(0, span()), ylim=(len(group)-.5, -.5))
         fig.legend(handles=[Line2D([], [], color=RED, lw=0, marker="*", ms=10, label="Tier 1"),
                            Line2D([], [], color=GOLD, lw=0, marker="D", label="Tier 2"),
                            Line2D([], [], color=TEAL, lw=5, alpha=.45, label="Shared interval")],
