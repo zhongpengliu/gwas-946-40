@@ -96,7 +96,7 @@ def initialize(args, run):
     if total < size:
         raise ValueError("Study size cannot be smaller than the number of planned traits")
     cfg = load_site(args)
-    from workflow.genome_meta import (is_nipponbare_coordinate_system, read_chrom_map,
+    from workflow.genome_meta import (is_nipponbare_coordinate_system, raw_vcf_chromosomes, read_chrom_map,
                                       read_fasta_chrom_lengths, require_nuclear_chromosomes)
     chrom_map = read_chrom_map(cfg["input"]["chrom_map"])
     if list(chrom_map.values()) != list(range(1, 13)):
@@ -104,6 +104,13 @@ def initialize(args, run):
     lengths = read_fasta_chrom_lengths(cfg["input"]["ref_fasta"], cfg["input"]["chrom_map"])
     require_nuclear_chromosomes(lengths)
     native = {c: name for name, c in chrom_map.items()}
+    raw = cfg["input"].get("vcf")
+    if raw and Path(raw).is_file():
+        # Stage 00 always rechecks the index, including inputs staged after init.
+        observed = raw_vcf_chromosomes(raw, chrom_map)
+        if observed != native:
+            native = observed
+            cfg["input"]["vcf_chrom_map"] = str(run / "input/vcf.chrom.mapid")
     cfg["panel_contigs"] = {"clean": native, "keep": native.copy()}
     if cfg["models"].get("ricepilaf", True):
         nb_ok, nb_detail = is_nipponbare_coordinate_system(lengths)
@@ -150,6 +157,10 @@ def initialize(args, run):
     run.mkdir(parents=True)
     for folder in ("input", "config", "log", "tmp"):
         (run / folder).mkdir()
+    if "vcf_chrom_map" in cfg["input"]:
+        with Path(cfg["input"]["vcf_chrom_map"]).open("x") as f:
+            for c, name in sorted(native.items()):
+                print(name, c, sep="\t", file=f)
     # Freeze only the selected columns. Later edits to the incoming file cannot mix batches.
     with (run / "input/traits.tsv").open("x", newline="") as f:
         writer = csv.writer(f, delimiter="\t", lineterminator="\n")

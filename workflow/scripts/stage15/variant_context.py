@@ -1,8 +1,8 @@
-from workflow.genome_meta import canonical_gene_id, parse_rice_chrom
 """Keep positional annotations for plots separate from the Tier 1/2 counts used by Stage11."""
 from collections import defaultdict
 import re
 
+from workflow.genome_meta import canonical_gene_id, parse_rice_chrom
 from workflow.models import V46_SOURCES
 from .genome import LENGTH
 

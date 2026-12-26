@@ -1,4 +1,3 @@
-from workflow.genome_meta import canonical_gene_id, parse_rice_chrom
 """Validated inputs for regional figures. Keep each posterior attached to its own QTL and window."""
 from collections import defaultdict
 import csv
@@ -9,6 +8,7 @@ from urllib.parse import unquote
 
 import numpy as np
 
+from workflow.genome_meta import canonical_gene_id, parse_rice_chrom
 from workflow.scripts.stage11.gene_triangulation import read_susie
 from workflow.tables import gene_labels, source_labels, table
 from .annotations import short_symbol

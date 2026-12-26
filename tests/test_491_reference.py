@@ -59,6 +59,19 @@ class ReferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             meta.indexed_chromosomes(["Chr1", "Chr01"], self.mapping)
 
+    def test_dotted_contig_remains_part_of_the_shard_name(self):
+        from workflow.scripts.stage01.merge_raw import merge
+        prefix = self.root / "assembly"
+        for c in (1, 2):
+            stem = f"NC_00000{c}.1"
+            (self.root/f"{stem}.fam").write_text("S S 0 0 0 -9\n")
+            (self.root/f"{stem}.bim").write_text(f"{c} m{c} 0 10 A T\n")
+            (self.root/f"{stem}.counts").write_text("1\t0\t0\n")
+            (self.root/f"{stem}.bed").write_bytes(b"\x6c\x1b\x01\x00")
+        merge(self.root, str(prefix), [("NC_000001.1", "1"), ("NC_000002.1", "2")], self.root/"counts")
+        self.assertEqual((self.root/"assembly.bed").read_bytes(), b"\x6c\x1b\x01\x00\x00")
+        self.assertEqual(len((self.root/"assembly.bim").read_text().splitlines()), 2)
+
     def test_custom_annotation_and_intervals(self):
         gff = self.root / "genes.gff3"
         gff.write_text("MH63_Chr01\t.\tgene\t10\t20\t.\t+\t.\tID=gene:MH63_G0010\n")

@@ -14,23 +14,24 @@ def merge(folder, prefix, mapping, audit):
         # PLINK 1 SNP-major 格式每个位点占 ceil(N/4) 字节，文件头只能保留一次。
         bed.write(b"\x6c\x1b\x01")
         for chrom, number in mapping:
-            part = folder / chrom
-            if part.with_suffix(".fam").read_bytes() != fam:
+            # A dot in a chromosome accession is part of its name, e.g. NC_029256.1.
+            if (folder / f"{chrom}.fam").read_bytes() != fam:
                 raise ValueError(f"{chrom} 样本或顺序不一致")
-            counts = list(map(int, part.with_suffix(".counts").read_text().split()))
+            counts = list(map(int, (folder / f"{chrom}.counts").read_text().split()))
             if len(counts) != 3:
                 raise ValueError(f"{chrom} 过滤计数缺失")
             totals = [a+b for a, b in zip(totals, counts)]
             sites = counts[0]+counts[1]
-            with part.with_suffix(".bim").open("rb") as data:
+            with (folder / f"{chrom}.bim").open("rb") as data:
                 n = 0
                 for line in data:
                     if line.split(None, 1)[0] != number.encode():
                         raise ValueError(f"{chrom} BIM 染色体异常")
                     bim.write(line)
                     n += 1
-            with part.with_suffix(".bed").open("rb") as data:
-                if n != sites or data.read(3) != b"\x6c\x1b\x01" or part.with_suffix(".bed").stat().st_size != 3 + sites*((samples+3)//4):
+            piece = folder / f"{chrom}.bed"
+            with piece.open("rb") as data:
+                if n != sites or data.read(3) != b"\x6c\x1b\x01" or piece.stat().st_size != 3 + sites*((samples+3)//4):
                     raise ValueError(f"{chrom} BED 格式、长度或 SNP 数不符")
                 shutil.copyfileobj(data, bed, 1024*1024)
     with open(prefix+".fam", "xb") as out:

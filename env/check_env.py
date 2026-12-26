@@ -284,7 +284,7 @@ for result in independent_probes(conda_jobs):
     record_environment(*result)
 
 sys.path.insert(0, str(Path(cfg["project_dir"])))
-from workflow.genome_meta import indexed_chromosomes, is_nipponbare_coordinate_system, read_chrom_map
+from workflow.genome_meta import is_nipponbare_coordinate_system, raw_vcf_chromosomes, read_chrom_map
 from workflow.scripts.stage10.prepare_reference import validate_reference
 ref_lengths = {}
 try:
@@ -298,11 +298,11 @@ except (KeyError, OSError, ValueError) as error:
 
 if "vcf" in inp and not cfg.get("panel_dir"):
     try:
-        import pysam
-        with pysam.TabixFile(inp["vcf"], index=str(tbi)) as raw:
-            contigs = indexed_chromosomes(raw.contigs, read_chrom_map(inp["chrom_map"]))
+        contigs = raw_vcf_chromosomes(inp["vcf"], read_chrom_map(inp["chrom_map"]))
+        stage01 = read_chrom_map(inp.get("vcf_chrom_map", inp["chrom_map"]))
         expected = {int(c): name for c, name in cfg["panel_contigs"]["keep"].items()}
-        record("input", "vcf_contigs", contigs == expected, f"VCF={contigs} chrom_map={expected}")
+        ok = contigs == expected and list(stage01.items()) == [(expected[c], c) for c in sorted(expected)]
+        record("input", "vcf_contigs", ok, f"VCF={contigs} Stage01={stage01}")
     except (ImportError, KeyError, OSError, ValueError) as error:
         record("input", "vcf_contigs", False, str(error))
 

@@ -42,7 +42,8 @@ rule s01_align_samples_pre_qc:
 
 # 按映射表拆分，按数字顺序合并，避免 Chr10 排在 Chr2 前面。
 S01_SPLIT = f"{S01_RAW}/parts"
-with open(config["input"]["chrom_map"]) as map_file:
+S01_MAP_PATH = config["input"].get("vcf_chrom_map", config["input"]["chrom_map"])
+with open(S01_MAP_PATH) as map_file:
     S01_MAP = [row.split() for row in map_file if row.strip()]
 S01_CHROMS = [chrom for chrom, number in S01_MAP]
 if (not S01_CHROMS or len(set(S01_CHROMS)) != len(S01_CHROMS)
@@ -57,7 +58,7 @@ rule s01_chrom:
         vcf = config["input"]["vcf"],
         vcf_index = config["input"]["vcf"] + (".csi" if os.path.isfile(config["input"]["vcf"] + ".csi") else ".tbi"),
         aligned = f"{S01_RAW}/aligned_samples.list",
-        chrom_map = config["input"]["chrom_map"],
+        chrom_map = S01_MAP_PATH,
     output:
         vcf = temp(f"{S01_SPLIT}/{{chrom}}.vcf.gz"),
         counts = temp(f"{S01_SPLIT}/{{chrom}}.counts"),
@@ -97,7 +98,7 @@ rule s01_chrom:
 rule s01_merge_bed:
     input:
         impl = f"{SCRIPTS}/stage01/merge_raw.py",
-        chrom_map = config["input"]["chrom_map"],
+        chrom_map = S01_MAP_PATH,
         parts = expand(f"{S01_SPLIT}/{{chrom}}.{{ext}}", chrom=S01_CHROMS, ext=["counts","bed","bim","fam"]),
     output:
         filter_counts = f"{S01_RAW}/vcf_filter_counts.tsv",
@@ -399,7 +400,7 @@ rule s01_filter_variants:
 rule s01_clean_vcf:
     input:
         vcf = f"{S01_VAR}/final_tmp.vcf",
-        chrom_map = config["input"]["chrom_map"],
+        chrom_map = S01_MAP_PATH,
     output:
         clean_vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
         clean_vcf_tbi = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",

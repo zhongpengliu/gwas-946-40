@@ -60,6 +60,16 @@ def indexed_chromosomes(names, chrom_map=None):
     return by_number
 
 
+def raw_vcf_chromosomes(path, chrom_map):
+    """Freeze actual indexed VCF contigs independently of FASTA and GFF3 spelling."""
+    import pysam
+    index = str(path) + (".csi" if Path(str(path) + ".csi").is_file() else ".tbi")
+    with pysam.TabixFile(str(path), index=index) as vcf:
+        names = indexed_chromosomes(vcf.contigs, chrom_map)
+    require_nuclear_chromosomes(names)
+    return names
+
+
 def vcf_chrom(cfg, chrom, kind="clean"):
     """Translate numerical BIM coordinates to the literal name in clean or depth VCF."""
     number = parse_rice_chrom(chrom)

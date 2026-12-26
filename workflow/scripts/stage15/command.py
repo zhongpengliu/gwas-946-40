@@ -91,7 +91,7 @@ def panel_defaults(cfg):
                 if cand.is_file():
                     defaults[k] = cand
     meta = cfg.get("input", {}).get("trait_meta")
-    if meta and Path(meta).is_file():
+    if meta:  # A missing frozen table must not silently erase declared directions.
         defaults["trait_meta"] = Path(meta)
     return defaults
 

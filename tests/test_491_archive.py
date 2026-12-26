@@ -67,6 +67,13 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(self.atlas("Trait\tDirection\nT1\tlower\n").direction("T1"), "lower")
         self.assertFalse(self.atlas("Trait\tLabel\nT1\tHeight\n").is_direction_declared("T1"))
 
+    def test_lost_frozen_trait_metadata_is_not_treated_as_undeclared(self):
+        from workflow.scripts.stage15.command import panel_defaults
+        settings = panel_defaults({"input":{"trait_meta":str(self.path)}})
+        opts = choices(settings, ["T1"], ["gemma_lmm"])
+        with self.assertRaises(FileNotFoundError):
+            Atlas(opts, ["A"], {"A":"K1"})
+
     def test_window_rule_depends_on_source(self):
         c = yaml.safe_load((ROOT / "config/config.yaml").read_text())
         batch = SimpleNamespace(cfg=c, identity={"study_wide_n_traits": 40})

@@ -135,6 +135,24 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("panel_dir", cfg)
         self.assertEqual(cfg["input"]["vcf"], str(self.args.vcf))
 
+    def test_raw_standard_names_and_custom_annotation_have_separate_maps(self):
+        cfg = yaml.safe_load(self.args.site.read_text())
+        cmap = Path(cfg["input"]["chrom_map"])
+        cmap.write_text("".join(f"Rice_{c}.1\t{c}\n" for c in range(1, 13)))
+        path = self.root/"other.vcf"
+        path.write_text("##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n" +
+                        "".join(f"Chr{c:02d}\t1\tm{c}\tA\tT\t.\tPASS\t.\n" for c in range(1,13)))
+        self.args.vcf = Path(pysam.tabix_index(str(path), preset="vcf"))
+        self.args.keep_samples = self.root/"keep.txt"
+        self.args.panel = None
+        initialize(self.args,self.root/"names")
+        frozen = yaml.safe_load((self.root/"names/config/config.yaml").read_text())
+        self.assertEqual(frozen["panel_contigs"]["keep"][1], "Chr01")
+        self.assertEqual(frozen["input"]["chrom_map"], str(cmap))
+        self.assertEqual(Path(frozen["input"]["vcf_chrom_map"]).read_text(),
+                         "".join(f"Chr{c:02d}\t{c}\n" for c in range(1, 13)))
+        self.assertTrue(cmap.read_text().startswith("Rice_1.1\t1"))
+
     def test_missing_and_inconsistent_thresholds(self):
         path = self.geno / "qc_metrics.json"
         qc = json.loads(path.read_text())
