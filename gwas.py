@@ -96,9 +96,16 @@ def initialize(args, run):
     if total < size:
         raise ValueError("Study size cannot be smaller than the number of planned traits")
     cfg = load_site(args)
+    from workflow.genome_meta import (is_nipponbare_coordinate_system, read_chrom_map,
+                                      read_fasta_chrom_lengths, require_nuclear_chromosomes)
+    chrom_map = read_chrom_map(cfg["input"]["chrom_map"])
+    if list(chrom_map.values()) != list(range(1, 13)):
+        raise ValueError("Expected a chrom_map with 12 ordered rows mapping native names to 1..12")
+    lengths = read_fasta_chrom_lengths(cfg["input"]["ref_fasta"], cfg["input"]["chrom_map"])
+    require_nuclear_chromosomes(lengths)
+    native = {c: name for name, c in chrom_map.items()}
+    cfg["panel_contigs"] = {"clean": native, "keep": native.copy()}
     if cfg["models"].get("ricepilaf", True):
-        from workflow.genome_meta import is_nipponbare_coordinate_system, read_fasta_chrom_lengths
-        lengths = read_fasta_chrom_lengths(cfg["input"].get("ref_fasta"), cfg["input"].get("chrom_map"))
         nb_ok, nb_detail = is_nipponbare_coordinate_system(lengths)
         if not nb_ok:
             raise ValueError(
@@ -119,30 +126,16 @@ def initialize(args, run):
         cfg["input"]["heritability_table"] = str(run / "input/h2.csv")
     trait_meta = getattr(args, "trait_meta", None)
     if trait_meta:
-        from workflow.tables import table as _read_table
-        _, meta_rows = _read_table(trait_meta, ["Trait"])
-        seen_meta = set()
-        for mrow in meta_rows:
-            mt = mrow["Trait"].strip()
-            if not mt or mt in seen_meta:
-                raise ValueError(f"Expected unique nonempty Trait in {trait_meta}")
-            seen_meta.add(mt)
-            direction = (mrow.get("Direction") or "").strip().lower()
-            if direction not in ("", "lower", "higher", "increasing"):
-                raise ValueError(f"Invalid Direction for {mt} in {trait_meta}: {direction!r}")
-        missing_meta = [t for t in traits if t not in seen_meta]
-        if missing_meta:
-            raise ValueError(
-                f"Selected batch traits missing from {trait_meta}: {missing_meta}. "
-                "Check for trait name typos in --trait-meta."
-            )
+        from workflow.tables import trait_metadata
+        trait_metadata(trait_meta, traits)
         cfg["input"]["trait_meta"] = str(run / "input/trait_meta.tsv")
     if codes:
         cfg["traits"]["missing_codes"] = codes
     if "panel_dir" in cfg:
         from workflow.scripts.stage03.panel import check_panel
         panel = Path(cfg["panel_dir"])
-        ids = check_panel(panel, cfg["prefix"], cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
+        ids = check_panel(panel, cfg["prefix"], cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"],
+                          chrom_map=chrom_map, contigs=cfg["panel_contigs"], lengths=lengths)
         absent = set(ids) - rows.keys()
         if absent:
             raise ValueError(f"{len(absent)} panel samples absent. Keep their rows with NA phenotypes.")
@@ -239,8 +232,15 @@ def run_step(args, run, config, cfg):
                            cfg["models"]["bpea"])
             if step in {"04", "05", "09", "11"}:
                 from workflow.scripts.stage03.panel import check_panel
+                from workflow.genome_meta import read_chrom_map, read_fasta_chrom_lengths
+                actual = {}
+                inputs = cfg["input"]
                 check_panel(Path(cfg.get("panel_dir", out)), cfg["prefix"],
-                            cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"])
+                            cfg["structure"]["pca_num_pcs"], cfg["models"]["ldblockshow"],
+                            chrom_map=read_chrom_map(inputs["chrom_map"]), contigs=actual,
+                            lengths=read_fasta_chrom_lengths(inputs["ref_fasta"], inputs["chrom_map"]))
+                if actual != cfg["panel_contigs"]:
+                    raise ValueError("VCF chromosome names differ from the initialized panel")
         cmd = [cfg["runtime"]["snakemake_bin"], "-s", str(ROOT / "workflow/step.smk"),
                "selected_step", "--scheduler", "greedy", "--config", "step=s" + step]
         if args.local is not None:

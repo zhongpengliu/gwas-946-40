@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from workflow.gapit import collect_audits, summary as gapit_summary
-from workflow.models import VERSION, REVIEW_SOURCES, V46_SOURCES, V48_SOURCES, V49_SOURCES, scan_qc_path, analysis_tag, validate_models
+from workflow.models import hub_diagnostics, REVIEW_SOURCES, V46_SOURCES, V48_SOURCES, V49_SOURCES, scan_qc_path, analysis_tag, validate_models
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 from workflow.scripts.stage12.delivery import (
@@ -106,7 +106,9 @@ class Batch:
         self.preflight = preflight
         self.summaries = {}
         self.fast3_regions = {}
+        from workflow.genome_meta import read_chrom_map
         self.cfg = cfg
+        self.chrom_map = read_chrom_map(cfg.get("input", {}).get("chrom_map"))
         self.out = run/"output"
         self.tag = analysis_tag(cfg)
         self.panel = Path(cfg.get("panel_dir", self.out))
@@ -212,9 +214,7 @@ class Batch:
                                  SuSiE_Solver=manifest.get("susie_solver", "original"),
                                  SuSiE_Boundary_Ties=sum(len(w.get("boundary_ties", [])) for w in fine),
                                  REMMAX=manifest["remmax_variance_fit"],
-                                 REMMAX_Hub_Warn="Yes" if manifest.get("remmax_hub_warning") else "No",
-                                 REMMAX_Top_Hub=manifest.get("remmax_top_hub_snp") or "-",
-                                 REMMAX_Top_Hub_Share=manifest.get("remmax_top_hub_share", 0.0),
+                                 **hub_diagnostics(manifest),
                                  BLUP=manifest["blup_variance_fit"],
                                  RicePilaf_Ties=(len(manifest.get("ricepilaf_boundary_ties", [])) if self.cfg["models"].get("ricepilaf", True) else "DISABLED"))
         if "gapit" in required:

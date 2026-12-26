@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sys
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -57,12 +58,36 @@ def ortholog_rows(nipponbare, references, missing):
         yield (missing if group is None else group, gene, *relatives[group])
 
 
-def interval_summary(interval, args):
+def reference_genes(database, chrom, start, stop):
+    """Independently query RicePilaf's read-only GFF database using inclusive overlaps."""
+    if not 1 <= start <= stop:
+        raise ValueError(f"Invalid RicePilaf coordinates: {chrom}:{start}-{stop}")
+    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        query = "SELECT id FROM features WHERE seqid=? AND featuretype='gene'"
+        if not db.execute(query + " LIMIT 1", (chrom,)).fetchone():
+            raise ValueError(f"Missing chromosome in RicePilaf annotation: {chrom}")
+        genes = db.execute(query + " AND start<=? AND end>=?", (chrom, stop, start))
+        return {row[0] for row in genes}
+    finally:
+        db.close()
+
+
+def check_genes(expected, observed, interval):
+    seen = set(observed)
+    if len(observed) != len(seen) or expected != seen:
+        raise ValueError(f"RicePilaf gene mismatch in {interval}: expected {len(expected)}, "
+                         f"received {len(observed)}, missing {len(expected - seen)}, extra {len(seen - expected)}")
+
+
+def interval_summary(interval, args, expected):
     """Retain the four original RicePilaf scores and the native join checks."""
     from callbacks.lift_over.util import get_genes_in_Nb, get_genes_in_other_ref, other_ref_genomes
     from callbacks.summary import util
 
     nipponbare, genes = get_genes_in_Nb(interval)
+    check_genes(expected, nipponbare["Name"].tolist(), interval)
+    check_genes(expected, genes, interval)
     others = (get_genes_in_other_ref(ref, interval) for ref in other_ref_genomes if ref != "Nipponbare")
     rows = ortholog_rows(nipponbare, others, util.NULL_PLACEHOLDER)
     lift = util.get_liftover_summary(rows)
@@ -84,9 +109,13 @@ def score_interval(r, *, args, by_dir):
     out_tsv = by_dir / f"{name}.tsv"
     if is_error(get_genomic_intervals_from_input(interval)):
         raise ValueError(f"Invalid RicePilaf interval {interval}")
-    df = interval_summary(interval, args)
-    if df["Gene"].isna().any() or df["Gene"].duplicated().any():
-        raise ValueError(f"Missing or duplicate RicePilaf gene in {interval}")
+    db = Path("static/app_data/annotations/Nb/IRGSPMSU.gff.db")
+    expected = reference_genes(db, chrom_to_nb(r["chrom"]), int(r["start"]), int(r["end"]))
+    if not expected:
+        save_rows(out_tsv, ["Gene", "combined_score"], [])
+        return [], [], (name, qid, interval, 0, 0, 0, "NO_REFERENCE_GENES")
+    df = interval_summary(interval, args, expected)
+    check_genes(expected, df["Gene"].tolist(), interval)
     scores = df.drop(columns=["Gene"]).apply(pd.to_numeric, errors="coerce").fillna(0)
     df["combined_score"] = scores.sum(axis=1)
     if not df["combined_score"].map(math.isfinite).all():
@@ -102,7 +131,8 @@ def score_interval(r, *, args, by_dir):
         if len(ranked) > cutoff and ranked[cutoff - 1][-1] == ranked[cutoff][-1]:
             ties += [(*row, cutoff, "Yes" if row[3] <= cutoff else "No")
                      for row in ranked if row[-1] == ranked[cutoff][-1]]
-    return ranked[:args.top_n], ties
+    top = ranked[:args.top_n]
+    return top, ties, (name, qid, interval, len(expected), len(ranked), len(top), "SCORED")
 
 
 def save_rows(path, header, rows):
@@ -129,12 +159,9 @@ def main():
     if args.workers < 1 or not 1 <= args.evidence_top_n <= args.top_n:
         ap.error("Require positive workers and 1 <= evidence-top-n <= top-n")
     out_dir = Path(args.out_dir).resolve()
-    by_dir = out_dir / "by_interval"
-    top_out = out_dir / "ricepilaf_top_genes.tsv"
-    tie_out = out_dir / "ricepilaf_boundary_ties.tsv"
-    done = out_dir / "ricepilaf.done"
-    if any(p.exists() for p in (top_out, tie_out, done)) or (by_dir.exists() and any(by_dir.iterdir())):
+    if out_dir.exists() or out_dir.is_symlink():
         raise FileExistsError(f"RicePilaf results already exist: {out_dir}")
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
     with open(args.windows_tsv, newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream, delimiter="\t")
         if not {"name", "QTL_ID", "chrom", "start", "end"} <= set(reader.fieldnames or []):
@@ -144,23 +171,30 @@ def main():
     if len(set(names)) != len(names) or any(not name or name in (".", "..") or
                                             Path(name).name != name for name in names):
         raise ValueError("Duplicate or invalid RicePilaf window name")
-    by_dir.mkdir(parents=True, exist_ok=True)
-    top, ties = [], []
-    if rows:
-        workers = min(args.workers, len(rows))
-        score = partial(score_interval, args=args, by_dir=by_dir)
-        install = Path(args.install_dir).resolve()
-        print(f"[Stage10 RicePilaf] {len(rows)} windows, {workers} independent processes")
-        with tempfile.TemporaryDirectory(dir=out_dir) as cache:
+    top, ties, qc = [], [], []
+    # Publish only a complete directory. A failed worker leaves no partial input for Stage 11.
+    with tempfile.TemporaryDirectory(dir=out_dir.parent) as work:
+        result = Path(work)/"result"
+        by_dir = result/"by_interval"
+        by_dir.mkdir(parents=True)
+        if rows:
+            workers = min(args.workers, len(rows))
+            score = partial(score_interval, args=args, by_dir=by_dir)
+            install = Path(args.install_dir).resolve()
+            print(f"[Stage10 RicePilaf] {len(rows)} windows, {workers} independent processes")
             with ProcessPoolExecutor(max_workers=workers, initializer=prepare_worker,
-                                     initargs=(install, cache)) as pool:
-                for selected, boundary in pool.map(score, rows):
+                                     initargs=(install, work)) as pool:
+                for selected, boundary, audit in pool.map(score, rows):
                     top.extend(selected)
                     ties.extend(boundary)
-    header = ["name", "QTL_ID", "interval", "rank", "Gene", "combined_score"]
-    save_rows(top_out, header, top)
-    save_rows(tie_out, header + ["Cutoff", "Selected"], ties)
-    done.write_text(f"RicePilaf finished {len(rows)} windows.\n", encoding="utf-8")
+                    qc.append(audit)
+        header = ["name", "QTL_ID", "interval", "rank", "Gene", "combined_score"]
+        save_rows(result/"ricepilaf_top_genes.tsv", header, top)
+        save_rows(result/"ricepilaf_boundary_ties.tsv", header + ["Cutoff", "Selected"], ties)
+        save_rows(result/"ricepilaf_window_qc.tsv",
+                  ["name", "QTL_ID", "interval", "Reference_Genes", "Scored_Genes", "Top_Genes", "Status"], qc)
+        (result/"ricepilaf.done").write_text(f"RicePilaf finished {len(rows)} windows.\n", encoding="utf-8")
+        result.rename(out_dir)
     print(f"[Stage10 RicePilaf] completed {len(rows)} windows, {len(ties)} rows at tied cutoffs.")
 
 

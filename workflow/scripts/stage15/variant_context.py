@@ -1,4 +1,4 @@
-from workflow.genome_meta import canonical_gene_id
+from workflow.genome_meta import canonical_gene_id, parse_rice_chrom
 """Keep positional annotations for plots separate from the Tier 1/2 counts used by Stage11."""
 from collections import defaultdict
 import re
@@ -9,14 +9,17 @@ from .genome import LENGTH
 
 class Coverage:
     """All coordinates exposed to figures are one-based, inclusive."""
-    def __init__(self, bed):
+    def __init__(self, bed, chrom_map=None):
         self.ranges = defaultdict(list)
         spans = []
         for line in bed.read_text().splitlines():
             if not line.strip() or line.startswith("#"):
                 continue
             c, start, stop = line.split()[:3]
-            spans.append((int(c.lower().removeprefix("chr")), int(start)+1, int(stop)))
+            number = parse_rice_chrom(c, chrom_map)
+            if number is None:
+                raise ValueError(f"Unknown chromosome in Stage08 BED: {c}")
+            spans.append((number, int(start)+1, int(stop)))
         for c, left, right in sorted(spans):
             group = self.ranges[c]
             if not 1 <= left <= right:
@@ -49,9 +52,11 @@ def consequences(c, bp, sid, ref, alt, info):
                    Change=fields[10] or fields[9] or "-")
 
 
-def parse_site(line, panel):
+def parse_site(line, panel, chrom_map=None):
     chrom, pos, sid, ref, alt, _, _, info = line.rstrip().split("\t",8)[:8]
-    c = int(chrom.lower().removeprefix("chr"))
+    c = parse_rice_chrom(chrom, chrom_map)
+    if c is None:
+        raise ValueError(f"Unknown SnpEff chromosome: {chrom}")
     i = panel.index(sid,c,pos)
     if {ref,alt} != {panel.a1[i],panel.a2[i]}:
         raise ValueError(f"SnpEff alleles disagree with BIM: {sid}")
@@ -62,7 +67,8 @@ class VariantContext:
     def __init__(self, batch, trait, expected, panel):
         base = batch.base(trait)
         self.panel = panel
-        self.scored = Coverage(base/"Stage08_Consensus/tier12_all.bed")
+        self.chrom_map = getattr(batch, "chrom_map", None)
+        self.scored = Coverage(base/"Stage08_Consensus/tier12_all.bed", self.chrom_map)
         self.index = batch.out/"Stage10_SnpEff_DB/panel" if batch.cfg["pipeline_version"] in V46_SOURCES else None
         self.source = "PANEL" if self.index else "TIER12"
         self.by_gene = defaultdict(list)
@@ -72,7 +78,7 @@ class VariantContext:
             for line in stream:
                 if line.startswith("#"):
                     continue
-                _, records = parse_site(line,panel)
+                _, records = parse_site(line, panel, self.chrom_map)
                 for row in records:
                     gene, sid = row["Gene_ID"], row["SNP"]
                     self.by_gene[gene].append(row)
@@ -94,10 +100,10 @@ class VariantContext:
         records = defaultdict(list)
         seen = []
         with pysam.TabixFile(str(path)) as archive:
-            if len(archive.contigs) != 1 or int(archive.contigs[0].lower().removeprefix("chr")) != chrom:
+            if len(archive.contigs) != 1 or parse_rice_chrom(archive.contigs[0], self.chrom_map) != chrom:
                 raise ValueError(f"Wrong chromosome in {path}")
             for line in archive.fetch(archive.contigs[0],left-1,right):
-                i, changes = parse_site(line,self.panel)
+                i, changes = parse_site(line, self.panel, self.chrom_map)
                 seen.append(i)
                 for row in changes:
                     records[row["Gene_ID"]].append(row)

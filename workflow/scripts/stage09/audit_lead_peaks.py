@@ -15,6 +15,11 @@ from pathlib import Path
 
 import numpy as np
 
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import vcf_chrom
+
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from vcf_depth import has_format_dp, parse_depth
@@ -121,6 +126,7 @@ def primary_results(path, targets):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--config", type=Path)
     for name in ("master-qtl", "raw-vcf", "clean-fam", "pheno-tsv", "sif", "kin", "q-gemma",
                  "gwas-gemma", "out-depth", "out-cc"):
         p.add_argument("--" + name, required=True)
@@ -129,6 +135,7 @@ def main():
     p.add_argument("--container", choices=("singularity","apptainer"), default="singularity")
     p.add_argument("--workers", type=int, default=1)
     args = p.parse_args()
+    args.cfg = yaml.safe_load(args.config.read_text()) if args.config else {}
     if args.workers < 1:
         p.error("workers must be positive")
     prefix = [args.container, "exec", "-B", args.bind, args.sif]
@@ -164,7 +171,7 @@ def main():
 
     def audit(row):
         snp, bp = row["Rep_SNP"], row["Rep_BP"]
-        ch = snp.split("__")[0] if "__" in snp else f"Chr{row['CHR']}"
+        ch = vcf_chrom(args.cfg, row["CHR"], "keep")
         ref, alt, x, dps = query_lead(prefix, args.raw_vcf, snp, ch, bp, iids, has_dp)
         depth_status = ("FORMAT_DP_ABSENT" if not has_dp else "NO_OBSERVED_DP" if not dps
                         else "PARTIAL_DP" if len(dps) < len(x) else "OK")

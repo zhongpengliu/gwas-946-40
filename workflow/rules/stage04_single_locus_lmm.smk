@@ -160,6 +160,11 @@ rule s04_gemma_trait:
         """
 
 
+# Only the rMVP import needs canonical chromosome labels. Preserve marker IDs and panel files.
+S04_RENAME = "".join(f"{name}\tChr{number}\n"
+                     for number, name in config.get("panel_contigs", {}).get("clean", {}).items()
+                     if name != f"Chr{number}")
+
 rule s04_rmvp_prepare:
     input:
         impl = f"{SCRIPTS}/stage04/prepare_rmvp.R",
@@ -175,6 +180,7 @@ rule s04_rmvp_prepare:
         geno_ind = f"{S04_OUT}/rmvp_mlm/mvp.geno.ind",
     params:
         traits_csv = ",".join(GWAS_TRAITS),
+        rename = S04_RENAME,
     log:
         f"{LOG_DIR}/stage04/s04_rmvp_prepare.log",
     benchmark:
@@ -187,7 +193,13 @@ rule s04_rmvp_prepare:
         r"""
         set -euo pipefail
         export OMP_NUM_THREADS={threads} OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-        {SING} bcftools view --threads "$(({threads} - 1))" -O v -o {S04_OUT}/rmvp_mlm/clean_num.vcf {input.vcf_gz}
+        rename={params.rename:q}
+        operation=(view)
+        if [[ -n "$rename" ]]; then
+            printf '%s' "$rename" > {S04_OUT}/rmvp_mlm/chromosomes.tsv
+            operation=(annotate --rename-chrs {S04_OUT}/rmvp_mlm/chromosomes.tsv)
+        fi
+        {SING} bcftools "${{operation[@]}}" --threads "$(({threads} - 1))" -O v -o {S04_OUT}/rmvp_mlm/clean_num.vcf {input.vcf_gz:q}
         {SING} Rscript {input.impl:q} \
             {S04_OUT}/rmvp_mlm/clean_num.vcf {input.phe} \
             {input.q_rmvp} "{params.traits_csv}" {S04_OUT}/rmvp_mlm {SEED} {threads} > {log} 2>&1

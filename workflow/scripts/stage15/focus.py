@@ -160,7 +160,7 @@ def draw_regions(batch, atlas, ev, qtls, panel, scan, peaks, changes, dest):
     deep = qtls if "gene" in opts.plots else []
     windows = [(j.chrom, j.center-j.kb*1000-50_000, j.center+j.kb*1000+50_000) for j in targets]
     windows += [(int(q["CHR"]), int(q["Start"])-200_000, int(q["End"])+200_000) for q in deep]
-    models = gene_models(batch.cfg["input"]["ref_gff3"], windows) if windows else {}
+    models = gene_models(batch.cfg["input"]["ref_gff3"], windows, chrom_map=batch.chrom_map) if windows else {}
     if "locus" in opts.plots:
         root = dest/"05_Locus_DeepDive_Packs"/t
         rows = [locus_pack(job, i, batch, atlas, panel, scan, ev, models, changes, root)

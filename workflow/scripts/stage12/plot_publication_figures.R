@@ -71,7 +71,10 @@ if (figure %in% c("all", "1")) {
 }
 
 if (figure %in% c("all", "2")) {
+  dimensions <- as.integer(get_arg("--evidence-dimensions", "4"))
+  if (!dimensions %in% c(3L, 4L)) stop("Expected 3 or 4 evidence dimensions")
   genes <- fread(top_f)
+  if (any(!genes$Evidence_Dimensions_Met %in% 0:dimensions)) stop("Score outside configured evidence range")
   if (nrow(genes)) {
     genes[, Label := paste(QTL_ID, Gene_ID, sep = " | ")]
     genes[!is.na(Known_Symbol) & Known_Symbol != "-", Label := paste(Label, Known_Symbol)]
@@ -82,11 +85,11 @@ if (figure %in% c("all", "2")) {
         geom_point(data = part[!is.na(Max_PIP)], aes(size = Max_PIP), alpha = 0.9) +
         geom_point(data = part[is.na(Max_PIP)], shape = 4, size = 2) +
         scale_size_continuous(range = c(2, 6), limits = c(0, 1)) +
-        scale_x_continuous(breaks = 0:4, limits = c(-0.1, 4.1)) +
+        scale_x_continuous(breaks = 0:dimensions, limits = c(-0.1, dimensions + 0.1)) +
         scale_color_gradient(low = "#24679A", high = "#AA4B22") +
         labs(title = title_for("Fig 2. Candidate gene evidence"),
              subtitle = "A cross indicates missing PIP. Gray indicates missing MAGMA P.",
-             x = "Evidence dimensions supported", y = NULL, size = "Max PIP", color = "-log10(MAGMA P)") +
+             x = sprintf("Evidence dimensions supported (out of %d)", dimensions), y = NULL, size = "Max PIP", color = "-log10(MAGMA P)") +
         theme_bw(base_size = 10)
     })
   } else {

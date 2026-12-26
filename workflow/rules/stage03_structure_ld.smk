@@ -226,6 +226,8 @@ rule s03_global_ldblock:
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
     output:
         done = f"{S03_BLK}/global_ldblock.done",
+    params:
+        chrom = vcf_chrom(config, 1),
     log:
         f"{LOG_DIR}/stage03/s03_global_ldblock.log",
     benchmark:
@@ -238,7 +240,7 @@ rule s03_global_ldblock:
         r"""
         set -euo pipefail
         mkdir -p {S03_BLK} $(dirname {log})
-        {HOST_PY} {input.impl:q} --vcf {input.vcf_gz:q} --region Chr1:300000-350000 \
+        {HOST_PY} {input.impl:q} --vcf {input.vcf_gz:q} --region {params.chrom}:300000-350000 \
             --prefix {S03_BLK}/Chr1_300k_350k --done {output.done:q} \
             --command {SING} LDBlockShow > {log:q} 2>&1
         """

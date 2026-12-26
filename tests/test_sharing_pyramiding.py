@@ -34,8 +34,9 @@ class PyramidingTest(unittest.TestCase):
                 for t, s, bp in [("Length", "A", 10), ("Length", "B", 2000000),
                                  ("Mass", "A", 10), ("Angle", "A", 10)]]
         with TemporaryDirectory() as tmp:
-            root = Path(tmp)
             for selected in [loci, []]:
+                root = Path(tmp) / ("loci" if selected else "empty")
+                root.mkdir()
                 module.score_traits(selected, [], [], phenos, meta, genotypes,
                                     {"A": ("A", "A"), "B": ("B", "G")}, root,
                                     [("Length", "Length", 1), ("Mass", "Mass", 1), ("Angle", "Angle", -1)], workers=3)

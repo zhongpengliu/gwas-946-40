@@ -72,6 +72,7 @@ rule s09_susie_inf_finemap:
 rule s09_local_ldblock:
     input:
         impl = f"{SCRIPTS}/stage09/run_local_ldblock.py",
+        config_file = "config/config.yaml",
         plot = f"{SCRIPTS}/ld_plot.py",
         index = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
         windows = f"{T_S08}/tier12_windows.tsv",
@@ -97,7 +98,7 @@ rule s09_local_ldblock:
         mkdir -p {params.outdir} $(dirname {log})
         export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {HOST_PY} {input.impl:q} --threads {threads} \
-            --windows-tsv {input.windows} --vcf-gz {input.vcf_gz} \
+            --config {input.config_file:q} --windows-tsv {input.windows} --vcf-gz {input.vcf_gz} \
             --sif {SIF} --bind {BIND} --container {CONTAINER} --max-plots {params.max_plots} \
             --out-dir {params.outdir} --out-manifest {output.manifest} > {log} 2>&1
         """
@@ -107,6 +108,7 @@ rule s09_lead_depth_and_complete_case:
     input:
         master = f"{T_S08}/Master_QTL_Consensus.tsv",
         impl = f"{SCRIPTS}/stage09/audit_lead_peaks.py",
+        config_file = "config/config.yaml",
         depth_helper = f"{SCRIPTS}/vcf_depth.py",
         raw_vcf = f"{S01_OUT}/{PRE}.keep.vcf.gz",
         raw_tbi = f"{S01_OUT}/{PRE}.keep.vcf.gz.tbi",
@@ -134,7 +136,7 @@ rule s09_lead_depth_and_complete_case:
         mkdir -p $(dirname {output.depth}) $(dirname {log})
         export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
         {HOST_PY} {input.impl:q} --workers {threads} \
-            --master-qtl {input.master} --raw-vcf {input.raw_vcf} \
+            --config {input.config_file:q} --master-qtl {input.master} --raw-vcf {input.raw_vcf} \
             --clean-fam {input.fam} --pheno-tsv {input.phe} \
             --kin {input.kin} --q-gemma {input.q_gemma} --gwas-gemma {input.gwas_gemma} \
             --primary-trait {wildcards.trait} --sif {SIF} --bind {BIND} --container {CONTAINER} \

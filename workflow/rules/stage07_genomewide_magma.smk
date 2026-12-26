@@ -10,6 +10,7 @@ if M_SW.get("magma", True):
         input:
             bim = f"{S01_OUT}/{PRE}.final_clean.bim",
             gff3 = config["input"]["ref_gff3"],
+            cmap = config["input"]["chrom_map"],
         output:
             gene_loc = f"{S07_SHARED}/gene.loc",
             snp_loc = f"{S07_SHARED}/snp.loc",
@@ -29,7 +30,7 @@ if M_SW.get("magma", True):
             r"""
             set -euo pipefail
             mkdir -p {S07_SHARED} $(dirname {log})
-            {HOST_PY} {SCRIPTS}/stage07/parse_gff3_for_magma.py --gff3 {input.gff3} --out {output.gene_loc} > {log} 2>&1
+            {HOST_PY} {SCRIPTS}/stage07/parse_gff3_for_magma.py --gff3 {input.gff3:q} --chrom-map {input.cmap:q} --out {output.gene_loc} > {log} 2>&1
             awk '{{print $2"\t"$1"\t"$4}}' {input.bim} > {output.snp_loc}
             {SING} magma --annotate nonhuman window={params.up_kb},{params.down_kb} \
                 --snp-loc {output.snp_loc} --gene-loc {output.gene_loc} \

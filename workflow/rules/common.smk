@@ -4,6 +4,7 @@ import re
 import sys
 
 sys.path.insert(0, config["project_dir"])
+from workflow.genome_meta import vcf_chrom
 from workflow.models import SINGLE_LOCUS, MULTI_LOCUS, analysis_tag, scan_qc_path
 from workflow.scripts.stage02.align_curated_phenotypes import validate_traits
 

@@ -7,6 +7,7 @@ import subprocess
 from scipy import stats
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
 import csv
 import math
 import re
@@ -76,31 +77,27 @@ def _standardize_sample_meta(meta_df):
             df[cn_col] = df[en_col]
         elif cn_col not in df.columns:
             df[cn_col] = ""
-    df["亚种"] = [normalize_subspecies(v) for v in df["亚种"]]
+    df["亚种"] = [normalize_subspecies(v) for v in df["亚种"].fillna("")]
     return df
 
 
 def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, snp_col_map):
     """Calculate differentiation once for both the standalone tool and Stage 15."""
     meta_std = _standardize_sample_meta(meta_df)
-    subsp_map = meta_std.set_index("Taxa")["亚种"].to_dict()
-    by_grp = {}
-    for sid in geno_df.index:
-        g = subsp_map.get(sid, "")
-        if g and g.lower() not in ("admixed", "intermediate", "unknown", "unassigned", "na"):
-            by_grp.setdefault(g, []).append(sid)
-    if len(by_grp.get("Indica", ())) >= 20 and len(by_grp.get("Japonica", ())) >= 20:
-        grp_a, grp_b = "Indica", "Japonica"
-    else:
-        ranked_grps = sorted(((g, ids) for g, ids in by_grp.items() if len(ids) >= 20),
-                             key=lambda item: (-len(item[1]), item[0]))
-        if len(ranked_grps) >= 2:
-            grp_a, grp_b = ranked_grps[0][0], ranked_grps[1][0]
-        else:
-            grp_a, grp_b = "Indica", "Japonica"
-    ind_ids = by_grp.get(grp_a, [])
-    jap_ids = by_grp.get(grp_b, [])
-    is_ij = (grp_a, grp_b) == ("Indica", "Japonica")
+    indexed = meta_std.set_index("Taxa", verify_integrity=True).reindex(geno_df.index)
+    labels = indexed["亚种"].fillna("").str.strip()
+    missing = {"", "unknown", "unassigned", "na", "n/a", "nan", "-"}
+    grouping = "Subspecies"
+    if labels.str.lower().isin(missing).all() and "Subpop" in indexed:
+        grouping = "Subpop"
+        labels = indexed["Subpop"].fillna("").astype(str).str.strip()
+    by_group = {}
+    for sid, group in labels.items():
+        if group.lower() not in missing | {"admixed", "intermediate"}:
+            by_group.setdefault(group, []).append(sid)
+    names = sorted((k for k in by_group if len(by_group[k]) >= 20),
+                   key=lambda k: ({"Indica": 0, "Japonica": 1}.get(k, 2), -len(by_group[k]), k))
+    is_ij = grouping == "Subspecies" and names == ["Indica", "Japonica"]
 
     # Map (Trait, QTL_ID) -> known label / novel TierA label
     qtl_known_sym = {}
@@ -124,62 +121,69 @@ def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, sn
         if snp not in snp_col_map:
             continue
         col_name, al = snp_col_map[snp]
-        g_all = geno_df[col_name].dropna()
-        g_ind = geno_df.loc[ind_ids, col_name].dropna()
-        g_jap = geno_df.loc[jap_ids, col_name].dropna()
-        if len(g_ind) < 20 or len(g_jap) < 20:
+        # Compute each frequency once. Enforce the call-count minimum at each marker.
+        calls = geno_df[col_name]
+        observed = {}
+        for group in names:
+            typed = calls.loc[by_group[group]].dropna()
+            if len(typed) >= 20:
+                observed[group] = (len(typed), float(typed.mean()) / 2.0)
+        if len(observed) < 2:
             continue
-        f_all = float(g_all.mean()) / 2.0
-        f_ind = float(g_ind.mean()) / 2.0
-        f_jap = float(g_jap.mean()) / 2.0
-        dfreq = f_ind - f_jap
-        denom = (f_ind + f_jap) * (2.0 - f_ind - f_jap)
-        fst = ((f_ind - f_jap) ** 2) / denom if denom > 1e-9 else 0.0
-        fst = max(0.0, min(1.0, fst))
+        f_all = float(calls.mean()) / 2.0
+        for grp_a, grp_b in combinations(observed, 2):
+            n_a, f_ind = observed[grp_a]
+            n_b, f_jap = observed[grp_b]
+            dfreq = f_ind - f_jap
+            denom = (f_ind + f_jap) * (2.0 - f_ind - f_jap)
+            fst = ((f_ind - f_jap) ** 2) / denom if denom > 1e-9 else 0.0
+            fst = max(0.0, min(1.0, fst))
 
-        if abs(dfreq) >= 0.40 or fst >= 0.25:
-            cls = "Indica_Japonica_Divergent"
-        elif abs(dfreq) >= 0.20:
-            cls = "Moderate_Subpop_Shift"
-        elif min(f_ind, 1.0 - f_ind) >= 0.05 and min(f_jap, 1.0 - f_jap) >= 0.05:
-            cls = "Within_Subpop_Polymorphic"
-        else:
-            cls = "Rare_or_Subpop_Specific"
+            if abs(dfreq) >= 0.40 or fst >= 0.25:
+                cls = "Indica_Japonica_Divergent"
+            elif abs(dfreq) >= 0.20:
+                cls = "Moderate_Subpop_Shift"
+            elif min(f_ind, 1.0 - f_ind) >= 0.05 and min(f_jap, 1.0 - f_jap) >= 0.05:
+                cls = "Within_Subpop_Polymorphic"
+            else:
+                cls = "Rare_or_Subpop_Specific"
 
-        rec = {
-            "Trait": t,
-            "QTL_ID": qid,
-            "Evidence_Tier": q["Evidence_Tier"],
-            "CHR": q["CHR"],
-            "Rep_SNP": snp,
-            "Counted_Allele": al,
-            "Min_P": q["Min_P"],
-            "Freq_All": "{:.4f}".format(f_all),
-            "Wright_Fst": "{:.4f}".format(fst),
-            "Differentiation_Class": cls if is_ij or cls != "Indica_Japonica_Divergent" else "Subgroup_Divergent",
-            "Known_Gene_In_QTL": qtl_known_sym.get((t, qid), "-"),
-            "Novel_TierA_Gene": qtl_novel_gid.get((t, qid), "-"),
-            "_f_ind": f_ind,
-            "_f_jap": f_jap,
-            "_fst": fst,
-            "_group_a": grp_a,
-            "_group_b": grp_b,
-        }
-        if is_ij:
-            rec.update({
-                "Freq_Indica": "{:.4f}".format(f_ind),
-                "Freq_Japonica": "{:.4f}".format(f_jap),
-                "Delta_Ind_minus_Jap": "{:+.4f}".format(dfreq),
-            })
-        else:
-            rec.update({
-                "Group_A": grp_a,
-                "Group_B": grp_b,
-                "Freq_GroupA": "{:.4f}".format(f_ind),
-                "Freq_GroupB": "{:.4f}".format(f_jap),
-                "Delta_GroupA_minus_GroupB": "{:+.4f}".format(dfreq),
-            })
-        diff_rows.append(rec)
+            rec = {
+                "Trait": t,
+                "QTL_ID": qid,
+                "Evidence_Tier": q["Evidence_Tier"],
+                "CHR": q["CHR"],
+                "Rep_SNP": snp,
+                "Counted_Allele": al,
+                "Min_P": q["Min_P"],
+                "Freq_All": "{:.4f}".format(f_all),
+                "Wright_Fst": "{:.4f}".format(fst),
+                "Differentiation_Class": cls if is_ij or cls != "Indica_Japonica_Divergent" else "Subgroup_Divergent",
+                "Known_Gene_In_QTL": qtl_known_sym.get((t, qid), "-"),
+                "Novel_TierA_Gene": qtl_novel_gid.get((t, qid), "-"),
+                "_f_ind": f_ind,
+                "_f_jap": f_jap,
+                "_fst": fst,
+                "_group_a": grp_a,
+                "_group_b": grp_b,
+                "Grouping": grouping, "N_A": n_a, "N_B": n_b,
+                "_total_a": len(by_group[grp_a]), "_total_b": len(by_group[grp_b]),
+            }
+            if is_ij:
+                rec.update({
+                    "Freq_Indica": "{:.4f}".format(f_ind),
+                    "Freq_Japonica": "{:.4f}".format(f_jap),
+                    "Delta_Ind_minus_Jap": "{:+.4f}".format(dfreq),
+                })
+            else:
+                rec.update({
+                    "Group_A": grp_a,
+                    "Group_B": grp_b,
+                    "Freq_GroupA": "{:.4f}".format(f_ind),
+                    "Freq_GroupB": "{:.4f}".format(f_jap),
+                    "Delta_GroupA_minus_GroupB": "{:+.4f}".format(dfreq),
+                })
+            diff_rows.append(rec)
 
     diff_rows.sort(key=lambda x: (-x["_fst"], x["Trait"]))
     if is_ij:
@@ -195,7 +199,21 @@ def allele_frequencies(tier12_qtls, novel_rows, known_hits, meta_df, geno_df, sn
             "Delta_GroupA_minus_GroupB", "Wright_Fst",
             "Differentiation_Class", "Known_Gene_In_QTL", "Novel_TierA_Gene"
         ]
-    return cols_diff, diff_rows, ind_ids, jap_ids
+    cols_diff += ["Grouping", "N_A", "N_B"]
+    first, second = (names + [None, None])[:2]
+    return cols_diff, diff_rows, by_group.get(first, []), by_group.get(second, [])
+
+
+def frequency_panels(rows):
+    """One frequency scatter per actual pair. User labels never become filenames."""
+    pairs = {}
+    for row in rows:
+        pairs.setdefault((row["_group_a"], row["_group_b"]), []).append(row)
+    if not pairs:
+        yield "Subgroup_Allele_Frequency", []
+    for i, pair in enumerate(sorted(pairs), 1):
+        stem = "Indica_Japonica_Allele_Frequency" if pair == ("Indica", "Japonica") else f"Subgroup_Allele_Frequency_{i:02d}"
+        yield stem, pairs[pair]
 
 
 class ScorePanel(NamedTuple):
@@ -207,7 +225,7 @@ class ScorePanel(NamedTuple):
     n_loci: int
 
 
-def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targets, seed, workers, trait_order=None):
+def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targets, seed, workers, trait_order=None, *, declared=None):
     """Shared full-panel selection and five-fold direction/slope evaluation, without plotting."""
     # Each requested trait has its own direction and panel of eligible loci.
     phe_idx = phe_df.set_index("Taxa")
@@ -375,6 +393,8 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
         panels[t] = ScorePanel(df_p, slope, intercept, r_val, cv_r2, n_used_loci)
 
         # Top 20 elite accessions for this trait (excluding accessions with <70% called loci)
+        if declared is not None and t not in declared:
+            continue
         df_top = pd.DataFrame({
             "Taxa": geno_df.index,
             "品种名": score_columns["品种名"],
@@ -407,7 +427,8 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
 
     # Composite multi-trait elite ratio across selected traits (averaged over non-missing traits)
     pyramiding_scores = pd.DataFrame(score_columns, index=geno_df.index)
-    ratio_cols = [c for c in pyramiding_scores.columns if "_EliteN(/" in c]
+    ratio_cols = [c for c in pyramiding_scores.columns if "_EliteN(/" in c
+                  and (declared is None or c.split("_EliteN(/")[0] in declared)]
     comp_sum = np.zeros(len(pyramiding_scores), dtype=float)
     comp_cnt = np.zeros(len(pyramiding_scores), dtype=float)
     for rc in ratio_cols:
@@ -421,7 +442,8 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
     pyramiding_scores["Composite_Elite_Index"] = np.where(
         comp_cnt > 0, np.round(comp_sum / np.maximum(comp_cnt, 1.0), 4), np.nan
     )
-    pyramiding_scores = pyramiding_scores.sort_values("Composite_Elite_Index", ascending=False)
+    if ratio_cols:
+        pyramiding_scores = pyramiding_scores.sort_values("Composite_Elite_Index", ascending=False, kind="stable")
     pyramiding_scores.index.name = "Taxa"
     cols_tp = [
         "Breeding_Trait", "Target_Direction", "Rank", "Taxa", "品种名", "亚种", "Z编号",
@@ -430,21 +452,12 @@ def score_tables(tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targe
     return pyramiding_scores, cols_tp, top_parents_rows, cv_audit_rows, panels
 
 
-def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, snp_col_map,
-                 out_m4, breed_targets, seed=2026, workers=1):
-    """Compare Indica and Japonica, then score user-specified trait directions."""
-    cols_diff, diff_rows, ind_ids, jap_ids = allele_frequencies(
-        tier12_qtls, novel_rows, known_hits, meta_df, geno_df, snp_col_map)
-    with (out_m4 / "Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv").open("w", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=cols_diff, delimiter="\t")
-        w.writeheader()
-        for r in diff_rows:
-            w.writerow({k: r[k] for k in cols_diff})
-
-    # Plot Indica vs Japonica Allele Frequency Scatter
+def plot_pair(diff_rows, out_m4, stem):
+    a, b = (diff_rows[0]["_group_a"], diff_rows[0]["_group_b"]) if diff_rows else ("Group A", "Group B")
     fig, ax = plt.subplots(figsize=(7.8, 7.2), dpi=300)
     cmap_cls = {
-        "Indica_Japonica_Divergent": ("#C62828", "Indica-Japonica Divergent (Fst>=0.25 or |df|>=0.4)"),
+        "Indica_Japonica_Divergent": ("#C62828", "Divergent (Fst>=0.25 or |df|>=0.4)"),
+        "Subgroup_Divergent": ("#C62828", "Divergent (Fst>=0.25 or |df|>=0.4)"),
         "Moderate_Subpop_Shift": ("#FB8C00", "Moderate Subspecies Shift (0.2<=|df|<0.4)"),
         "Within_Subpop_Polymorphic": ("#1565C0", "Within-Subpop Polymorphic (both MAF>=5%)"),
         "Rare_or_Subpop_Specific": ("#78909C", "Rare / Subspecies-Specific"),
@@ -469,17 +482,34 @@ def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, 
                         arrowprops=dict(arrowstyle="-", color="#455A64", lw=0.6))
     ax.set_xlim(-0.03, 1.03)
     ax.set_ylim(-0.03, 1.03)
-    ax.set_xlabel("Allele Frequency in Indica (n = {})".format(len(ind_ids)), fontsize=10.5, fontweight="bold")
-    ax.set_ylabel("Allele Frequency in Japonica (n = {})".format(len(jap_ids)), fontsize=10.5, fontweight="bold")
-    ax.set_title("Subspecies Differentiation of {} Tier 1/2 QTL Lead Alleles (Indica vs. Japonica)".format(len(diff_rows)), fontsize=11.5, fontweight="bold", pad=10)
+    ax.set_xlabel(f"Allele frequency in {a}", fontsize=10.5, fontweight="bold")
+    ax.set_ylabel(f"Allele frequency in {b}", fontsize=10.5, fontweight="bold")
+    ax.set_title("Differentiation of {} Tier 1/2 QTL lead alleles".format(len(diff_rows)), fontsize=11.5, fontweight="bold", pad=10)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     if diff_rows:
         ax.legend(loc="lower right", fontsize=7.6, frameon=True, facecolor="white")
     plt.tight_layout()
-    fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.png"), dpi=300)
-    fig.savefig(str(out_m4 / "Fig_Indica_Japonica_Allele_Freq_Scatter.pdf"))
+    fig.savefig(str(out_m4 / f"Fig_{stem}.png"), dpi=300)
+    fig.savefig(str(out_m4 / f"Fig_{stem}.pdf"))
     plt.close(fig)
+
+
+def score_traits(tier12_qtls, novel_rows, known_hits, phe_df, meta_df, geno_df, snp_col_map,
+                 out_m4, breed_targets, seed=2026, workers=1):
+    """Compare all eligible groups, then score user-specified trait directions."""
+    cols_diff, diff_rows, _, _ = allele_frequencies(
+        tier12_qtls, novel_rows, known_hits, meta_df, geno_df, snp_col_map)
+    file = ("Subpop_Allele_Differentiation_Indica_vs_Japonica.tsv" if "Freq_Indica" in cols_diff
+            else "Subpop_Allele_Differentiation.tsv")
+    with (out_m4 / file).open("x", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols_diff, delimiter="\t")
+        w.writeheader()
+        for r in diff_rows:
+            w.writerow({k: r[k] for k in cols_diff})
+
+    for stem, rows in frequency_panels(diff_rows):
+        plot_pair(rows, out_m4, stem)
 
     pyramiding_scores, cols_tp, top_parents_rows, cv_audit_rows, panels = score_tables(
         tier12_qtls, phe_df, meta_df, geno_df, snp_col_map, breed_targets, seed, workers)

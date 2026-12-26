@@ -11,6 +11,7 @@ import unittest
 import openpyxl
 import yaml
 
+from reference_fixture import empty_ricepilaf
 from workflow.scripts.downstream import integrate_known_genes_and_candidates as integration
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +64,7 @@ class TestDelivery(unittest.TestCase):
             dict(window="w2", status="NOT_CONVERGED", converged=False)]))
         (d / "pip").write_text("window\tQTL_ID\tCHR\tPOS\tPIP\tcs_id\tconverged\n"
                                "w1\ta\t1\t198\t0.00134256\tCS1\tYes\nw2\tb\t1\t198\t0.9\tCS1\tYes\n")
-        (d / "ricepilaf_top_genes.tsv").write_text("name\tQTL_ID\trank\tGene\tcombined_score\n")
+        empty_ricepilaf(d, d/"windows")
         self.call("stage11/gene_triangulation.py", "--config", self.cfg, "--windows-tsv", "windows",
                   "--gff3", "genes", "--susie-pips", "pip", "--magma-fdr", "empty",
                   "--ann-vcf", "empty", "--gwas-mlm", "empty", "--ricepilaf-dir", ".",
@@ -132,7 +133,7 @@ class TestDelivery(unittest.TestCase):
             f"Chr1\t.\tgene\t{i}\t{i+10}\t.\t+\t.\tID=G{i}\n" for i in (10, 30, 50)))
         (d / "susie_summary.json").write_text('[{"window":"w","status":"NO_DATA"}]')
         (d / "pip").write_text("window\tQTL_ID\tPIP\n")
-        (d / "ricepilaf_top_genes.tsv").write_text("name\tQTL_ID\trank\tGene\tcombined_score\n")
+        empty_ricepilaf(d, d/"windows")
         (d / "ann").write_text("".join(
             f"Chr1\t{i}\ts{i}\tA\tT\t.\t.\tANN=T|missense|MODERATE|g|G{gene}\n"
             for i, gene in [(10,10), (30,30), (50,50), (51,50)]))
@@ -370,7 +371,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["remmax_variance_fit"], "NOT_CONVERGED")
             self.assertEqual(mf["blup_variance_fit"], "CONVERGED")
             self.assertEqual(mf["fast3_fit_notes"], ["GAMMA_ITERATION_LIMIT", "GAMMA_CV_NONFINITE"])
-            self.assertEqual(mf["pipeline_version"], "4.9.0")
+            self.assertEqual(mf["pipeline_version"], "4.9.1")
             self.assertEqual(mf["fast3_result"], "NO_QTN")
             self.assertEqual(mf["single_locus_qc"]["gemma_lmm"]["N_Invalid"], 5)
             self.assertEqual(mf["n_top_genes"], 1)
@@ -389,7 +390,7 @@ class TestDelivery(unittest.TestCase):
             self.assertEqual(mf["qc_metrics"]["random_seed"], 2026)
             for value in ("90%", "MAGMA 使用 gemma_lmm", "批次随机种子为 `77`", "面板随机种子为 `2026`"):
                 self.assertIn(value, report.read_text())
-            self.assertIn("v4.9.0", report.read_text())
+            self.assertIn("v4.9.1", report.read_text())
             self.assertIn("计划性状数为 2", report.read_text())
             self.assertNotIn("MAF >= 0.05", report.read_text())
             self.assertNotIn("bpea", mf["enabled_models"])

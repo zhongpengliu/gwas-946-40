@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from reference_fixture import indexed_site
 from gwas import ROOT, initialize, select_traits, execute
 from workflow.scripts.stage10.run_ricepilaf_summary import chrom_to_nb
 from workflow.scripts.stage11.compare_candidates import shared_mask, write_pairs
@@ -35,7 +36,7 @@ class GeneralTests(unittest.TestCase):
         cfg["prefix"] = prefix
         cfg["runtime"]["host_python"] = sys.executable
         cfg["runtime"]["snakemake_bin"] = shutil.which("snakemake") or "snakemake"
-        site.write_text(yaml.safe_dump(cfg))
+        site.write_text(yaml.safe_dump(indexed_site(cfg, self.root)))
         args = argparse.Namespace(site=site, table=self.table, traits=selected, study_size=total, study_plan=plan,
                                   panel=panel, bpea=bpea, heritability=None,
                                   vcf=None if panel else self.root / "raw.vcf.gz",

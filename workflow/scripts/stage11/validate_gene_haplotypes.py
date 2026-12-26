@@ -17,6 +17,7 @@ from scipy import stats
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import parse_rice_chrom, read_chrom_map, vcf_chrom
 from workflow.tables import source_labels, table
 from workflow.scripts.stage11 import missingness as review
 from workflow.scripts.vcf_depth import interval_depth
@@ -210,6 +211,7 @@ def main():
         raise ValueError("Expected one finite kinship row and column per FAM sample")
 
     # Targets: Every selected non-TE candidate per QTL + configured anchor genes
+    chrom_map = read_chrom_map(cfg.get("input", {}).get("chrom_map"))
     targets = []
     seen_g = set()
     seen_pairs = set()
@@ -224,13 +226,14 @@ def main():
             lo_p = max(1, st_g - down_bp) if strand == "-" else max(1, st_g - up_bp)
             hi_p = en_g + up_bp if strand == "-" else en_g + down_bp
             targets.append({"QTL_ID": r["QTL_ID"], "Gene_ID": r["Gene_ID"], "Symbol": r["Known_Symbol"],
-                            "Chrom": f"Chr{r['CHR']}", "Start": st_g, "End": en_g,
+                            "Chrom": vcf_chrom(cfg, r["CHR"], "keep"), "Start": st_g, "End": en_g,
                             "Prom_Start": lo_p, "Prom_End": hi_p})
             seen_g.add(r["Gene_ID"])
     for anc in (cfg.get("finemapping", {}).get("conditional_anchors", []) or []):
         if anc["gene_id"] not in seen_g:
             targets.append({"QTL_ID": f"Anchor_{anc['name']}", "Gene_ID": anc["gene_id"], "Symbol": anc["name"],
-                            "Chrom": anc["chrom"], "Start": int(anc["start"]), "End": int(anc["end"]),
+                            "Chrom": vcf_chrom(cfg, parse_rice_chrom(anc["chrom"], chrom_map), "keep"),
+                            "Start": int(anc["start"]), "End": int(anc["end"]),
                             "Prom_Start": max(1, int(anc["start"]) - up_bp), "Prom_End": int(anc["end"]) + down_bp})
 
     strat_lines = ["QTL_ID\tGene_ID\tSymbol\tSubpop_Stratum\tHap_Group\tN\tMean_Trait\tSD_Trait\tTrait_Name\n"]
@@ -421,10 +424,10 @@ def main():
         def get_peak(qtl):
             r = leads[qtl]
             chrom, bp, marker = r["CHR"], r["Rep_BP"], r["Rep_SNP"]
-            # Duplicate positions cannot be safely resolved by position alone.
-            if marker != f"Chr{chrom}__{bp}":
-                return marker, None
-            calls, _, sites = region_calls(prefix, args.raw_vcf, f"Chr{chrom}:{bp}-{bp}", fam_iids, has_dp)
+            # Require one exact VCF identifier even when two variants share a position.
+            name = vcf_chrom(cfg, chrom, "keep")
+            calls, _, sites = region_calls(prefix, args.raw_vcf, f"{name}:{bp}-{bp}", fam_iids, has_dp,
+                                            expected_id=marker)
             if sites != 1:
                 return marker, None
             dosage = {"0": 0, "H": 1, "2": 2, ".": np.nan}

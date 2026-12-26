@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from reference_fixture import empty_ricepilaf, indexed_site
 from gwas import ROOT, execute, initialize
 from workflow.models import VERSION, V48_SOURCES, remmax_audit_summary, validate_models
 from workflow.scripts.stage13.combine import shared_settings
@@ -32,6 +33,7 @@ class V481FixesTest(unittest.TestCase):
 
     def _make_site_cfg(self, extra_models=None):
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+        indexed_site(cfg, self.root)
         cfg["models"].update(extra_models or {})
         cfg["runtime"]["host_python"] = sys.executable
         cfg["runtime"]["plot_python"] = sys.executable
@@ -41,7 +43,7 @@ class V481FixesTest(unittest.TestCase):
         return cfg
 
     def test_v481_models_accept_v480_archives(self):
-        self.assertEqual(VERSION, "4.9.0")
+        self.assertEqual(VERSION, "4.9.1")
         self.assertIn("4.8.1", V48_SOURCES)
         self.assertIn("4.8.0", V48_SOURCES)
         cfg = self._make_site_cfg()
@@ -92,7 +94,7 @@ class V481FixesTest(unittest.TestCase):
         gwas.write_text("SNP\tCHR\tBP\tP\n", encoding="utf-8")
         rp_dir = self.root / "rp"
         rp_dir.mkdir()
-        (rp_dir / "ricepilaf_top_genes.tsv").write_text("interval\tQTL_ID\tGene\trank\tcombined_score\n", encoding="utf-8")
+        empty_ricepilaf(rp_dir, windows)
         cfg_p = self.root / "cfg.yaml"
         cfg_p.write_text(yaml.safe_dump(self._make_site_cfg()), encoding="utf-8")
 

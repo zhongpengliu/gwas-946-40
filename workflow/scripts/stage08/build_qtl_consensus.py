@@ -17,6 +17,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import parse_rice_chrom, read_chrom_map, vcf_chrom
 from workflow.gapit import collect_audits
 from workflow.fast3 import check_consensus_input
 from workflow.tables import source_labels
@@ -823,6 +824,7 @@ def main():
 
     # Build <= 500kb / <= 8000-SNP fine-mapping windows and Tier 1/2 BED
     import bisect
+    chrom_map = read_chrom_map(cfg.get("input", {}).get("chrom_map"))
     anchors_cfg = cfg.get("finemapping", {}).get("conditional_anchors", []) or []
     t12 = [q for q in qtls if q["Evidence_Tier"] in ("Tier 1", "Tier 2")]
     win_rows = []
@@ -830,14 +832,14 @@ def main():
     for q in t12:
         ch = q["CHR"]
         positions = bim_pos_by_chr.get(ch, [])
-        bed_rows.append((f"Chr{ch}", max(0, q["Start"] - 1), q["End"], q["QTL_ID"]))
+        bed_rows.append((vcf_chrom(cfg, ch), max(0, q["Start"] - 1), q["End"], q["QTL_ID"]))
         if (q["End"] - q["Start"]) <= max_win_bp:
             cand_ivs = [(q["Start"], q["End"], "full_qtl")]
         else:
             # Only intervals overlapping this QTL can seed its windows.
             seeds = [(h["BP"], h["BP"]) for h in q["Hits"]]
             for anc in anchors_cfg:
-                if norm_chr(anc.get("chrom", "")) == ch:
+                if parse_rice_chrom(anc["chrom"], chrom_map) == ch:
                     seeds.append((int(anc["start"]), int(anc["end"])))
             sub = sorted((max(q["Start"], s - seed_pad), min(q["End"], e + seed_pad))
                          for s, e in seeds if s <= q["End"] and e >= q["Start"])

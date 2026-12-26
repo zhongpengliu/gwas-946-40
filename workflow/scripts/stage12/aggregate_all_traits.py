@@ -14,7 +14,7 @@ from workflow.scripts.stage12.delivery import (
     batch_settings, delivery_counts, finemapping_counts, read_finemapping, read_single_locus, validate_counts,
 )
 from workflow.gapit import summary as gapit_summary
-from workflow.models import scan_qc_path
+from workflow.models import hub_diagnostics, scan_qc_path
 from workflow.tables import gene_labels, source_labels, table
 from workflow.scripts.stage12.finalize_master_and_manifest import read_preflight
 
@@ -128,7 +128,7 @@ def main():
             "REMMAX_Approx_Pairs": manifest.get("remmax_approx_screened_pairs", "NA") if manifest.get("remmax_approx_screened_pairs") is not None else "NA",
             "REMMAX_Exact_Pairs": manifest.get("remmax_reported_pairs", "NA"),
             "REMMAX_Sig_Bonf": manifest.get("remmax_sig_bonf", "NA") if manifest.get("remmax_sig_bonf") is not None else "NA",
-            "REMMAX_Hub_Warn": "Yes" if manifest.get("remmax_hub_warning") else "No",
+            "REMMAX_Hub_Warn": hub_diagnostics(manifest)["REMMAX_Hub_Warn"],
             "BLUPmrMLM_Fit": manifest["blup_variance_fit"],
             "Fast3_Notes": ",".join(manifest["fast3_fit_notes"]) or "NONE_REPORTED",
             "Report_Exists": "Yes",

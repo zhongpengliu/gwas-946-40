@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import parse_rice_chrom, read_chrom_map, vcf_chrom
 from workflow.scripts.stage04.standardize_gwas import coord, gemma_counts, read_bim
 from workflow.scripts.stage09.split_checks import split_pairs, write_split
 
@@ -247,6 +248,7 @@ def main():
     local_pad = int(fcfg.get("conditional_local_pad_bp", 500000))
     scan_pad = max(local_pad, int(fcfg.get("conditional_scan_pad_bp", 1000000)))
     gemma_miss = cfg["qc"]["gemma_miss"]
+    chrom_map = read_chrom_map(cfg.get("input", {}).get("chrom_map"))
     anchors = fcfg.get("conditional_anchors", []) or []
 
     with open(args.master_qtl, newline="", encoding="utf-8") as fh:
@@ -389,10 +391,10 @@ def main():
 
             # Anchor gene sensitivity check (raw Untyped indicator, only if polymorphic)
             for anc in anchors:
-                if anc.get("chrom") != f"Chr{ch}":
+                if parse_rice_chrom(anc["chrom"], chrom_map) != int(ch):
                     continue
                 anchor_status, untyped_map = anchor_untyped(
-                    prefix, args.raw_vcf, anc, fam_iids, pheno_ok_idx, has_dp,
+                    prefix, args.raw_vcf, dict(anc, chrom=vcf_chrom(cfg, ch, "keep")), fam_iids, pheno_ok_idx, has_dp,
                     cfg.get("gene_prioritization", {}))
                 if anchor_status != "OK":
                     checks.append(

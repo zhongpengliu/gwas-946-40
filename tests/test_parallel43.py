@@ -10,6 +10,7 @@ import unittest
 
 import yaml
 
+from reference_fixture import indexed_site
 from gwas import initialize, ROOT
 
 
@@ -19,7 +20,9 @@ class BatchModes(unittest.TestCase):
             root = Path(folder)
             table = root / "new.tsv"
             table.write_text("ID\tHeight\n" + "".join(f"s{i}\t{i}\n" for i in range(50)))
-            args = argparse.Namespace(site=ROOT/"config/config.yaml", panel=None, table=table,
+            site_cfg = root/"defaults.yaml"
+            site_cfg.write_text(yaml.safe_dump(indexed_site(yaml.safe_load((ROOT/"config/config.yaml").read_text()), root)))
+            args = argparse.Namespace(site=site_cfg, panel=None, table=table,
                                       traits=None, bpea=None, vcf=root/"vcf.gz", keep_samples=root/"keep",
                                       heritability=None, study_size=None)
             for label, mode in [("default", "chromosome"), ("serial", "serial")]:
@@ -34,10 +37,10 @@ class BatchModes(unittest.TestCase):
                 self.assertEqual(cfg["magma"]["mode"], mode)
                 self.assertEqual(cfg["finemapping"]["input_mode"], "wald" if label == "serial" else "matched")
                 self.assertEqual(cfg["slurm"]["max_threads"], 12)
-                self.assertEqual(cfg["pipeline_version"], "4.9.0")
+                self.assertEqual(cfg["pipeline_version"], "4.9.1")
                 self.assertEqual(cfg["fast3"]["calibration"], "original" if label == "serial" else "full")
                 self.assertEqual(cfg["finemapping"]["solver"], "original" if label == "serial" else "profile")
-                site = (ROOT / "config/site").resolve()
+                site = (root / "site").absolute()
                 for key in ("chrom_map", "ref_fasta", "ref_gff3"):
                     self.assertTrue(Path(cfg["input"][key]).is_relative_to(site), key)
                 for key in ("sif", "host_plink", "ricepilaf_dir", "susie_inf_dir", "r_libs_dir"):
@@ -262,7 +265,14 @@ class RicePilafTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             install = root / "app"
-            (install / "static/app_data").mkdir(parents=True)
+            import sqlite3
+            db_dir = install / "static/app_data/annotations/Nb"
+            db_dir.mkdir(parents=True)
+            with sqlite3.connect(db_dir/"IRGSPMSU.gff.db") as db:
+                db.execute("CREATE TABLE features(id, seqid, featuretype, start INTEGER, end INTEGER)")
+                for chrom, interval in (("Chr12","Chr12:20-40"),("Chr02","Chr02:30-31")):
+                    db.executemany("INSERT INTO features VALUES(?,?,'gene',30,31)",
+                                   [(gene, chrom) for gene in [interval,"ref","zzz"]])
             lift = install / "callbacks/lift_over"
             summary = install / "callbacks/summary"
             lift.mkdir(parents=True)
@@ -273,7 +283,7 @@ class RicePilafTests(unittest.TestCase):
                 "def is_error(value): return False\n"
                 "def get_genomic_intervals_from_input(value): return value\n"
                 "def get_genes_in_Nb(value):\n"
-                "    return pd.DataFrame({'OGI':['g']*3,'Name':['ref',value,'zzz']}), [value]\n"
+                "    return pd.DataFrame({'OGI':['g']*3,'Name':['ref',value,'zzz']}), [value,'ref','zzz']\n"
                 "def get_genes_in_other_ref(ref, value):\n"
                 "    assert ref == 'IR64'\n"
                 "    return pd.DataFrame({'OGI':['g','g'], 'Name':['orth','orth']})\n")
@@ -300,7 +310,7 @@ class RicePilafTests(unittest.TestCase):
             for workers in ("1", "2"):
                 subprocess.run(command + ["--workers", workers, "--out-dir", root / workers],
                                check=True, cwd=root, capture_output=True, timeout=90)
-            for path in ("by_interval/z.tsv", "by_interval/a.tsv", "ricepilaf_top_genes.tsv", "ricepilaf_boundary_ties.tsv"):
+            for path in ("by_interval/z.tsv", "by_interval/a.tsv", "ricepilaf_window_qc.tsv", "ricepilaf_top_genes.tsv", "ricepilaf_boundary_ties.tsv"):
                 self.assertEqual((root / "1" / path).read_bytes(), (root / "2" / path).read_bytes())
             lines = (root / "2/ricepilaf_top_genes.tsv").read_text().splitlines()
             self.assertTrue(lines[1].startswith("z\tq2\tChr12:20-40\t1\tChr12:20-40\t3"))

@@ -33,7 +33,9 @@ class TestWorkflowDryRun(unittest.TestCase):
             stub = workdir / Path(path).name
             stub.touch()
             config["input"][key] = str(stub)
-        Path(config["input"]["chrom_map"]).write_text("Chr1\t1\nChr2\t2\n")
+        names = {i: f"Panel_Chr{i:02d}" for i in range(1,13)}
+        config["panel_contigs"] = {"clean": names, "keep": names.copy()}
+        Path(config["input"]["chrom_map"]).write_text("".join(f"{c}\t{i}\n" for i,c in names.items()))
         for index in (".tbi", ".csi"):
             Path(config["input"]["vcf"] + index).touch()
         (workdir / "config").mkdir()
@@ -120,6 +122,8 @@ class TestWorkflowDryRun(unittest.TestCase):
                     self.assertIn(f"-p {out}/Stage02_Phenotype/traits_by_name/gemma.Trait_0.txt", plan.stdout + plan.stderr)
                     self.assertIn("s04_chromosome_panel", plan.stdout)
                     self.assertIn("s04_rmvp_mlm_trait", plan.stdout)
+                    self.assertIn("--rename-chrs", plan.stdout)
+                    self.assertIn("Panel_Chr01", plan.stdout)
                     if diagnostics:
                         self.assertIn("s04_emmax_cov.Trait_0.log", plan.stdout)
                         self.assertIn("s04_emmax.Trait_0.log", plan.stdout)
@@ -152,7 +156,7 @@ class TestWorkflowDryRun(unittest.TestCase):
                     self.assertEqual(sum(p.endswith("/bpea/qtl.intervals.tsv") for p in files), n if bpea else 0)
                 if index in (7, 8, 9, 10, 11, 12):
                     suffix = {7: ".genes.fdr.tsv", 8: "/Master_QTL_Consensus.tsv",
-                              9: "/susie_summary.json", 10: "/ricepilaf.done",
+                              9: "/susie_summary.json", 10: "/ricepilaf",
                               11: "/Top_Gene_Haplotype_Contrasts.tsv", 12: "/Final_Integrated_GWAS_Report.md"}
                     self.assertEqual(sum(p.endswith(suffix[index]) for p in files), n)
                 if index == 5:
@@ -183,7 +187,15 @@ class TestWorkflowDryRun(unittest.TestCase):
                     path = Path(file)
                     self.assertTrue(path.is_relative_to(out))
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.touch(exist_ok=False)
+                    if path.name == "ricepilaf":
+                        path.mkdir()
+                        for product in ("ricepilaf_top_genes.tsv", "ricepilaf_boundary_ties.tsv",
+                                        "ricepilaf_window_qc.tsv", "ricepilaf.done"):
+                            (path/product).touch()
+                    elif path.name == "db" and index == 10:
+                        path.mkdir()
+                    else:
+                        path.touch(exist_ok=False)
 
     def test_bpea_modes(self):
         for enabled in (False, True):

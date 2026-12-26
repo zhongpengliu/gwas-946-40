@@ -1,5 +1,5 @@
 # ============================================================================
-# Stage 11: Strand-Aware 4-Dim Unweighted Gene Prioritization &
+# Stage 11: Strand-Aware 3D/4D Unweighted Gene Prioritization &
 #           Candidate Gene CDS + Untyped Haplotype Stratification Validation per {trait}
 # ============================================================================
 
@@ -16,6 +16,7 @@ rule s11_gene_prioritization:
         ann_vcf = f"{T_S10}/snpeff/tier12_all.ann.vcf",
         gwas_mlm = f"{S04_STD}/rmvp_mlm.{{trait}}.gwas.tsv",
         rp_top = f"{T_S10}/ricepilaf/ricepilaf_top_genes.tsv" if M_SW.get("ricepilaf", True) else [],
+        rp_qc = f"{T_S10}/ricepilaf/ricepilaf_window_qc.tsv" if M_SW.get("ricepilaf", True) else [],
         rp_done = f"{T_S10}/ricepilaf/ricepilaf.done" if M_SW.get("ricepilaf", True) else [],
     params:
         rp_opt = f"--ricepilaf-dir {T_S10}/ricepilaf" if M_SW.get("ricepilaf", True) else "",

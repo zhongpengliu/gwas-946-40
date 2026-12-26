@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from reference_fixture import empty_ricepilaf, indexed_site
 from gwas import ROOT, execute, initialize
 from workflow.genome_meta import (
     NIPPONBARE_LENGTHS, canonical_gene_id, is_nipponbare_coordinate_system,
@@ -39,6 +40,7 @@ class V490GeneralityTest(unittest.TestCase):
 
     def _make_site_cfg(self, extra_models=None, drop_ricepilaf_runtime=False):
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+        indexed_site(cfg, self.root)
         cfg["models"].update(extra_models or {})
         cfg["runtime"]["host_python"] = sys.executable
         cfg["runtime"]["plot_python"] = sys.executable
@@ -52,7 +54,7 @@ class V490GeneralityTest(unittest.TestCase):
 
     def test_zg_blup_boundary_truncation_resolved_by_geometric_clearance_and_propagated_to_stage13(self):
         """Reproduces ZG_BLUP QTL_Chr1_38.11Mb: truncated w2 fake CS2 cannot outvote full-peak w3."""
-        self.assertEqual(VERSION, "4.9.0")
+        self.assertEqual(VERSION, "4.9.1")
         self.assertIn("4.9.0", V49_SOURCES)
         self.assertIn("4.8.1", V48_SOURCES)
 
@@ -101,7 +103,7 @@ class V490GeneralityTest(unittest.TestCase):
         gwas.write_text("SNP\tCHR\tBP\tP\n", encoding="utf-8")
         rp_dir = self.root / "rp"
         rp_dir.mkdir()
-        (rp_dir / "ricepilaf_top_genes.tsv").write_text("name\tQTL_ID\tGene\trank\tcombined_score\n", encoding="utf-8")
+        empty_ricepilaf(rp_dir, windows)
         cfg = self._make_site_cfg()
         cfg["project_dir"] = str(self.root)
         cfg["output_dir"] = str(self.root / "runs/b1/output")
@@ -375,17 +377,16 @@ class V490GeneralityTest(unittest.TestCase):
                 files = [ln.split("\t")[0] for ln in summ.stdout.splitlines() if ln.startswith(str(out_3d) + "/")]
                 self.assertTrue(files, f"{stg} produced no target files")
                 self.assertFalse(any("ricepilaf" in f for f in files), f"{stg} unexpectedly scheduled ricepilaf: {files}")
-                if idx in (10, 11, 12):
-                    plan = subprocess.run(
-                        [
-                            smk_bin, "-s", str(ROOT / "workflow/step.smk"), "selected_step",
-                            "--dry-run", "--printshellcmds", "--cores", "2", "--config", f"step={stg}",
-                        ],
-                        cwd=str(run_3d), capture_output=True, text=True, timeout=60,
-                    )
-                    self.assertEqual(plan.returncode, 0, f"{stg} dry-run failed: {plan.stdout}{plan.stderr}")
-                    self.assertNotIn("--ricepilaf-dir", plan.stdout)
-                    self.assertNotIn("--ricepilaf-ties", plan.stdout)
+                plan = subprocess.run(
+                    [
+                        smk_bin, "-s", str(ROOT / "workflow/step.smk"), "selected_step",
+                        "--dry-run", "--printshellcmds", "--cores", "2", "--config", f"step={stg}",
+                    ],
+                    cwd=str(run_3d), capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(plan.returncode, 0, f"{stg} dry-run failed: {plan.stdout}{plan.stderr}")
+                self.assertNotIn("--ricepilaf-dir", plan.stdout)
+                self.assertNotIn("--ricepilaf-ties", plan.stdout)
                 for f in files:
                     fp = Path(f)
                     fp.parent.mkdir(parents=True, exist_ok=True)

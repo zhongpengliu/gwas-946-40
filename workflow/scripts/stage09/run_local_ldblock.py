@@ -11,6 +11,11 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.genome_meta import vcf_chrom
+
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from ld_plot import render
@@ -44,7 +49,7 @@ def thin_vcf(in_vcf: Path, out_vcf: Path, max_snps: int) -> int:
 def run_one(r: dict, args, out_dir: Path) -> str:
     wname, qid = r["name"], r["QTL_ID"]
     ch, st, en = r["chrom"], r["start"], r["end"]
-    reg = f"Chr{ch}:{st}-{en}"
+    reg = f"{vcf_chrom(getattr(args, 'cfg', {}), ch)}:{st}-{en}"
     pref = out_dir / wname
     if Path(f"{pref}.pdf").exists():
         raise FileExistsError(f"LD plot already exists: {pref}")
@@ -62,6 +67,7 @@ def run_one(r: dict, args, out_dir: Path) -> str:
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--config", type=Path)
     p.add_argument("--windows-tsv", required=True)
     p.add_argument("--vcf-gz", required=True)
     p.add_argument("--sif", required=True)
@@ -73,6 +79,7 @@ def main():
     p.add_argument("--out-dir", required=True)
     p.add_argument("--out-manifest", required=True)
     args = p.parse_args()
+    args.cfg = yaml.safe_load(args.config.read_text()) if args.config else {}
 
     out_dir = Path(args.out_dir)
     if Path(args.out_manifest).exists() or (out_dir.is_dir() and any(out_dir.iterdir())):

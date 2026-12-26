@@ -18,7 +18,7 @@ from .variant_context import VariantContext
 from .workbook import workbook
 
 
-def detail_targets(panel, opts, markers, gff):
+def detail_targets(panel, opts, markers, gff, chrom_map=None):
     """Use the same anchor for all traits. An unranked gene can be inspected without a new test."""
     targets = {}
     def add(sid, kb):
@@ -40,7 +40,7 @@ def detail_targets(panel, opts, markers, gff):
     for _, c, bp, kb in opts.loci:
         nearest(c, bp, kb)
     windows = [(r["c"],r["bp"]-50000,r["bp"]+50000) for r in targets.values()]
-    genes = gene_models(gff,windows,set(opts.detail_genes)) if windows or opts.detail_genes else {}
+    genes = gene_models(gff, windows, set(opts.detail_genes), chrom_map) if windows or opts.detail_genes else {}
     for gid in opts.detail_genes:
         g = genes[gid]
         mid = (g["Start"]+g["End"])//2

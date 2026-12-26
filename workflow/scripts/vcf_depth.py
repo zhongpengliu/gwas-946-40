@@ -22,12 +22,16 @@ def parse_depth(value):
     return int(value)
 
 
-def region_calls(prefix, vcf, region, iids, has_dp):
+def region_calls(prefix, vcf, region, iids, has_dp, *, expected_id=None):
     """Return exact diploid calls, depths at called sites and site count."""
     dp = "%DP" if has_dp else "."
     fmt = "%POS\t%REF\t%ALT[\t%SAMPLE=%GT:" + dp + "]\n"
+    if expected_id is not None:
+        fmt = "%ID\t" + fmt
     cmd = [*prefix, "bcftools", "query", "-s", ",".join(iids), "-r", region, "-f", fmt, vcf]
     rows = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines()
+    if expected_id is not None:
+        rows = [row.partition("\t")[2] for row in rows if row.partition("\t")[0] == expected_id]
     calls = {iid: [] for iid in iids}
     depths = {iid: [] for iid in iids}
     dosage = {"0/0": "0", "0/1": "H", "1/0": "H", "1/1": "2"}

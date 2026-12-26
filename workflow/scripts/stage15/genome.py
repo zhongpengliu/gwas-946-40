@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from workflow.genome_meta import NIPPONBARE_LENGTHS
+from workflow.genome_meta import NIPPONBARE_LENGTHS, read_fasta_chrom_lengths, require_nuclear_chromosomes
 from workflow.scripts.stage04.standardize_gwas import STD_HDR, genomic_inflation
 from .source import read_json
 
@@ -38,6 +38,25 @@ def configure_genome_lengths(lengths_by_chr: dict[int, int] | None = None, *, ex
     SPAN = int(OFFSET[-1] + LENGTH[-1])
     _EXPLICIT_LENGTHS = bool(explicit and lengths_by_chr)
     return SPAN
+
+
+def configure_source_geometry(prefix, ref_fasta=None, chrom_map=None, *, before_options=True):
+    """Use exact FASTA lengths, or extend default bounds to include the available BIM."""
+    lengths = read_fasta_chrom_lengths(ref_fasta, chrom_map)
+    if lengths:
+        require_nuclear_chromosomes(lengths)
+        return configure_genome_lengths(lengths, explicit=True)
+    bounds = dict(NIPPONBARE_LENGTHS)
+    bim = Path(str(prefix) + ".bim")
+    if before_options and bim.is_file():
+        for chunk in pd.read_csv(bim, sep=r"\s+", header=None, usecols=[0, 3], dtype={0: str, 3: np.int64},
+                                 chunksize=250000):
+            for name, bp in chunk.groupby(0)[3].max().items():
+                c = int(name.lower().removeprefix("chr"))
+                if c not in bounds or not 1 <= bp <= MAX_RICE_CHR_BP:
+                    raise ValueError(f"Invalid BIM coordinate {name} {bp}")
+                bounds[c] = max(bounds[c], int(bp))
+    return configure_genome_lengths(bounds)
 
 
 class Panel:

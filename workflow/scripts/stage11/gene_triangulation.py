@@ -18,11 +18,13 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.genome_meta import canonical_gene_id, load_ricepilaf_id_aliases
+from workflow.genome_meta import canonical_gene_id, load_ricepilaf_id_aliases, parse_rice_chrom, read_chrom_map
+from workflow.models import VERSION
+from workflow.scripts.stage10.ricepilaf_audit import interval_map
 from workflow.tables import gene_labels, source_labels
 
 
-def interval_genes(gff3, qtl_intervals, up_bp=2000, down_bp=1000):
+def interval_genes(gff3, qtl_intervals, up_bp=2000, down_bp=1000, chrom_map=None):
     """Parse genes with strand and assign all windows overlapping each gene's strand-aware regulatory span [lo, hi]."""
     genes_by_chr = defaultdict(list)
     with open(gff3, encoding="utf-8", errors="replace") as fh:
@@ -32,10 +34,9 @@ def interval_genes(gff3, qtl_intervals, up_bp=2000, down_bp=1000):
             ps = line.rstrip("\n").split("\t")
             if len(ps) < 9 or ps[2] != "gene":
                 continue
-            ch_s = ps[0].replace("Chr", "").replace("chr", "")
-            if not ch_s.isdigit():
+            ch = parse_rice_chrom(ps[0], chrom_map)
+            if ch is None:
                 continue
-            ch = int(ch_s)
             m = re.search(r"ID=([^;\s]+)", ps[8])
             if not m:
                 continue
@@ -190,19 +191,32 @@ def read_functional(ann_vcf, gwas_mlm):
     return func_snps_by_gene, mlm_p_map
 
 
-def read_ricepilaf(directory, win_to_qtl, install_dir=None):
-    rp_best = {}
+def read_ricepilaf(directory, win_to_qtl, install_dir=None, intervals=None, top_n=None, require_qc=False):
     if not directory:
-        return rp_best
+        return {}
+    from workflow.scripts.stage10.ricepilaf_audit import window_qc
+    audit_file = Path(directory)/"ricepilaf_window_qc.tsv"
+    if require_qc and not audit_file.is_file():
+        raise ValueError("Missing RicePilaf window QC")
+    audit = window_qc(audit_file, win_to_qtl, intervals, top_n) if audit_file.is_file() else None
     aliases = load_ricepilaf_id_aliases(install_dir)
-    with (Path(directory) / "ricepilaf_top_genes.tsv").open(newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh, delimiter="\t"):
-            if win_to_qtl.get(r["name"]) != r["QTL_ID"]:
+    rp_best = {}
+    ranks, genes = defaultdict(set), defaultdict(set)
+    with (Path(directory)/"ricepilaf_top_genes.tsv").open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        if not {"name", "QTL_ID", "rank", "Gene", "combined_score"}.issubset(reader.fieldnames or []):
+            raise ValueError("Incomplete RicePilaf rank header")
+        for r in reader:
+            name = r["name"]
+            if (win_to_qtl.get(name) != r["QTL_ID"] or
+                    (audit is not None and r.get("interval") != audit[name]["interval"])):
                 raise ValueError("RicePilaf and Stage 08 windows disagree")
             gid = canonical_gene_id(r["Gene"])
             rk, sc = int(r["rank"]), float(r["combined_score"])
-            if not math.isfinite(sc):
-                continue
+            if not gid or not math.isfinite(sc) or rk < 1 or rk in ranks[name] or gid in genes[name]:
+                raise ValueError(f"Invalid RicePilaf rank, score or gene in {name}")
+            ranks[name].add(rk)
+            genes[name].add(gid)
             for cand_id in (gid, aliases.get(gid)):
                 if not cand_id:
                     continue
@@ -210,6 +224,10 @@ def read_ricepilaf(directory, win_to_qtl, install_dir=None):
                 prev = rp_best.get(key)
                 if prev is None or (sc, -rk) > (prev[1], -prev[0]):
                     rp_best[key] = (rk, sc)
+    for name in win_to_qtl:
+        expected = int(audit[name]["Top_Genes"]) if audit is not None else len(ranks[name])
+        if (not expected and audit is None) or ranks[name] != set(range(1, expected+1)):
+            raise ValueError(f"Incomplete or unexplained empty RicePilaf ranks for {name}")
     return rp_best
 
 
@@ -327,10 +345,12 @@ def main():
 
     tasks = [
         (read_functional, args.ann_vcf, args.gwas_mlm),
-        (interval_genes, args.gff3, qtl_intervals, up_bp, down_bp),
+        (interval_genes, args.gff3, qtl_intervals, up_bp, down_bp,
+         read_chrom_map(cfg.get("input", {}).get("chrom_map"))),
         (read_magma, args.magma_fdr),
         (read_susie, args.susie_pips, win_to_qtl, source),
-        (read_ricepilaf, args.ricepilaf_dir, win_to_qtl, rp_install),
+        (read_ricepilaf, args.ricepilaf_dir, win_to_qtl, rp_install, interval_map(windows),
+         (cfg.get("ricepilaf") or {}).get("top_n"), cfg.get("pipeline_version") == VERSION),
     ]
     if args.workers == 1:
         results = [fn(*inputs) for fn, *inputs in tasks]

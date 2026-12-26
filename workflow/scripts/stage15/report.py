@@ -171,7 +171,7 @@ def methods(batch, atlas, qc_rows):
 
 共享区间由同一染色体间隔不超过 100 kb 的一级和二级区间合并，至少涉及两个性状。选取 Min_P 最小的区间，用该区间的代表位点作锚点，以 BIM A1 为效应等位基因。共享区域内涉及的性状检验数用于 Bonferroni 校正。共享和同向只描述当前样本。表型相关性使用成对完整记录。高低极端组、分层秩和检验、分化、剂量评分及可选标记比较均为探索性结果。
 
-累加评分在同一条染色体上选相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证仅复核方向与斜率，位点发现使用了整组材料。未声明育种方向的性状按数值升高作描述性计分，不输出 Top20 优异材料榜单亦不计入综合得分。组合计数只使用完整分型。表 S5 要求两个主要亚种/亚群各至少 20 份有分型的材料。
+累加评分在同一条染色体上选相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。五折验证仅复核方向与斜率，位点发现使用了整组材料。未声明育种方向的性状按数值升高作描述性计分，不输出 Top20 优异材料榜单亦不计入综合得分。组合计数只使用完整分型。表 S5 按位点比较所有合格组对，每组至少 20 份有分型的材料。缺少亚种标签时采用 ADMIXTURE 亚群。
 
 ## Analysis and visualization
 
@@ -181,7 +181,7 @@ The QC panel comprised {qc['n_samples']:,} accessions and {qc['n_snps_M']:,} SNP
 
 Tier 1/2 intervals separated by at most 100 kb on a chromosome were merged and retained if shared across traits. The representative of the lowest Min_P interval was used as the anchor. rMVP MLM effects are reported relative to BIM A1 with Bonferroni correction over planned region–trait comparisons. Phenotype correlations use pairwise-complete observations. Shared signals cannot distinguish linkage from pleiotropy.
 
-Descriptive scores used at most ten representatives separated by at least 1 Mb on each chromosome, requiring calls at ≥70% of loci. Five-fold evaluation assessed direction and slope after full-panel discovery. With no declared breeding direction, scores describe increasing values and are omitted from Top20 parent tables and composite rankings. Stack counts require all genotypes. Differentiation required at least 20 called accessions in each of two major subgroups. Subgroup, marker and stacking comparisons are exploratory.
+Descriptive scores used at most ten representatives separated by at least 1 Mb on each chromosome, requiring calls at ≥70% of loci. Five-fold evaluation assessed direction and slope after full-panel discovery. With no declared breeding direction, scores describe increasing values and are omitted from Top20 parent tables and composite rankings. Stack counts require all genotypes. All eligible group pairs were compared at each marker, requiring at least 20 calls per group. ADMIXTURE groups were used when subspecies labels were absent. Subgroup, marker and stacking comparisons are exploratory.
 
 ## 本批记录 / Run details
 
@@ -255,6 +255,8 @@ def index(batch, atlas, qc_rows, dest):
         summary = batch.summaries[t]
         if summary.get("REMMAX_Hub_Warn") == "Yes":
             warnings.append(f"{t} · REMMAX BH 存在 Hub 膨胀提示（{summary.get('REMMAX_Top_Hub')} 占 {summary.get('REMMAX_Top_Hub_Share', 0)*100:.1f}%），BH 仅作探索性参考。")
+        if summary.get("REMMAX_Hub_Warn") == "NOT_RECORDED":
+            warnings.append(f"{t} · 源批次没有记录 REMMAX BH 集中度，不能据此判断是否存在高频互作位点。")
         warnings.extend(fit_warnings(t, summary))
         if summary.get("Fast3_Scale_Change")=="YES":
             warnings.append(f"{t} · Fast3 在配对尺度对照下出现不同的求解状态。正式计算沿用原尺度，详见 S1。")

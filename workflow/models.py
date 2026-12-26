@@ -4,8 +4,8 @@ import math
 import re
 from pathlib import Path
 
-VERSION = "4.9.0"
-V49_SOURCES = (VERSION,)
+VERSION = "4.9.1"
+V49_SOURCES = ("4.9.0", VERSION)
 V48_SOURCES = ("4.8.0", "4.8.1", *V49_SOURCES)
 REVIEW_SOURCES = ("4.7.0", *V48_SOURCES)
 SIGNAL_SOURCES = ("4.6.0-rc.2", *REVIEW_SOURCES)
@@ -57,6 +57,24 @@ def remmax_fit(path):
     return fit, n
 
 
+def hub_diagnostics(manifest):
+    """Never infer a negative decision from absent or unusable interaction evidence."""
+    warning = manifest.get("remmax_hub_warning")
+    share = manifest.get("remmax_top_hub_share")
+    fit = manifest.get("remmax_variance_fit")
+    if warning is None or share is None:
+        status = "NOT_RECORDED"
+    elif fit != "CONVERGED":
+        status = "DISABLED" if fit == "DISABLED" else "NOT_ESTIMABLE"
+    else:
+        if type(warning) is not bool or type(share) not in (int, float) or not 0 <= share <= 1:
+            raise ValueError("Malformed REMMAX hub diagnostics")
+        return dict(REMMAX_Hub_Warn="Yes" if warning else "No",
+                    REMMAX_Top_Hub=manifest.get("remmax_top_hub_snp") or "NA",
+                    REMMAX_Top_Hub_Share=share)
+    return dict(REMMAX_Hub_Warn=status, REMMAX_Top_Hub="NA", REMMAX_Top_Hub_Share="NA")
+
+
 def remmax_audit_summary(path):
     """Return REMMAX fit, screening counts, and hub-SNP inflation diagnostics."""
     if not path:
@@ -81,8 +99,8 @@ def remmax_audit_summary(path):
         "n_sig_bh_fdr": audit.get("n_sig_bh_fdr"),
         "top_hub_snp": audit.get("top_hub_snp"),
         "top_hub_snp_pairs": audit.get("top_hub_snp_pairs", 0),
-        "top_hub_snp_share": audit.get("top_hub_snp_share", 0.0),
-        "hub_inflation_warning": bool(audit.get("hub_inflation_warning", False)),
+        "top_hub_snp_share": audit.get("top_hub_snp_share"),
+        "hub_inflation_warning": audit.get("hub_inflation_warning"),
     }
 
 

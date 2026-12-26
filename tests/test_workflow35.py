@@ -72,7 +72,12 @@ class WorkflowControllerTest(unittest.TestCase):
             self.assertNotIn("--mem", path.read_text(), path.name)
 
     def preflight(self, snapshot, check=True):
-        return subprocess.run([sys.executable, str(ROOT / "env/check_env.py"), "--workers", "2", "--out-json", snapshot],
+        # Mock only the expected reference lengths in this external-tool test process.
+        command = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+                   "from workflow import genome_meta; genome_meta.NIPPONBARE_LENGTHS = dict.fromkeys(range(1,13),4); "
+                   "runpy.run_path(sys.argv.pop(1), run_name='__main__')")
+        return subprocess.run([sys.executable, "-c", command, str(ROOT), str(ROOT / "env/check_env.py"),
+                               "--workers", "2", "--out-json", snapshot],
                               cwd=self.d, env=self.env, text=True, capture_output=True, check=check, timeout=30)
 
     def test_preflight_distinguishes_help_from_failure(self):
@@ -91,7 +96,7 @@ class WorkflowControllerTest(unittest.TestCase):
         conda = self.d / "conda.sh"
         conda.write_text("conda() { :; }\nRscript() { echo OK; }\nbash() { echo OK; }\n"
                          'python() { if [[ "$1" == *ricepilaf* ]]; then for output in "$@"; do :; done; '
-                         'printf "header\\nrow\\n" > "$output/ricepilaf_top_genes.tsv"; fi; echo OK; }\n')
+                         'mkdir -p "$output"; printf "header\\nrow\\n" > "$output/ricepilaf_top_genes.tsv"; fi; echo OK; }\n')
         (self.d / "GAPIT").mkdir()
         (self.d / "GAPIT/DESCRIPTION").write_text("test")
         for path in ("callbacks/lift_over/util.py", "callbacks/summary/util.py", "callbacks/constants.py",
@@ -101,7 +106,10 @@ class WorkflowControllerTest(unittest.TestCase):
             path.touch()
         (self.d / "susieinf").mkdir()
         (self.d / "susieinf/susieinf.py").touch()
-        self.cfg["input"] = dict.fromkeys(["traits_table", "chrom_map", "ref_fasta", "ref_gff3"], str(stub))
+        fasta, cmap = self.d/"genome.fa", self.d/"chrom.map"
+        fasta.write_text("".join(f">Chr{c}\nACGT\n" for c in range(1,13)))
+        cmap.write_text("".join(f"Chr{c}\t{c}\n" for c in range(1,13)))
+        self.cfg["input"] = dict(traits_table=str(stub), chrom_map=str(cmap), ref_fasta=str(fasta), ref_gff3=str(stub))
         runtime = self.cfg["runtime"]
         for key in ("snakemake_bin", "sif", "host_python", "plot_python", "blink_rscript", "host_plink"):
             runtime[key] = str(stub)
@@ -169,7 +177,7 @@ class WorkflowControllerTest(unittest.TestCase):
         self.assertIn("delta=2.00", parse_haplotype_summary(strat)["q", "g"])
 
     def test_cross_trait_manifest_consistency(self):
-        record = dict(config_sha256="base", pipeline_version="4.9.0", use_bpea=True, trait="t1",
+        record = dict(config_sha256="base", pipeline_version="4.9.1", use_bpea=True, trait="t1",
                       downstream_tag="run", effective_config_sha256="1" * 64, env_versions="Not_Recorded_Before_Run")
         key = verify_manifest(record, "base", "t1", "run")
         record["trait"] = "t2"

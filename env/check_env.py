@@ -283,10 +283,18 @@ if models["remmax"]:
 for result in independent_probes(conda_jobs):
     record_environment(*result)
 
+sys.path.insert(0, str(Path(cfg["project_dir"])))
+from workflow.genome_meta import (is_nipponbare_coordinate_system, read_fasta_chrom_lengths,
+                                  require_nuclear_chromosomes)
+ref_lengths = {}
+try:
+    ref_lengths = read_fasta_chrom_lengths(inp.get("ref_fasta"), inp.get("chrom_map"), verify=True)
+    require_nuclear_chromosomes(ref_lengths)
+    record("input", "reference_lengths", True, str(ref_lengths))
+except (OSError, ValueError) as error:
+    record("input", "reference_lengths", False, str(error))
+
 if use_ricepilaf:
-    sys.path.insert(0, str(Path(cfg["project_dir"])))
-    from workflow.genome_meta import is_nipponbare_coordinate_system, read_fasta_chrom_lengths
-    ref_lengths = read_fasta_chrom_lengths(inp.get("ref_fasta"), inp.get("chrom_map"))
     nb_ok, nb_detail = is_nipponbare_coordinate_system(ref_lengths)
     record("input", "ricepilaf_coordinates", nb_ok,
            nb_detail if nb_ok else f"Non-Nipponbare coordinates ({nb_detail}); re-init with --no-ricepilaf")
@@ -306,9 +314,9 @@ if use_ricepilaf:
                                   "--windows-tsv", str(windows), "--network", pilaf["coexpression_network"],
                                   "--algorithm", pilaf["coexpression_algorithm"],
                                   "--module-size", str(pilaf["coexpression_module_size"]), "--top-n", "1",
-                                  "--out-dir", folder)
+                                  "--out-dir", str(Path(folder)/"probe_result"))
             record_environment("ricepilaf", *run_cmd(probe))
-            genes = Path(folder) / "ricepilaf_top_genes.tsv"
+            genes = Path(folder) / "probe_result/ricepilaf_top_genes.tsv"
             scored = genes.is_file() and len(genes.read_text().splitlines()) == 2
             record("conda", "ricepilaf_score", scored, "Nipponbare probe scored" if scored else "No result for Nipponbare probe")
 

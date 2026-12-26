@@ -46,7 +46,7 @@ with open(config["input"]["chrom_map"]) as map_file:
     S01_MAP = [row.split() for row in map_file if row.strip()]
 S01_CHROMS = [chrom for chrom, number in S01_MAP]
 if (not S01_CHROMS or len(set(S01_CHROMS)) != len(S01_CHROMS)
-        or any(not re.fullmatch(r"[A-Za-z0-9_-]+", c) for c in S01_CHROMS)
+        or any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", c) for c in S01_CHROMS)
         or [int(n) for c, n in S01_MAP] != list(range(1, len(S01_MAP)+1))):
     raise ValueError("需要唯一染色体名，映射到连续的 1..N")
 
@@ -381,7 +381,7 @@ rule s01_filter_variants:
             --out-stats {output.var_stats} \
             --out-fdist {output.f_dist}
 
-        # 3) Export final clean PLINK + MSU7 Chr1..Chr12 VCF.gz
+        # 3) Export final clean PLINK + native chromosome names in VCF.gz
         {SING} plink --bfile {S01_VAR}/step1 \
             --extract {S01_VAR}/keep_variants.snplist \
             --keep-allele-order --allow-extra-chr --threads {threads} \

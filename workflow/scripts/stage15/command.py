@@ -145,10 +145,11 @@ def publish(root, args):
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                  "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"):
         os.environ[name] = "1"
-    from workflow.genome_meta import read_fasta_chrom_lengths
-    from .genome import configure_genome_lengths
-    ref_lens = read_fasta_chrom_lengths(cfg.get("input", {}).get("ref_fasta"), cfg.get("input", {}).get("chrom_map"))
-    configure_genome_lengths(ref_lens, explicit=(len(ref_lens) == 12 and sum(ref_lens.values()) >= 50_000_000))
+    from .genome import configure_source_geometry
+    inputs = cfg.get("input", {})
+    prefix = Path(cfg.get("panel_dir", source/"output"))/"Stage01_GenotypeQC"/(cfg["prefix"] + ".final_clean")
+    if not listing:
+        configure_source_geometry(prefix, inputs.get("ref_fasta"), inputs.get("chrom_map"))
     enabled = [m for m in SINGLE_LOCUS if cfg["models"][m]]
     names = cfg["traits"]["gwas_traits"]
     opts = choices({**panel_defaults(cfg), **raw}, names, enabled)

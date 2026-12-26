@@ -1,4 +1,4 @@
-from workflow.genome_meta import canonical_gene_id
+from workflow.genome_meta import canonical_gene_id, parse_rice_chrom
 """Validated inputs for regional figures. Keep each posterior attached to its own QTL and window."""
 from collections import defaultdict
 import csv
@@ -63,14 +63,14 @@ def target_loci(t, peaks, opts):
         if t != trait:
             continue
         if bp > LENGTH[c]:
-            raise ValueError(f"Position beyond MSU7 chromosome {c}: {bp}")
+            raise ValueError(f"Position beyond reference chromosome {c}: {bp}")
         matches = [r["QTL_ID"] for r in peaks if int(r["CHR"]) == c and int(r["Start"]) <= bp <= int(r["End"])]
         qid = matches[0] if len(matches) == 1 else ""
         targets.append(LocusTarget(c, bp, kb, qid, opts.locus_labels.get(request, "Custom")))
     return targets
 
 
-def gene_models(gff, windows, wanted=()):
+def gene_models(gff, windows, wanted=(), chrom_map=None):
     """Read gene, transcript and exon records for requested intervals. Resolve exon Parent IDs."""
     by_chr = defaultdict(list)
     for c, lo, hi in windows:
@@ -92,10 +92,10 @@ def gene_models(gff, windows, wanted=()):
             cols = line.rstrip().split("\t")
             if len(cols) < 9 or cols[2] not in ("gene", "mRNA", "transcript", "exon"):
                 continue
-            chrom = cols[0].lower().removeprefix("chr")
-            if not chrom.isdigit() or (not wanted and int(chrom) not in regions):
+            c = parse_rice_chrom(cols[0], chrom_map)
+            if c is None or (not wanted and c not in regions):
                 continue
-            c, left, right = int(chrom), int(cols[3]), int(cols[4])
+            left, right = int(cols[3]), int(cols[4])
             raw = dict(v.split("=", 1) for v in cols[8].split(";") if "=" in v)
             raw_id = raw.get("ID")
             gid = canonical_gene_id(raw_id) if cols[2] == "gene" else raw_id

@@ -44,6 +44,8 @@ def main():
             strand = ps[6] if ps[6] in ("+", "-") else "+"
             gh.write(f"{gid}\t{chrom}\t{ps[3]}\t{ps[4]}\t{strand}\n")
             n += 1
+    if not n:
+        raise ValueError("No nuclear genes matched the GFF3 and chrom_map")
     tmp.replace(out)
     print(f"[Stage07 MAGMA gene.loc] wrote {n} strand-aware genes -> {out}")
 

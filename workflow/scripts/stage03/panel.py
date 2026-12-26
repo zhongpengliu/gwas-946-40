@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pysam
 
+from workflow.genome_meta import indexed_chromosomes
 from workflow.scripts.stage02.align_curated_phenotypes import read_unique
 from workflow.scripts.stage03.export_covariates import covariate_tables
 
@@ -87,7 +88,7 @@ def check_markers(geno, prefix, qc):
     return edges
 
 
-def vcf_ids(path, edges, clean):
+def vcf_ids(path, edges, clean, chrom_map=None, names=None):
     """Use the actual index on each chromosome and check the clean map endpoints."""
     try:
         with pysam.TabixFile(str(path)) as tabix:
@@ -99,11 +100,13 @@ def vcf_ids(path, edges, clean):
                 raise ValueError("Empty or duplicate sample IDs")
             if not any(line.startswith("##FORMAT=<ID=GT,") for line in headers):
                 raise ValueError("Missing FORMAT/GT")
-            contigs = set(tabix.contigs)
+            contigs = indexed_chromosomes(tabix.contigs, chrom_map)
+            if names is not None:
+                names.update(contigs)
             for chrom, endpoints in edges.items():
-                name = f"Chr{chrom}"
-                if name not in contigs:
-                    raise ValueError(f"Missing {name} in index")
+                if chrom not in contigs:
+                    raise ValueError(f"Missing Chr{chrom} in index")
+                name = contigs[chrom]
                 for bp, snp, a, b in endpoints:
                     records = tabix.fetch(name, bp-1, bp)
                     if not any(r[0] == name and int(r[1]) == bp and {r[3], r[4]} == {a, b}
@@ -115,7 +118,7 @@ def vcf_ids(path, edges, clean):
         raise ValueError(f"Invalid VCF or index {path}: {error}") from error
 
 
-def check_panel(panel: Path, prefix: str, num_pcs: int, ldblock=True):
+def check_panel(panel: Path, prefix: str, num_pcs: int, ldblock=True, *, chrom_map=None, contigs=None, lengths=None):
     if type(num_pcs) is not int or num_pcs < 1:
         raise ValueError("structure.pca_num_pcs must be a positive integer")
     geno = panel / "Stage01_GenotypeQC"
@@ -148,9 +151,16 @@ def check_panel(panel: Path, prefix: str, num_pcs: int, ldblock=True):
     qc = json.loads((geno / "qc_metrics.json").read_text())
     check_metrics(qc, len(ids))
     edges = check_markers(geno, prefix, qc)
-    if vcf_ids(geno / f"{prefix}.final_clean.vcf.gz", edges, True) != ids:
+    if lengths is not None:
+        for chrom, endpoints in edges.items():
+            if endpoints[-1][0] > lengths[chrom]:
+                raise ValueError(f"Panel exceeds reference FASTA length on chromosome {chrom}")
+    if contigs is None:
+        contigs = {}
+    contigs.update(clean={}, keep={})
+    if vcf_ids(geno / f"{prefix}.final_clean.vcf.gz", edges, True, chrom_map, contigs["clean"]) != ids:
         raise ValueError("Clean VCF sample order differs from FAM")
-    if not set(ids).issubset(vcf_ids(geno / f"{prefix}.keep.vcf.gz", edges, False)):
+    if not set(ids).issubset(vcf_ids(geno / f"{prefix}.keep.vcf.gz", edges, False, chrom_map, contigs["keep"])):
         raise ValueError("Depth VCF is missing panel samples")
     with (geno / "03.variant_qc/variant_qc_stats.tsv").open() as stats:
         if not {"SNP", "N_HOM_MINOR", "F_MISS"}.issubset(stats.readline().split()) or not stats.readline():

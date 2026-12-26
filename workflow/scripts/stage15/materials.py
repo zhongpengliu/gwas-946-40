@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from workflow.scripts.downstream.pyramiding import allele_frequencies, score_tables
+from workflow.scripts.downstream.pyramiding import allele_frequencies, frequency_panels, score_tables
 from .style import GOLD, INK, PURPLE, RED, SLATE, TEAL, empty, fit_line, plt, save, write_tsv
 
 
@@ -31,12 +31,12 @@ def representative_matrix(panel, qtls, samples):
     return matrix, mapping
 
 
-def plot_frequencies(rows, ind, jap, opts, folder):
+def plot_frequencies(rows, opts, folder, stem):
     fig, ax = plt.subplots(figsize=(7, 6))
     ax.set_title("A1 frequency at consensus markers", pad=15)
     if not rows:
-        empty(ax, "No eligible Tier 1/2 markers with ≥20 called samples per subspecies")
-        save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
+        empty(ax, "No eligible Tier 1/2 markers with ≥20 called samples per group")
+        save(fig, folder/stem, opts)
         return
     classes = {"Indica_Japonica_Divergent": (RED, "Divergent", "D"),
                "Subgroup_Divergent": (RED, "Divergent", "D"),
@@ -66,10 +66,10 @@ def plot_frequencies(rows, ind, jap, opts, folder):
             break
     lbl_a = rows[0].get("_group_a", "Indica")
     lbl_b = rows[0].get("_group_b", "Japonica")
-    ax.set(xlim=(-.04, 1.04), ylim=(-.04, 1.04), xlabel=f"{lbl_a}    ·    n={len(ind)}",
-           ylabel=f"{lbl_b}    ·    n={len(jap)}")
+    ax.set(xlim=(-.04, 1.04), ylim=(-.04, 1.04), xlabel=f"{lbl_a}    ·    n={rows[0]['_total_a']}",
+           ylabel=f"{lbl_b}    ·    n={rows[0]['_total_b']}")
     ax.legend(loc="upper center", bbox_to_anchor=(.5, -.115), ncol=2, fontsize=8)
-    save(fig, folder/"Indica_Japonica_Allele_Frequency", opts)
+    save(fig, folder/stem, opts)
 
 
 def score_axis(ax, t, panels, result, atlas):
@@ -131,55 +131,31 @@ def summarize_materials(batch, atlas, panel, qtls, known, candidates, folder, wo
     opts = atlas.opts
     geno, mapping = representative_matrix(panel, qtls, batch.samples)
     meta = atlas.samples.reset_index().rename(columns={"Name": "品种名", "Subspecies": "亚种", "Code": "Z编号"})
-    diff_fields, freq, ind, jap = allele_frequencies(qtls, candidates, known, meta, geno, mapping)
+    diff_fields, freq, _, _ = allele_frequencies(qtls, candidates, known, meta, geno, mapping)
     if "differentiation" in opts.plots:
-        plot_frequencies(freq, ind, jap, opts, folder)
+        for stem, rows in frequency_panels(freq):
+            plot_frequencies(rows, opts, folder, stem)
     if "differentiation" in opts.plots or "tables" in opts.plots:
         write_tsv(folder/"Subpop_Differentiation.tsv", diff_fields, freq)
     if not set(opts.plots) & {"tables", "pyramiding", "panels"}:
         return (diff_fields, freq), None, None
 
     targets = [(t, t, -1 if atlas.direction(t) == "lower" else 1) for t in opts.traits]
+    declared = {t for t in opts.traits if atlas.is_direction_declared(t)}
     scores, fields, top, audit, panels = score_tables(qtls, batch.values.reset_index(), meta, geno, mapping,
-                                                     targets, batch.cfg["random_seed"], workers, batch.names)
-    declared = {t: (atlas.direction(t) in ("higher", "lower")) for t in opts.traits}
+                                                     targets, batch.cfg["random_seed"], workers, batch.names,
+                                                     declared=declared)
     for r in audit:
         r["Direction"] = atlas.direction(r["Trait"])
-        r["Direction_Declared"] = "Yes" if declared.get(r["Trait"], False) else "No"
-    # Emit Top20 breeding parent selections ONLY for traits with an explicitly declared direction (higher/lower).
-    filtered_top = []
+        r["Direction_Declared"] = "Yes" if r["Trait"] in declared else "No"
     for r in top:
-        tr = r["Breeding_Trait"]
-        if not declared.get(tr, False):
-            continue
-        r["Target_Direction"] = atlas.direction(tr)
-        filtered_top.append(r)
+        r["Target_Direction"] = atlas.direction(r["Breeding_Trait"])
     names = {"Breeding_Trait": "Trait", "Elite_Alleles_Carried": "Rounded_Score",
              "Total_Independent_QTLs": "Spaced_Loci"}
     fields = [names.get(k, k) for k in fields]
-    top = [{names.get(k, k): v for k, v in r.items()} for r in filtered_top]
+    top = [{names.get(k, k): v for k, v in r.items()} for r in top]
     write_tsv(folder/"Top20_Accessions.tsv", fields, top)
     write_tsv(folder/"Pyramiding_5Fold_CV_Audit.tsv", list(audit[0]), audit)
-    # Exclude undeclared-direction traits from Composite_Score so inverted traits never distort breeding ranks.
-    declared_ratio_cols = [
-        c for c in scores.columns
-        if "_EliteN(/" in c and declared.get(c.split("_EliteN(/")[0], False)
-    ]
-    comp_sum = np.zeros(len(scores), dtype=float)
-    comp_cnt = np.zeros(len(scores), dtype=float)
-    for rc in declared_ratio_cols:
-        tot = int(rc.split("(/")[1].rstrip(")"))
-        if tot > 0:
-            vals = scores[rc].to_numpy(dtype=float) / float(tot)
-            ok = ~np.isnan(vals)
-            comp_sum[ok] += vals[ok]
-            comp_cnt[ok] += 1.0
-    scores["Composite_N_Traits"] = comp_cnt.astype(int)
-    scores["Composite_Elite_Index"] = np.where(
-        comp_cnt > 0, np.round(comp_sum / np.maximum(comp_cnt, 1.0), 4), np.nan
-    )
-    if declared_ratio_cols:
-        scores = scores.sort_values("Composite_Elite_Index", ascending=False)
     scores.columns = score_columns(scores.columns)
     if not scores.columns.is_unique:
         raise ValueError("Duplicate material summary columns")

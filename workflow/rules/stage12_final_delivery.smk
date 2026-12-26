@@ -20,6 +20,7 @@ rule s12_backfill_and_manifest:
         susie_summary = f"{T_S09}/susie_inf/susie_summary.json",
         top_genes = f"{T_S11}/Top_Candidate_Genes_Per_QTL.tsv",
         strat_haps = f"{T_S11}/Top_Gene_Haplotypes_Stratified.tsv",
+        rp_qc = f"{T_S10}/ricepilaf/ricepilaf_window_qc.tsv" if M_SW.get("ricepilaf", True) else [],
         ties = f"{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv" if M_SW.get("ricepilaf", True) else [],
         qc_json = SCAN_QC,
         pheno_json = f"{S02_OUT}/phenotype_audit.json",
@@ -41,7 +42,7 @@ rule s12_backfill_and_manifest:
         downstream_tag = DOWNSTREAM_TAG,
         use_bpea = str(USE_BPEA).lower(),
         effective_sha = S12_CONFIG_SHA,
-        ties_opt = f'--ricepilaf-ties "{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv"' if M_SW.get("ricepilaf", True) else "",
+        ties_opt = f'--ricepilaf-ties "{T_S10}/ricepilaf/ricepilaf_boundary_ties.tsv" --ricepilaf-qc "{T_S10}/ricepilaf/ricepilaf_window_qc.tsv"' if M_SW.get("ricepilaf", True) else "",
     wildcard_constraints:
         trait = TRAIT_REGEX,
     log:
@@ -89,6 +90,7 @@ rule s12_plot_figures:
         figure = "|".join(S12_FIGURES),
     params:
         number = lambda wildcards: wildcards.figure[0],
+        dimensions = 4 if M_SW.get("ricepilaf", True) else 3,
     log:
         f"{LOG_DIR}/stage12/s12_plot_figures_{DOWNSTREAM_TAG}_{{trait}}_{{figure}}.log",
     benchmark:
@@ -101,7 +103,7 @@ rule s12_plot_figures:
         r"""
         set -euo pipefail
         mkdir -p $(dirname {output.png:q}) $(dirname {log})
-        {SING} Rscript {input.impl:q} --figure {params.number} \
+        {SING} Rscript {input.impl:q} --figure {params.number} --evidence-dimensions {params.dimensions} \
             --qtl {input.master} --top-genes {input.top_genes} \
             --hap-strat {input.strat_haps} \
             --trait {wildcards.trait} \

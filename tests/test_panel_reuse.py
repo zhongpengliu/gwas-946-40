@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from reference_fixture import indexed_site
 from gwas import ROOT, initialize
 
 
@@ -56,7 +57,9 @@ class PanelTests(unittest.TestCase):
                         "--out-dir", self.pc], capture_output=True, check=True)
         self.table = self.root / "data.tsv"
         self.table.write_text("ID\tHeight\n" + "".join(f"{i}\t{int(i)}\n" for i in reversed(ids)))
-        self.args = argparse.Namespace(table=self.table, panel=self.root, site=ROOT / "config/config.yaml",
+        defaults = self.root / "defaults.yaml"
+        defaults.write_text(yaml.safe_dump(indexed_site(yaml.safe_load((ROOT/"config/config.yaml").read_text()), self.root)))
+        self.args = argparse.Namespace(table=self.table, panel=self.root, site=defaults,
                                        traits=None, study_size=None, bpea=None, heritability=None)
 
     def vcf(self, stem, ids):

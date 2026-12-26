@@ -67,7 +67,7 @@ elif STEP == "s09":
 
 elif STEP == "s10":
     include: "rules/stage10_functional_multiomics.smk"
-    s10_products = ["snpeff/tier12_all.ann.vcf"] + (["ricepilaf/ricepilaf.done"] if M_SW["ricepilaf"] else [])
+    s10_products = ["snpeff/tier12_all.ann.vcf"] + (["ricepilaf"] if M_SW["ricepilaf"] else [])
     targets = expand(f"{T_S10}/{{product}}", trait=GWAS_TRAITS, product=s10_products)
     targets += expand(f"{S10_SNPEFF_DB}/panel/Chr{{number}}.ann.vcf.gz.tbi", number=list(PANEL_CHROM))
 

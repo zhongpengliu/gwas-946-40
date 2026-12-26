@@ -1,5 +1,3 @@
-import re
-from workflow.genome_meta import canonical_gene_id
 """Annotate existing candidates without refitting, changing ranks or correcting a plot subset."""
 from collections import defaultdict
 
@@ -8,7 +6,8 @@ from workflow.scripts.downstream.integrate_known_genes_and_candidates import (
     parse_haplotype_summary, priority_class,
 )
 from workflow.scripts.downstream.table_io import parse_float
-from workflow.scripts.stage13.candidate_review import FIELDS, unique
+from workflow.models import V49_SOURCES
+from workflow.scripts.stage13.candidate_review import FIELDS, WINDOW_FIELDS, unique
 from .annotations import short_symbol
 
 
@@ -45,6 +44,14 @@ def candidate_haplotypes(rows, candidates, cfg):
         elif key not in controls:
             raise ValueError(f"Unknown Stage11 haplotype target: {key}")
     return selected
+
+
+def check_windows(version, gene, candidate):
+    """4.8.1 stored three fields in Stage11 only. Stage13 added all four in 4.9.0."""
+    fields = WINDOW_FIELDS if version in V49_SOURCES else WINDOW_FIELDS[:3] if version == "4.8.1" else ()
+    for key in fields:
+        if key not in gene or key not in candidate or gene[key] != candidate[key]:
+            raise ValueError(f"Missing or inconsistent Stage11 window evidence for {version}: {key}")
 
 
 class Evidence:
@@ -84,7 +91,7 @@ class Evidence:
                         hits.add(kg_hit["MSUID"])
             for gid in sorted(hits):
                 kg = atlas.known[gid]
-                alt_ids = [gid, *(canonical_gene_id(tok) for tok in re.split(r"[;|,\s]+", str(kg.get("RAPID") or "")) if canonical_gene_id(tok))]
+                alt_ids = atlas.identifiers(gid)
                 ref = next((by_gene[(qid, aid)] for aid in alt_ids if (qid, aid) in by_gene), {})
                 top = next((by_id[(qid, aid)] for aid in alt_ids if (qid, aid) in by_id), {})
                 bp = int(q["Rep_BP"])
@@ -105,8 +112,7 @@ class Evidence:
             qid, gid = r["QTL_ID"], r["Gene_ID"]
             g = by_gene[(qid, gid)]
             check_keys = ["Max_PIP", "In_CS", "Evidence_Dimensions_Met", "N_High_Mod", "MAGMA_FDR"]
-            if "Evidence_Window" in g:
-                check_keys.extend(["Covering_Windows", "Evidence_Window", "SuSiE_Window_Status", "Cross_Window_PIP_Note"])
+            check_windows(batch.cfg["pipeline_version"], g, r)
             for key in check_keys:
                 if r[key] != g[key]:
                     raise ValueError(f"Stage11/13 differ for {t} {qid} {gid}: {key}")

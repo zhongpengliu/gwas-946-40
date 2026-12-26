@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from workflow.genome_meta import canonical_gene_id, normalize_subspecies
+from workflow.genome_meta import canonical_gene_id, normalize_subspecies, parse_rice_chrom
 from workflow.scripts.downstream.integrate_known_genes_and_candidates import (
     category_matches_known_traits, load_and_clean_known_genes,
 )
-from workflow.tables import table
+from workflow.tables import table, trait_metadata
 
 
 def by_key(path, key, columns=()):
@@ -23,7 +23,7 @@ def by_key(path, key, columns=()):
     return result
 
 
-def catalog(path):
+def catalog(path, chrom_map=None):
     if not path:
         return {}
     if path.suffix.lower() == ".xlsx":
@@ -48,6 +48,8 @@ def catalog(path):
         cid = canonical_gene_id(gid) or gid
         entry = {k: row.get(k, "") for k in fields}
         entry["MSUID"] = cid
+        if cid in result:
+            raise ValueError(f"Duplicate gene after ID normalization: {cid}")
         result[cid] = entry
     for gene in result.values():
         coords = [gene[k] for k in ("CHR", "Start", "Stop")]
@@ -55,8 +57,9 @@ def catalog(path):
             raise ValueError(f"Incomplete gene coordinates for {gene['MSUID']}")
         if all(coords):
             from .genome import LENGTH
-            c, start, end = (int(gene[k]) for k in ("CHR", "Start", "Stop"))
-            if not (1 <= c <= 12 and 1 <= start <= end <= LENGTH[c]):
+            c = parse_rice_chrom(gene["CHR"], chrom_map)
+            start, end = int(gene["Start"]), int(gene["Stop"])
+            if c is None or not (1 <= start <= end <= LENGTH[c]):
                 raise ValueError(f"Invalid gene coordinates for {gene['MSUID']}")
             gene.update(CHR=c, Start=start, Stop=end)
     return result
@@ -72,9 +75,9 @@ def short_symbol(gene):
 
 
 class Atlas:
-    def __init__(self, opts, samples, groups):
+    def __init__(self, opts, samples, groups, id_aliases=None, chrom_map=None):
         self.opts = opts
-        self.meta = by_key(opts.trait_meta, "Trait")
+        self.meta = trait_metadata(opts.trait_meta)
         self.directions = {}
         for t in opts.traits:
             direction = self.meta.get(t, {}).get("Direction", "").strip().lower()
@@ -93,16 +96,46 @@ class Atlas:
             self.samples[key] = vals
         self.samples["Subpop"] = [groups[s] for s in samples]
         self.has_subspecies = self.samples.Subspecies.ne("").any()
-        self.known = {} if opts.no_known_genes else catalog(opts.known_genes)
-        self.known_aliases = {}
+        self.known = {} if opts.no_known_genes else catalog(opts.known_genes, chrom_map)
         self.by_chr = defaultdict(list)
+        self.known_aliases = {}
+        self.alias_sources = {}
+        self.ambiguous = set()
+        self._ids = defaultdict(list)
+        explicit, inferred = defaultdict(set), defaultdict(set)
         for gid, gene in self.known.items():
-            for tok in re.split(r"[;|,\s]+", str(gene.get("RAPID") or "")):
-                cid = canonical_gene_id(tok)
-                if cid and cid not in self.known:
-                    self.known_aliases.setdefault(cid, gid)
+            tokens = {canonical_gene_id(tok) for tok in re.split(r"[;|,\s]+", str(gene["RAPID"] or ""))
+                      if tok.upper() not in {"", ".", "-", "NA", "N/A", "NONE"}}
+            if tokens:
+                for token in tokens:
+                    explicit[token].add(gid)
+            elif id_aliases and gid in id_aliases:
+                inferred[id_aliases[gid]].add(gid)
             if all(gene[k] for k in ("CHR", "Start", "Stop")):
                 self.by_chr[gene["CHR"]].append(gene)
+        for token in sorted(set(explicit) | set(inferred)):
+            if token in self.known:
+                continue
+            owners = explicit.get(token) or inferred[token]
+            if len(owners) != 1:
+                self.ambiguous.add(token)
+                continue
+            gid = next(iter(owners))
+            self.known_aliases[token] = gid
+            self._ids[gid].append(token)
+            self.alias_sources[token] = "CATALOG" if token in explicit else "RICEPILAF"
+
+    def identifiers(self, gid):
+        return (gid, *self._ids.get(gid, ()))
+
+    def mapping_rows(self, ids, aliases):
+        for gid in sorted(set(ids)):
+            found = self.lookup_known(gid)
+            status = self.alias_sources.get(gid, "EXACT" if gid in self.known else
+                                            "AMBIGUOUS" if gid in self.ambiguous else
+                                            "NO_MATCH" if self.known else "NO_CATALOG")
+            yield dict(Gene_ID=gid, RicePilaf_Alias=aliases.get(gid, "NA"), Catalog_Match=status,
+                       Catalog_ID=found["MSUID"] if found else "NA")
 
     def lookup_known(self, gid):
         cid = canonical_gene_id(gid) or gid

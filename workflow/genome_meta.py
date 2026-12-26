@@ -28,79 +28,117 @@ def parse_rice_chrom(raw: str | int, chrom_map: dict[str, int] | None = None) ->
 
 
 def read_chrom_map(chrom_map_path: str | Path | None) -> dict[str, int]:
-    mapping: dict[str, int] = {}
-    if not chrom_map_path:
-        return mapping
-    p = Path(chrom_map_path)
-    if not p.is_file():
-        return mapping
-    with p.open(encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            parts = line.split()
-            if len(parts) >= 2:
-                c = parse_rice_chrom(parts[1])
-                if c is not None:
-                    mapping[parts[0]] = c
+    """Map one declared native name per chromosome. Missing archives may use standard names."""
+    if not chrom_map_path or not Path(chrom_map_path).is_file():
+        return {}
+    mapping = {}
+    with Path(chrom_map_path).open(encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            fields = line.split()
+            if (len(fields) != 2 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", fields[0])
+                    or not re.fullmatch(r"[1-9]|1[0-2]", fields[1])):
+                raise ValueError(f"Invalid chrom_map row {n}: {line.strip()}")
+            name, number = fields[0], int(fields[1])
+            if name in mapping or number in mapping.values() or parse_rice_chrom(name) not in (None, number):
+                raise ValueError(f"Ambiguous chrom_map row {n}: {line.strip()}")
+            mapping[name] = number
     return mapping
 
 
-def read_fasta_chrom_lengths(
-    fasta_path: str | Path | None,
-    chrom_map_path: str | Path | None = None,
-) -> dict[int, int]:
-    """Read Chr1..Chr12 lengths from <fasta>.fai if present, else stream FASTA headers/sequences."""
-    if not fasta_path:
+def indexed_chromosomes(names, chrom_map=None):
+    """Use exactly one literal contig for each nuclear chromosome within each input."""
+    by_number = {}
+    for name in names:
+        c = parse_rice_chrom(name, chrom_map)
+        if c is None:
+            continue
+        if c in by_number:
+            raise ValueError(f"Duplicate chromosome {c}: {by_number[c]} and {name}")
+        by_number[c] = name
+    return by_number
+
+
+def vcf_chrom(cfg, chrom, kind="clean"):
+    """Translate numerical BIM coordinates to the literal name in clean or depth VCF."""
+    number = parse_rice_chrom(chrom)
+    if number is None:
+        raise ValueError(f"Invalid rice chromosome {chrom}")
+    names = cfg.get("panel_contigs", {}).get(kind)
+    if names is None:  # Archive or standalone script using a pre-4.9.1 configuration.
+        return f"Chr{number}"
+    name = names.get(number, names.get(str(number)))
+    if not name:
+        raise ValueError(f"Chromosome {number} absent from {kind} VCF")
+    return name
+
+
+def _sequences(fasta):
+    name, size = None, 0
+    with fasta.open("rb") as stream:
+        for line in stream:
+            if line.startswith(b">"):
+                if name is not None:
+                    yield name, size
+                fields = line[1:].split()
+                if not fields:
+                    raise ValueError(f"Empty FASTA identifier in {fasta}")
+                name, size = fields[0].decode(), 0
+            elif name is None and line.strip():
+                raise ValueError(f"Expected FASTA header in {fasta}")
+            else:
+                size += len(line.strip())
+    if name is not None:
+        yield name, size
+
+
+def _index_rows(index):
+    with index.open() as stream:
+        for n, line in enumerate(stream, 1):
+            fields = line.split()
+            if len(fields) < 2 or not fields[1].isdigit():
+                raise ValueError(f"Malformed FASTA index {index}:{n}")
+            yield fields[0], int(fields[1])
+
+
+def _lengths(rows):
+    result = {}
+    for name, size in rows:
+        if size < 1 or name in result:
+            raise ValueError(f"Invalid length or duplicate FASTA record: {name}")
+        result[name] = size
+    if not result:
+        raise ValueError("No sequences in FASTA or FASTA index")
+    return result
+
+
+def read_fasta_chrom_lengths(fasta_path, chrom_map_path=None, *, verify=False):
+    """Read indexed lengths, optionally verifying every name and length against the FASTA."""
+    if not fasta_path or not Path(fasta_path).is_file():
         return {}
     fp = Path(fasta_path)
-    if not fp.is_file():
-        return {}
-    cmap = read_chrom_map(chrom_map_path)
     fai = Path(str(fp) + ".fai")
-    lengths: dict[int, int] = {}
     if fai.is_file():
-        with fai.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) >= 2 and parts[1].isdigit():
-                    c = parse_rice_chrom(parts[0], cmap)
-                    if c is not None:
-                        lengths[c] = int(parts[1])
-        if lengths:
-            return lengths
-
-    # Avoid scanning tiny synthetic stub files (e.g. unit test placeholders without '>' headers)
-    cur_chr: int | None = None
-    cur_len = 0
-    saw_header = False
-    with fp.open("rb") as fh:
-        for raw_line in fh:
-            if raw_line.startswith(b">"):
-                saw_header = True
-                if cur_chr is not None and cur_len > 0:
-                    lengths[cur_chr] = cur_len
-                token = raw_line[1:].split(None, 1)[0].decode("utf-8", errors="replace")
-                cur_chr = parse_rice_chrom(token, cmap)
-                cur_len = 0
-            elif saw_header and cur_chr is not None:
-                cur_len += len(raw_line.strip())
-    if cur_chr is not None and cur_len > 0:
-        lengths[cur_chr] = cur_len
-    return lengths
+        sizes = _lengths(_index_rows(fai))
+        if verify and sizes != _lengths(_sequences(fp)):
+            raise ValueError(f"FASTA and its index disagree: {fp}")
+    else:
+        sizes = _lengths(_sequences(fp))
+    names = indexed_chromosomes(sizes, read_chrom_map(chrom_map_path))
+    return {c: sizes[name] for c, name in names.items()}
 
 
-def is_nipponbare_coordinate_system(lengths: dict[int, int], tol_bp: int = 50_000) -> tuple[bool, str]:
-    """Verify whether real assembly chromosome lengths match Nipponbare IRGSP-1.0 / MSU7.
+def require_nuclear_chromosomes(lengths):
+    missing = sorted(set(NIPPONBARE_LENGTHS) - set(lengths))
+    if missing:
+        raise ValueError(f"Incomplete reference FASTA or chrom_map. Missing chromosomes: {missing}")
 
-    Tiny synthetic test fixtures (total size < 50 Mb or < 12 chromosomes) are treated as compatible stubs.
-    """
-    if len(lengths) < 12 or sum(lengths.values()) < 50_000_000:
-        return True, "stub_or_partial"
-    mismatches = []
-    for c in range(1, 13):
-        obs = lengths.get(c)
-        exp = NIPPONBARE_LENGTHS[c]
-        if obs is None or abs(obs - exp) > tol_bp:
-            mismatches.append(f"Chr{c}:obs={obs},nb={exp}")
+
+def is_nipponbare_coordinate_system(lengths: dict[int, int]) -> tuple[bool, str]:
+    """A necessary length check for RicePilaf, not proof of sequence identity."""
+    mismatches = [f"Chr{c}:obs={lengths.get(c)},nb={exp}" for c, exp in NIPPONBARE_LENGTHS.items()
+                  if lengths.get(c) != exp]
     if mismatches:
         return False, "; ".join(mismatches[:4])
     return True, "nipponbare_irgsp1_msu7"
@@ -127,26 +165,36 @@ def canonical_gene_id(raw: str) -> str:
     return s
 
 
+class _MappingReader(pickle.Unpickler):
+    """The RicePilaf mapping is a dictionary of strings. Never import objects from an archive."""
+    def find_class(self, module, name):
+        raise ValueError("Expected a plain RicePilaf gene ID mapping")
+
+
 def load_ricepilaf_id_aliases(ricepilaf_dir: str | Path | None) -> dict[str, str]:
-    """Load bidirectional MSU7 <-> RAP-DB (IRGSP-1.0) gene ID dictionary shipped in RicePilaf."""
-    aliases: dict[str, str] = {}
+    """Use only unambiguous MSU7 <-> RAP-DB pairs. Never select the first of multiple hits."""
     if not ricepilaf_dir:
-        return aliases
+        return {}
     pkl = Path(ricepilaf_dir) / "static/app_data/gene_id_mapping/iric_mapping/msu_to_iric.pickle"
     if not pkl.is_file():
-        return aliases
+        return {}
     try:
         with pkl.open("rb") as fh:
-            mapping = pickle.load(fh)
-        if isinstance(mapping, dict):
-            for k, v in mapping.items():
-                if isinstance(k, str) and isinstance(v, str) and k and v:
-                    ck, cv = canonical_gene_id(k), canonical_gene_id(v)
-                    aliases.setdefault(ck, cv)
-                    aliases.setdefault(cv, ck)
-    except Exception:
-        return {}
-    return aliases
+            mapping = _MappingReader(fh).load()
+    except (pickle.UnpicklingError, EOFError) as exc:
+        raise ValueError(f"Broken RicePilaf gene ID mapping: {pkl}") from exc
+    if not isinstance(mapping, dict):
+        raise ValueError(f"Invalid RicePilaf gene ID mapping: {pkl}")
+    pairs = {}
+    for raw_msu, raw_rap in mapping.items():
+        if (not isinstance(raw_msu, str) or not isinstance(raw_rap, str)
+                or not MSU_GENE_RE.fullmatch(raw_msu) or not RAP_GENE_RE.fullmatch(raw_rap)):
+            raise ValueError(f"Invalid MSU7/RAP pair in {pkl}")
+        msu, rap = canonical_gene_id(raw_msu), canonical_gene_id(raw_rap)
+        pairs.setdefault(msu, set()).add(rap)
+        pairs.setdefault(rap, set()).add(msu)
+    return {key: other for key, values in pairs.items() if len(values) == 1
+            for other in values if len(pairs[other]) == 1}
 
 
 _SUBSPECIES_ALIASES = {

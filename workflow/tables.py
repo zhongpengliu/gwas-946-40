@@ -16,9 +16,32 @@ def gene_labels(source, mode):
     return dict(source, SuSiE_Input=mode) if source and mode else source
 
 
+def trait_metadata(path, selected=()):
+    """Use one schema at init and when reading an independently supplied Stage15 table."""
+    if not path:
+        return {}
+    headers, rows = table(path, ["Trait"])
+    unknown = set(headers) - {"Trait", "Label", "Category", "Direction", "Family"}
+    if unknown:
+        raise ValueError(f"Unexpected --trait-meta columns {sorted(unknown)}. Use Trait, Label, Category, Direction, Family")
+    result = {}
+    for row in rows:
+        trait = row["Trait"]
+        if not trait or trait.strip() != trait or trait in result:
+            raise ValueError(f"Expected unique nonempty Trait without outer whitespace in {path}: {trait!r}")
+        direction = row.get("Direction", "")
+        if direction != direction.strip() or direction.lower() not in ("", "lower", "higher", "increasing"):
+            raise ValueError(f"Invalid Direction for {trait} in {path}: {direction!r}")
+        result[trait] = row
+    missing = [t for t in selected if t not in result]
+    if missing or not result:
+        raise ValueError(f"Selected batch traits missing from {path}: {missing}. Check --trait-meta.")
+    return result
+
+
 def table(path, required, source=None):
     source = source or {}
-    with open(path, encoding="utf-8", newline="") as stream:
+    with open(path, encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, delimiter="\t")
         fields = reader.fieldnames or []
         if len(set(fields)) != len(fields) or not (set(required) | source.keys()) <= set(fields):

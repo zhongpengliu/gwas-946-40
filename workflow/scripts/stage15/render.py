@@ -2,6 +2,7 @@
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache, partial
 
+from workflow.genome_meta import load_ricepilaf_id_aliases
 from .annotations import Atlas
 from . import forest, panels
 from .catalog_view import catalog_track
@@ -36,10 +37,8 @@ def selected_regions(qtls, opts):
 @lru_cache(maxsize=1)
 def load_panel(prefix, count, markers, ref_fasta="", chrom_map=""):
     # Per process, configure assembly bounds and reuse the immutable BIM index.
-    from workflow.genome_meta import read_fasta_chrom_lengths
-    from .genome import configure_genome_lengths
-    ref_lens = read_fasta_chrom_lengths(ref_fasta or None, chrom_map or None)
-    configure_genome_lengths(ref_lens, explicit=(len(ref_lens) == 12 and sum(ref_lens.values()) >= 50_000_000))
+    from .genome import configure_source_geometry
+    configure_source_geometry(prefix, ref_fasta, chrom_map, before_options=False)
     return Panel(prefix, count, markers)
 
 
@@ -105,7 +104,9 @@ def draw_trait(t, batch, atlas, dest, regions, markers, targets):
 
 def render(run, cfg, digest, preflight, opts, dest, workers, dry):
     batch = Batch(run, cfg, digest, preflight, workers)
-    atlas = Atlas(opts, batch.samples, batch.groups)
+    install = cfg.get("runtime", {}).get("ricepilaf_dir") if cfg["models"].get("ricepilaf", True) else None
+    aliases = load_ricepilaf_id_aliases(install)
+    atlas = Atlas(opts, batch.samples, batch.groups, aliases, batch.chrom_map)
     if opts.marker_plan and not set(opts.plots) & {"stacking","panels"}:
         raise ValueError("A marker plan requires stacking or panels")
     marker_groups = plans(opts)
@@ -127,7 +128,8 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
     targets = {}
     if "panels" in opts.plots or opts.detail_genes:
         panel = load_panel(batch.prefix, len(batch.samples), batch.qc["n_snps_M"], batch.cfg.get("input", {}).get("ref_fasta", ""), batch.cfg.get("input", {}).get("chrom_map", ""))
-        targets, genes = panels.detail_targets(panel, opts, markers, batch.cfg["input"]["ref_gff3"])
+        targets, genes = panels.detail_targets(panel, opts, markers, batch.cfg["input"]["ref_gff3"],
+                                               batch.chrom_map)
     regions = shared_regions(qtls, atlas.family)
     draw = partial(draw_trait, batch=batch, atlas=atlas, dest=dest, regions=regions,
                    markers=list(dict.fromkeys([*markers, *targets])), targets=targets)
@@ -179,6 +181,10 @@ def render(run, cfg, digest, preflight, opts, dest, workers, dry):
     if "tables" in opts.plots:
         folder = dest/"10_Supplement"
         supplement(batch, opts, qc_rows, known, candidates, effects, freq, top, folder, regions)
+        ids = {r["Gene_ID"] for r in candidates}
+        write_tsv(folder/"Gene_ID_Mapping.tsv", ["Gene_ID", "RicePilaf_Alias", "Catalog_Match", "Catalog_ID"],
+                  atlas.mapping_rows(ids, aliases))
+        print(f"Unique candidate IDs: {len(ids)}, RicePilaf alias available: {len(ids & aliases.keys())}", flush=True)
         (folder/"Methods_CN_EN.md").write_text(methods(batch, atlas, qc_rows), encoding="utf-8")
     if "supplement" in opts.plots:
         collect(batch, opts.traits, dest/"10_Supplement/Source_Figures")

@@ -40,7 +40,7 @@ class StudyTests(unittest.TestCase):
         config = run / "config/config.yaml"
         config.parent.mkdir(parents=True)
         cfg = yaml.safe_load((ROOT / "config/config.yaml").read_text())
-        cfg.update(pipeline_version="4.9.0", project_dir=str(self.root), output_dir=str(run / "output"),
+        cfg.update(pipeline_version="4.9.1", project_dir=str(self.root), output_dir=str(run / "output"),
                    random_seed=seed, panel_dir=str(self.root / panel), env_versions_file=str(run / "Stage00/env_versions.json"),
                    candidate_plan=(plan or self.plan) if explicit else None)
         cfg["slurm"]["partition"] = partition

@@ -11,9 +11,10 @@ from pathlib import Path
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from workflow.scripts.stage10.ricepilaf_audit import interval_map, window_qc
 from workflow.gapit import collect_audits
 from workflow.fast3 import NOTICES, validate_evidence
-from workflow.models import remmax_audit_summary
+from workflow.models import VERSION, remmax_audit_summary
 from workflow.scripts.stage12.delivery import (
     batch_settings, delivery_counts, prioritized_labels, read_finemapping, read_single_locus, validate_counts,
 )
@@ -96,6 +97,7 @@ def main():
     p.add_argument("--blup-audit", default="")
     p.add_argument("--lambda-qc", required=True)
     p.add_argument("--ricepilaf-ties", default="")
+    p.add_argument("--ricepilaf-qc", default="")
     p.add_argument("--env-json", nargs="?", const="", default="")
     p.add_argument("--trait", required=True)
     p.add_argument("--downstream-tag", required=True)
@@ -135,7 +137,14 @@ def main():
     observed = ph["phenotype_qc_by_trait"][args.trait]["n_valid"]
     fine = read_finemapping(args.windows, args.susie_summary, args.trait, observed, cfg["finemapping"], rows,
                             source.get("Source_Batch"))
+    rp_qc = {}
     if cfg["models"].get("ricepilaf", True):
+        if args.ricepilaf_qc:
+            _, windows = table(args.windows, ["name", "QTL_ID", "chrom", "start", "end"])
+            rp_qc = window_qc(args.ricepilaf_qc, {w["name"]: w["QTL_ID"] for w in windows},
+                              interval_map(windows), cfg["ricepilaf"]["top_n"])
+        elif cfg.get("pipeline_version") == VERSION:
+            raise ValueError("Missing RicePilaf window QC")
         if not args.ricepilaf_ties:
             raise ValueError("Missing --ricepilaf-ties while ricepilaf is enabled")
         _, ties = table(args.ricepilaf_ties, ["name", "QTL_ID", "interval", "rank", "Gene",
@@ -143,7 +152,7 @@ def main():
         if {r["QTL_ID"] for r in ties} - {r["QTL_ID"] for r in rows}:
             raise ValueError("Unmatched RicePilaf boundary tie")
     else:
-        if args.ricepilaf_ties:
+        if args.ricepilaf_ties or args.ricepilaf_qc:
             raise ValueError("Disabled ricepilaf supplied boundary ties")
         ties = []
     hdr.append("Top_Prioritized_Genes")
@@ -159,6 +168,7 @@ def main():
         "single_locus_qc": scans[args.trait],
         "finemapping_qc": fine,
         "ricepilaf_boundary_ties": ties,
+        "ricepilaf_window_qc": list(rp_qc.values()),
         "phenotype_audit": ph,
         "env_versions": preflight,
     }
