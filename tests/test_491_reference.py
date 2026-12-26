@@ -75,6 +75,11 @@ class ReferenceTests(unittest.TestCase):
         genome.configure_source_geometry(prefix)
         self.assertEqual(genome.LENGTH[1], 44500001)
         self.assertEqual(genome.OFFSET[2], 48500001)
+        from workflow.scripts.stage15.options import choices
+        opts = choices({"loci":"T1:MH63_Chr01:44500001:50"}, ["T1"], ["gemma_lmm"], self.mapping)
+        self.assertEqual(opts.loci, [("T1", 1, 44500001, 50)])
+        with self.assertRaises(ValueError):
+            choices({"loci":"T1:MH63_Chr01:44500002:50"}, ["T1"], ["gemma_lmm"], self.mapping)
         fa = self.root / "incomplete.fa"
         fa.write_text(">Chr1\nACTG\n")
         with self.assertRaises(ValueError):

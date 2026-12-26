@@ -77,6 +77,8 @@ class ArchiveTest(unittest.TestCase):
                 c["pipeline_version"] = v
                 cn, en = evidence(batch)
                 self.assertIn(key, en)
+                self.assertEqual("by gene ID" in en, v.startswith("4.9"))
+                self.assertEqual("in input order" in en, not v.startswith("4.9"))
                 self.assertEqual("净距" in cn, v.startswith("4.9"))
                 self.assertEqual("interior-cut clearance" in en, v.startswith("4.9"))
 

@@ -226,7 +226,9 @@ def read_ricepilaf(directory, win_to_qtl, install_dir=None, intervals=None, top_
                     rp_best[key] = (rk, sc)
     for name in win_to_qtl:
         expected = int(audit[name]["Top_Genes"]) if audit is not None else len(ranks[name])
-        if (not expected and audit is None) or ranks[name] != set(range(1, expected+1)):
+        # Each rank is a unique positive integer. Check the full 1..N range without allocating it.
+        if ((not expected and audit is None) or len(ranks[name]) != expected
+                or max(ranks[name], default=0) != expected):
             raise ValueError(f"Incomplete or unexplained empty RicePilaf ranks for {name}")
     return rp_best
 

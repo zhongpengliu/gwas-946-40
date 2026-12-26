@@ -145,6 +145,7 @@ def publish(root, args):
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
                  "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"):
         os.environ[name] = "1"
+    from workflow.genome_meta import read_chrom_map
     from .genome import configure_source_geometry
     inputs = cfg.get("input", {})
     prefix = Path(cfg.get("panel_dir", source/"output"))/"Stage01_GenotypeQC"/(cfg["prefix"] + ".final_clean")
@@ -152,7 +153,7 @@ def publish(root, args):
         configure_source_geometry(prefix, inputs.get("ref_fasta"), inputs.get("chrom_map"))
     enabled = [m for m in SINGLE_LOCUS if cfg["models"][m]]
     names = cfg["traits"]["gwas_traits"]
-    opts = choices({**panel_defaults(cfg), **raw}, names, enabled)
+    opts = choices({**panel_defaults(cfg), **raw}, names, enabled, read_chrom_map(inputs.get("chrom_map")))
     if listing:
         print("Index\tTrait")
         for i, trait in enumerate(names, 1):

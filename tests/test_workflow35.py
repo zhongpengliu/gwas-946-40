@@ -109,7 +109,9 @@ class WorkflowControllerTest(unittest.TestCase):
         fasta, cmap = self.d/"genome.fa", self.d/"chrom.map"
         fasta.write_text("".join(f">Chr{c}\nACGT\n" for c in range(1,13)))
         cmap.write_text("".join(f"Chr{c}\t{c}\n" for c in range(1,13)))
-        self.cfg["input"] = dict(traits_table=str(stub), chrom_map=str(cmap), ref_fasta=str(fasta), ref_gff3=str(stub))
+        gff = self.d / "genes.gff3"
+        gff.write_text("".join(f"Chr{c}\t.\tgene\t1\t4\t.\t+\t.\tID=G{c}\n" for c in range(1,13)))
+        self.cfg["input"] = dict(traits_table=str(stub), chrom_map=str(cmap), ref_fasta=str(fasta), ref_gff3=str(gff))
         runtime = self.cfg["runtime"]
         for key in ("snakemake_bin", "sif", "host_python", "plot_python", "blink_rscript", "host_plink"):
             runtime[key] = str(stub)

@@ -1,4 +1,4 @@
-# 在独立 Linux 站点部署 v4.8.1
+# 在独立 Linux 站点部署 v4.9.1
 
 首次部署需要已获授权的软件、参考数据和基因型。部署完成后，同一面板的定量表型通常只换 TSV 和批次名。工作流使用 Linux、Bash、支持 fork 的 R、Conda 和能执行 SIF 的 Singularity 或 Apptainer。Slurm 为可选项。macOS、原生 Windows 和其他参考基因组未经全流程验证。
 
@@ -7,9 +7,10 @@
 从未使用过的文件夹开始。下例以 /data/rice 为资源根目录，项目和输入均位于容器的绑定范围内。
 
 ```bash
-# 克隆独立分支或稳定标签（如 general-v4.8.1 / v4.8.1）
-git clone --branch general-v4.8.1 https://github.com/zhongpengliu/gwas-946-40.git /data/rice/gwas-4.8.1
-cd /data/rice/gwas-4.8.1
+# 在新目录克隆交付的 Git 包，核对标签后再填写站点路径。
+git clone --branch general-v4.9.1 /data/rice/gwas-946-40-v4.9.1.bundle /data/rice/gwas-4.9.1
+cd /data/rice/gwas-4.9.1
+git describe --tags --exact-match
 cp -n config/linux.example.yaml /data/rice/site.yaml
 ```
 
@@ -23,10 +24,16 @@ cp -n config/linux.example.yaml /data/rice/site.yaml
 | 主机 | PLINK 1.90b7.2、Git、Bash、GNU 工具、Poppler 的 pdfinfo 和 pdftotext。容器入口在崖州湾使用 Apptainer 1.4.5 及其 singularity 兼容命令。 |
 | SIF | bcftools 1.19 与 bgzip、PLINK 1.90b4.6、GEMMA 0.98.5、EMMAX、MAGMA 1.10、ADMIXTURE、PopLDdecay、LDBlockShow、Java 和 /opt/snpEff/snpEff.jar 5.2a。R 4.2.3 使用 rMVP 1.0.6、data.table 1.15.2、bigmemory 4.6.1 和绘图依赖。完整工具探测见 [Stage00](../env/check_env.py)。 |
 | 模型环境 | BLUPmrMLM 使用 R 4.3.3、gaston 1.6、abess 0.4.10、mrMLM 5.1.1。仅额外启用 Fast3 时需要 Fast3VmrMLM 3.0 的对应接口。BLINK 和 MLMM 共用独立 R 4.4.3 和 GAPIT 4.1.0、BEDMatrix 2.0.4、data.table。Stage00 检查 mlmm_cof 接口。REMMAX 需要 GMAT。 |
-| 注释和计算 | MSU7 FASTA、GFF3、染色体对应表，SuSiE-inf 源码，RicePilaf 程序及 MSU7 坐标和网络数据，另配可导入其依赖的 Python。可选 BPEA 需完整运行库。 |
+| 注释和计算 | 同一组装的 FASTA、GFF3、染色体对应表及 SuSiE-inf 源码。使用四维模式时还需要 RicePilaf 程序、适配的日本晴坐标和网络数据及可导入其依赖的 Python。可选 BPEA 需完整运行库。 |
 | 基因型 | `panel_dir` 下包含 Stage01_GenotypeQC 和 Stage03_StructureLD。清单见 [面板校验](../workflow/scripts/stage03/panel.py)。原始未填补分型、样本 FORMAT/DP、索引与面板统计要保留。没有现成面板时用原始 VCF 与样本清单重新生成。 |
 
 不得把不同材料顺序的协变量、亲缘矩阵、VCF 或参考基因组混用。参考面板旁的 annotation/samples.tsv 和 annotation/known_genes.tsv 为选填材料。没有亚种注释时 ADMIXTURE 分组保留原标签，不能替代籼粳注释。没有已知基因表时不进行新颖性判定。
+
+## 参考和面板
+
+`chrom_map` 为无表头的两列文本，按 1 至 12 排列。第一列为原始 VCF 的真实序列名，第二列是编号。每条染色体只声明一个自定义名。允许不同文件分别采用该名称、`1`、`Chr1`、`Chr01` 等标准写法。同一文件同时使用两个别名代表同一条染色体会报错。BIM 仍需使用数字染色体。重用外部面板时，分别从 clean 和 keep 的索引取名。
+
+新批次必须提供 12 条核染色体。FASTA 使用未压缩文本。若提供 `.fai`，Stage00 将对照实际序列复核。GFF3 需包含 12 条核染色体上的 `gene` 记录。额外序列须在 FASTA 中有同名序列，坐标不得越界。参考名和长度的检查无法确认序列同源性。请自行确认所有数据来自相同组装与版本。详见[版本说明](release-4.9.1.md)。
 
 ## 单节点逐步运行
 

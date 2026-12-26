@@ -2,6 +2,12 @@
 
 在仓库根目录操作。每条命令只处理一个已完成的批次，结束后停止。首次使用时，先确认 [Stage00–14](../README.md#3-单独提交每个阶段) 已成功。当前的 Stage13 负责候选检验校正，Stage14 复核分级稳定性。旧分析中独立绘图的功能集中在这里。
 
+## v4.9.1 的重绘规则
+
+按来源 `pipeline_version` 查看中英文 Methods。v4.8.0 从收敛窗口汇总证据，v4.8.1 按该版证据优先规则选窗，v4.9.x 才按基因中点到窗口内部切口的净距选主窗。重绘不重新选窗，不替换源批次候选和 q 值。S1 中 `REMMAX_Hub_Warn=NOT_RECORDED` 表示原批次没有记录，比例写为 `NA`。新批次的 `NOT_ESTIMABLE` 和 `DISABLED` 分别表示不可估计和未启用。
+
+`--loci` 接受常用名称和源批次 `chrom_map` 中的自定义名称。优先按完整 FASTA 的边界检查。旧批缺 FASTA 时先读取 BIM，在默认长度基础上扩至最远标记，再检查手工区间。这个上界只供绘图，不能证明组装总长。
+
 ## v4.8.0 的新增交付
 
 S1 记录高密度面板实际大小、阈值、BLINK 命中数、MLMM 搜索范围、最优步及三类标记数。核对方法见[版本说明](release-4.8.0.md)。默认 Fast3 关闭，不能把去除 Fast3 前后无变化列为稳健性的依据。绘图仍按 Stage04 单标记结果显示峰高，由 Stage08 的多模型证据决定区间标注。高密度多位点面板的阈值只用于该面板的候选筛选。
@@ -39,7 +45,7 @@ sbatch slurm/stage.sbatch height_01 15 --job-name height_detail \
   --traits Height --plots locus --auto-top-loci 0 --loci Height:Chr2:12000000:100
 ```
 
-### 读取已完成的历史批次（兼容 v4.4.0–v4.8.0）
+### 读取已完成的历史批次
 
 ```bash
 # 方式 A：直接用本机绘图 Python（含 openpyxl 与 pysam）启动
@@ -51,7 +57,7 @@ sbatch --cpus-per-task=4 slurm/stage.sbatch height_archive 15 \
   --source-run /path/to/project/runs/height_archive --site /path/to/site.yaml --job-name height_archive_all --all-loci
 ```
 
-`--source-run` 指向原始批次根目录。该目录、原面板、GFF3 及相关结果需保留在登记位置。兼容 v4.4.0 至 v4.8.0。未在 `--trait-meta` / `--higher` / `--lower` 声明方向的性状，仅保留单性状数值升高描述并标记 `Direction_Declared=No`，自动从跨性状 `Composite_Score` 综合排名中排除。只读输入，所有模块来自当前代码。默认不探测历史版本或自动补算任何阶段。孤立拷出的 `output`、移动后路径不一致的批次及未通过 Stage00 的批次会被拒绝。
+`--source-run` 指向原始批次根目录。该目录、原面板、GFF3 及相关结果需保留在登记位置。支持读取 v4.4.0、v4.5.0、v4.6.0、v4.6.0-rc.2、v4.7.0、v4.8.0、v4.8.1 和 v4.9.0 的登记格式。未在 `--trait-meta` / `--higher` / `--lower` 声明方向的性状，仅保留单性状数值升高描述并标记 `Direction_Declared=No`，从 Top20 亲本名单和跨性状 `Composite_Score` 综合排名中排除。只读输入，所有模块来自当前代码。默认不探测历史版本或自动补算任何阶段。孤立拷出的 `output`、移动后路径不一致的批次及未通过 Stage00 的批次会被拒绝。
 
 可用 `--dry-run` 核对来源、交付表、校正及所需模型文件是否存在。大文件中的位点、分型和注释在正式绘制时检查。预览不写文件，不能代替正式验收。
 
@@ -120,11 +126,11 @@ sbatch --cpus-per-task=4 slurm/stage.sbatch height_01 15 \
 
 ## 可选表格
 
-同一 MSU7 面板可以一次性配置下列资源。表格均为带表头的 UTF-8 TSV，ID 按文本匹配。只有使用独立面板目录 `panel/` 时才自动查找其同级 `annotation/` 中的两个标准文件。显式指定的输入优先。没有提供的分组或注释会在清单中说明。
+同一参考面板可以一次性配置下列资源。表格均为带表头的 UTF-8 TSV，ID 按文本匹配。只有使用独立面板目录 `panel/` 时才自动查找其同级 `annotation/` 中的两个标准文件。显式指定的输入优先。没有提供的分组或注释会在清单中说明。
 
-- `--sample-info` 对应 `annotation/samples.tsv`。`Taxa` 必须唯一且覆盖 FAM，可选 `Subspecies`、`Name`、`Code`。亚种值用 `Indica` 和 `Japonica` 做频率比较。缺少亚种时使用 Stage03 分组作图，籼粳分化保留不可估计状态。
-- `--known-genes` 对应 `annotation/known_genes.tsv`。需含 `MSUID`、`Known_Symbol`、`Known_Traits`、`CHR`、`Start`、`Stop`。基因 ID 唯一，坐标采用 MSU7，染色体用 1 至 12。用空坐标表示只能按 ID 匹配。也支持带“汇总”页的标准克隆基因 Excel。目录不完整时，未匹配仅说明该版本目录中未收录。
-- `--trait-meta` 按 `Trait` 匹配[性状说明](../examples/trait_meta.tsv)，可提供 `Label`、`Category`、`Family`、`Direction`。填写类别时优先使用对应目录注释。无类别时显示附近基因，仅作位置提示。用 `higher` 或 `lower` 明示目标方向，也可用 `--higher Height,Mass`、`--lower Days`。未设方向时按升高计分，只作描述。不要把排名直接解释为育种优劣。
+- `--sample-info` 对应 `annotation/samples.tsv`。`Taxa` 必须唯一且覆盖 FAM，可选 `Subspecies`、`Name`、`Code`。比较每对符合条件的亚群，记录 `Grouping` 和各组有分型的数量。完全缺少亚种时使用 Stage03 的 `Subpop`，原标签保持不变。部分缺失不混填。混合组不参加分化比较。
+- `--known-genes` 对应 `annotation/known_genes.tsv`。需含 `MSUID` 或 `Gene_ID`，并提供 `Known_Symbol`、`Known_Traits`、`CHR`、`Start`、`Stop`。基因 ID 唯一，坐标须匹配来源参考。四维模式优先使用明确给出的 `RAPID`，缺失时按可用的 RicePilaf 一对一字典补充。多义映射不自动指派。候选 ID 的匹配见 `10_Supplement/Gene_ID_Mapping.tsv`。用空坐标表示只能按 ID 匹配。也支持带“汇总”页的标准克隆基因 Excel。目录不完整时，未匹配仅说明该版本目录中未收录。
+- `--trait-meta` 按 `Trait` 匹配[性状说明](../examples/trait_meta.tsv)，可提供 `Label`、`Category`、`Family`、`Direction`。只允许这五种列名。Trait 要求非空、唯一、无首尾空格。初始化时须覆盖全部所选性状。填写类别时优先使用对应目录注释。无类别时显示附近基因，仅作位置提示。用 `higher` 或 `lower` 明示目标方向，也可用 `--higher Height,Mass`、`--lower Days`。未设方向时按升高计分，只作描述。不要把排名直接解释为育种优劣。
 - `--marker-plan` 为 `stacking` 提供[专题方案](../examples/marker_plan.tsv)，示例标识和等位基因仅示范格式。`Group` 为一个比较组，`Traits` 用逗号分列且组内一致。`SNP` 匹配 BIM。`test` 检验 A1 剂量，`Allele` 空白。`adjust` 提供调整位点，填入等位基因时还限定分层展示的纯合背景。`stack` 要填目标等位基因，组合图仅纳入所有指定标记分型完整的材料。显式方案替代按各性状自动选择的组合。专题回归按实际可用的前 5 个主成分和最多 5 个独立祖源列作调整，实际数量写入结果。这些探索性比较不参与 Stage13 候选检验。OLS 采用完整观测和双侧 t 检验，标准误直接从设计矩阵计算。旧专题给标准误设置固定下限，极小量纲下 P 值会受单位影响。新表的 Legacy_SE、Legacy_P 另列该旧规则供复核，主结果使用 SE 和 P。
 
 ## 读图时核对
@@ -138,7 +144,7 @@ sbatch --cpus-per-task=4 slurm/stage.sbatch height_01 15 \
 2. 局部图默认以模型峰为查询中心，在展示区域内优先查找离中心不超过 50 kb 的最小 P 位点。若该范围无有效点则查找展示窗口。用 `Loci.tsv` 区分查询中心、共识代表、模型峰、局部峰和实际 LD 参照。自动区间的两个峰可能不同，局部峰可能落到共识区间外。图中用菱形标出 LD 参照，另一个峰用星形，核查 `Peaks_Differ` 和 `Lead_In_QTL`。LD 为面板内成对有分型的样本上两个位点剂量相关的平方。外显子图使用参考 GFF3，近邻关系不能证明因果。高低极端组各最多 15 份。局部图展示籼、粳和最大合格非 Admixed 亚群，要求两种纯合型各至少 4 人。其他组仍见工作簿。总体表型图的 ADMIXTURE 组检验要求每组至少 3 人。分层检验仅供探索。
 3. 精细定位图保留原始 `matched` 或 `wald` 模式。只对收敛窗口显示后验，同一 SNP 在不同窗口的记录分别保留。单倍型面板展示每个候选中人数较多的已分型组及均值标准误。Q+K 对比与 BH 采用交付值，不能用图上的组间差异替代。
 4. 表型相关采用成对完整观测。共享区间按所选一级和二级区间合并，间距至多 100 kb，需涉及至少两个性状。共同锚点来自最小 Min_P 的代表位点，rMVP 效应对齐 BIM A1。景观图显示性状类别和共享区间标识。可见区间超过 14 个时，只标注涉及至少 4 个性状的前 14 个。相关性、共享区间和效应方向会随所选性状改变，均不能单独证明多效性。
-5. 分化要求籼、粳各至少 20 份有分型的材料。累加评分保留相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。`Allele_Scores_All.tsv` 同时保留连续分与取整分，拟合使用连续分，分组均值使用取整分。五折验证中的位点发现使用了全体材料，只复核效应方向和评分关系，不能当作独立群体预测验证。
+5. 分化按代表位点筛选，每个参与比较的组至少有 20 份有效分型。仅有籼粳两组时保留原列名，其他情况以 Group_A 和 Group_B 标明顺序。累加评分保留相距至少 1 Mb 的代表位点，最多 10 个，要求至少 70% 有分型。`Allele_Scores_All.tsv` 同时保留连续分与取整分，拟合使用连续分，分组均值使用取整分。五折验证中的位点发现使用了全体材料，只复核效应方向和评分关系，不能当作独立群体预测验证。
 6. **校正范围固定在来源批次。** 选择部分性状或分级不会重新计算候选 BH。Stage08 研究性状数与 Stage13 计划内候选检验数是两个量。当前绘图一次读取一个批次，计划未齐时显示 `PENDING` 和不可用的 `BH_Planned`。分批研究的最终校正请查看 [combine 的交付表](../README.md#4-stage13-分批校正)。不将其他研究或未指定的合并表自动写入图中。
 
 ## 一次性绘图环境

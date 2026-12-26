@@ -189,7 +189,6 @@ rule s03_poplddecay:
         plot_ld = f"{SCRIPTS}/stage03/plot_ld_decay.R",
         vcf_gz = f"{S01_OUT}/{PRE}.final_clean.vcf.gz",
         vcf_tbi = f"{S01_OUT}/{PRE}.final_clean.vcf.gz.tbi",
-        chrom_map = config["input"]["chrom_map"],
     output:
         stat_gz = f"{S03_LD}/{PRE}.all.stat.gz",
         summary = f"{S03_LD}/ld_decay.summary.tsv",
@@ -197,6 +196,7 @@ rule s03_poplddecay:
         png = f"{S03_LD}/ld_decay.png",
     params:
         max_dist = config["structure"]["ld_decay_max_dist_kb"],
+        chroms = [vcf_chrom(config, c) for c in range(1, 13)],
     log:
         f"{LOG_DIR}/stage03/s03_poplddecay.log",
     benchmark:
@@ -209,10 +209,9 @@ rule s03_poplddecay:
         r"""
         set -euo pipefail
         mkdir -p {S03_LD} $(dirname {log})
-        CHROMS=$(cut -f1 {input.chrom_map} | tr '\n' ' ')
         {HOST_PY} {input.impl:q} \
             --vcf {input.vcf_gz} --out-stat-gz {output.stat_gz} \
-            --max-dist {params.max_dist} --chroms $CHROMS \
+            --max-dist {params.max_dist} --chroms {params.chroms:q} \
             --threads {threads} --sif {SIF} --bind {BIND} --container {CONTAINER} --tmpdir {TMPDIR} > {log} 2>&1
         {SING} Rscript {input.plot_ld:q} \
             {S03_LD}/ld_decay "All={output.stat_gz}" >> {log} 2>&1

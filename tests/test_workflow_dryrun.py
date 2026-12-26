@@ -58,6 +58,8 @@ class TestWorkflowDryRun(unittest.TestCase):
                     cwd=root, text=True, capture_output=True, timeout=60)
                 self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
                 self.assertIn(f"--threads {workers} --sif", plan.stdout + plan.stderr)
+                native = " ".join(f"Panel_Chr{i:02d}" for i in range(1, 13))
+                self.assertIn("--chroms " + native, plan.stdout + plan.stderr)
 
     def test_independent_steps_with_one_new_trait(self):
         self.check_steps(True)

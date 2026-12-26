@@ -42,6 +42,25 @@ class TestStage12Figures(unittest.TestCase):
                 self.assertGreater(text.count("\f"), 1)
                 self.assertTrue(pdf.with_suffix(".png").is_file())
 
+    @unittest.skipUnless(shutil.which("pdftotext"), "requires pdftotext")
+    def test_fig2_axis_uses_configured_dimensions_even_when_no_gene_meets_them_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            header = "QTL_ID\tKnown_Symbol\tGene_ID\tEvidence_Dimensions_Met\tMax_PIP\tMAGMA_P\n"
+            (d / "g").write_text(header + "q\t-\tG\t1\t0.1\t0.05\n")
+            cmd = ["Rscript", PLOT, "--top-genes", "g", "--figure", "2", "--evidence-dimensions"]
+            for n in ("3", "4"):
+                subprocess.run([*cmd, n, "--out-dir", n], cwd=d, check=True)
+                pdf, = (d / n).glob("Fig2_*.pdf")
+                text = subprocess.check_output(["pdftotext", "-layout", pdf, "-"], text=True)
+                self.assertIn(f"out of {n}", text)
+                ticks = " ".join(map(str, range(int(n) + 1)))
+                self.assertIn(ticks, [" ".join(line.split()) for line in text.splitlines()])
+            (d / "g").write_text(header + "q\t-\tG\t4\t0.1\t0.05\n")
+            bad = subprocess.run([*cmd, "3", "--out-dir", "invalid"], cwd=d, text=True, capture_output=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("Score outside configured evidence range", bad.stderr)
+
     def test_missing_pip(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

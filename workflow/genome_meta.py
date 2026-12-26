@@ -82,7 +82,7 @@ def _sequences(fasta):
                 if name is not None:
                     yield name, size
                 fields = line[1:].split()
-                if not fields:
+                if not fields or line[1:2].isspace():
                     raise ValueError(f"Empty FASTA identifier in {fasta}")
                 name, size = fields[0].decode(), 0
             elif name is None and line.strip():
@@ -113,7 +113,7 @@ def _lengths(rows):
     return result
 
 
-def read_fasta_chrom_lengths(fasta_path, chrom_map_path=None, *, verify=False):
+def read_fasta_sizes(fasta_path, *, verify=False):
     """Read indexed lengths, optionally verifying every name and length against the FASTA."""
     if not fasta_path or not Path(fasta_path).is_file():
         return {}
@@ -125,6 +125,11 @@ def read_fasta_chrom_lengths(fasta_path, chrom_map_path=None, *, verify=False):
             raise ValueError(f"FASTA and its index disagree: {fp}")
     else:
         sizes = _lengths(_sequences(fp))
+    return sizes
+
+
+def read_fasta_chrom_lengths(fasta_path, chrom_map_path=None, *, verify=False):
+    sizes = read_fasta_sizes(fasta_path, verify=verify)
     names = indexed_chromosomes(sizes, read_chrom_map(chrom_map_path))
     return {c: sizes[name] for c, name in names.items()}
 
@@ -209,5 +214,7 @@ def normalize_subspecies(raw: str) -> str:
     """Normalize common rice subspecies codes (XI/GJ/Ind/Jap/籼/粳) while preserving custom cohort group names."""
     s = str(raw or "").strip()
     if not s:
+        return ""
+    if s.lower() in {"unknown", "unassigned", "na", "n/a", "nan", "-", "."}:
         return ""
     return _SUBSPECIES_ALIASES.get(s.lower(), s)

@@ -1,12 +1,12 @@
-# 水稻定量性状全基因组关联分析通用流程 · v4.9.0
+# 水稻定量性状全基因组关联分析流程 · v4.9.1
 
-**[本版改动与验收方法](docs/release-4.9.0.md)**　在 [v4.8.1](docs/release-4.8.1.md) / [v4.8.0](docs/release-4.8.0.md)（高密度剪枝面板 BLINK Kansas + MLMM、全密度 rMVP FarmCPU、稀疏面板 BLUPmrMLM、Fast3 默认关闭）基础上，修复 Stage11 跨窗口证据归属、严格化 REMMAX 互作口径并新增 Hub 膨胀诊断、增加同染色体高 LD 自动分簇与 Stage15 未声明方向保护，同时支持 `--site` / `GWAS_SITE` 通用站点解耦、`--trait-meta` 初始化冻结及 `--resume` 断点续跑。
+**[v4.9.1 使用与核验说明](docs/release-4.9.1.md)**　从 [v4.9.0](docs/release-4.9.0.md) 独立开发。重绘历史结果时按来源版本解释证据。新批次统一处理染色体别名，核对参考坐标、RicePilaf 返回结果和 SnpEff 注释，支持多亚群成对比较。沿用 v4.9.0 的统计模型、阈值和主窗规则。
 
 **[Stage08 局部信号与代表位点](docs/stage08-signals.md)**　保留物理合并区间。跨界的种子位点在全体与有表型材料中都呈低连锁时，分开选代表并独立分级。Stage09 提供双向条件复核。请使用新批次，保留已有分析。
 
 完成一次站点配置（`--site site.yaml` 或 `export GWAS_SITE=/path/to/site.yaml`）后，复用同一套质控基因型面板时，**只需替换表型 TSV 文件并指定新的批次名即可直接运行**。每次只执行指定阶段，完成后停止。
 
-**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0、v4.5.0、v4.6.0、v4.6.0-rc.2、v4.7.0、v4.8.0 和 v4.8.1 批次。旧批次没有记录的诊断不作推断。已有的 Stage13 继续负责候选检验校正。
+**[Stage15 绘图与汇总](docs/stage15.md)** 读取已完成批次，按实际性状生成分级曼哈顿图、模型比较、局部 LD、基因与单倍型图、共享区间、材料分析及补充表。可单独读取原地保存的 v4.4.0、v4.5.0、v4.6.0、v4.6.0-rc.2、v4.7.0、v4.8.0、v4.8.1 和 v4.9.0 批次。须保留原始路径和源文件。旧批次没有记录的诊断不作推断。已有的 Stage13 继续负责候选检验校正。
 
 默认按性状和模型并行。MAGMA 每个性状最多同时运行 12 个染色体进程，汇总后在全基因组范围内校正一次。切换串行模式和查看并行范围见下文及[分阶段说明](docs/release-4.6.0.md#分阶段并行策略)。
 
@@ -36,9 +36,8 @@ python3 gwas.py audit ~/data/raw.tsv raw_review --traits Height_SiteA Height_Sit
 ```
 
 ```bash
-# 首次或任意集群：先设置站点配置（或通过 --site 传入）
-export GWAS_SITE=/path/to/site.yaml
-/path/to/python3 gwas.py init height_01 /path/to/height.tsv --site "$GWAS_SITE"
+# 用同一参考面板分析新表型。完成后先看有效样本数。
+python3 gwas.py init height_01 /path/to/height.tsv --site /path/to/site.yaml
 ```
 
 批次名和研究名最多 100 个字符，使用英文字母、数字和下划线，非首位还可用 `.` 和 `-`。检查 `panel_samples`、每列的 `n_valid` 和 `excluded_observed`，确认性状、启用模型及研究范围。程序把所选列和生效参数分别写入 `runs/height_01/input/traits.tsv` 和 `runs/height_01/config/config.yaml`。请保留这两个文件原样。更换表型时使用新的批次名。
@@ -56,6 +55,7 @@ export GWAS_SITE=/path/to/site.yaml
 | Fast3 对照 | `--fast3-qtn` 在本版多位点组合上额外启用 Fast3，默认 `full`。原生历史对照需同时使用 `--fast3-qtn --fast3-calibration original`。若需复现旧结果请使用对应旧版与原配置 |
 | 方差求解对照 | `--finemap-solver original` 用原 SuSiE-inf 方差求解。默认 `profile`。选择矩估计时使用 `original` |
 | 精细定位方法对照 | 默认 `--finemap-mode matched`。单独建批时可用 `--finemap-mode wald` 复核逐位点 Wald 统计量与原始分型 LD 的组合 |
+| 停用 RicePilaf | 加 `--no-ricepilaf`，按三维证据独立评分和校正。非日本晴坐标须用与组装匹配的参考、注释和面板 |
 | 冻结性状方向与标签 | `--trait-meta trait_meta.tsv`，声明 `Direction`（`higher`/`lower`）供 Stage15 优异排名与综合评分使用 |
 | 自定义站点或面板 | `--site /path/to/site.yaml`（或环境变量 `GWAS_SITE`）与 `--panel /path/to/panel` |
 | 从新基因型建面板 | 同时指定 `--vcf /path/to/raw.vcf.gz --keep-samples /path/to/keep.txt`，跳过默认面板，执行 00 至 15 |
@@ -63,7 +63,7 @@ export GWAS_SITE=/path/to/site.yaml
 例如，下面这条命令新建一个带性状方向表、将 MAGMA 切换为串行的批次，需另行逐阶段提交。
 
 ```bash
-/path/to/python3 gwas.py init height_serial /path/to/height.tsv --site "$GWAS_SITE" --trait-meta examples/trait_meta.tsv --magma-mode serial
+python3 gwas.py init height_serial /path/to/height.tsv --site /path/to/site.yaml --trait-meta examples/trait_meta.tsv --magma-mode serial
 ```
 
 ## 3. 单独提交每个阶段
@@ -190,8 +190,8 @@ Stage15 在该作业内按性状并行，默认输出 300 dpi PNG 和带可编�
 
 ## 适用范围
 
-完整候选评分需要 GEMMA、rMVP MLM、MAGMA、SuSiE、SnpEff 和 RicePilaf。关闭这些必需模块会在初始化时报错，避免不同批次的四维评分含义改变。EMMAX 两种模式需要成对开关。LD 图和条件分析可分别关闭，关闭后不调度相应作业。MAGMA 和 SuSiE 默认均使用 GEMMA 的标记。MAGMA 可单独指定 `magma.source_model`。精细定位 `matched` 要求 `finemapping.susie_source_model` 为 `gemma_lmm`。若要比较其他来源须显式选择 `wald` 和已启用且提供标准误的单位点模型。条件模型基线固定来自 GEMMA。
+本版要求 GEMMA、rMVP MLM、MAGMA、SuSiE 和 SnpEff。默认四维评分还需要 RicePilaf 及对应的日本晴坐标资源。三维评分请在初始化时加 `--no-ricepilaf`，另建批次，重新做候选检验和校正。两套分数及 q 值不可混用。EMMAX 两种模式需要成对开关。LD 图和条件分析可分别关闭，关闭后不调度相应作业。MAGMA 和 SuSiE 默认均使用 GEMMA 的标记。MAGMA 可单独指定 `magma.source_model`。精细定位 `matched` 要求 `finemapping.susie_source_model` 为 `gemma_lmm`。若要比较其他来源须显式选择 `wald` 和已启用且提供标准误的单位点模型。条件模型基线固定来自 GEMMA。
 
 当前支持同一水稻参考体系下的定量性状宽表，包括外部已估计的 BLUP。重复测量长表需要预先整理。二分类专用模型、自动拟合 BLUP、自动 QEI 和跨物种分析不在本入口内。迁移到其他站点时用 `--site` 指定配置副本，并核对 Slurm 分区、账号、软件路径和参考数据。仓库和计算目录路径请避免空格与 shell 特殊字符。
 
-[站点准备](docs/portable-linux.md)和[版本说明](docs/release-4.8.1.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。
+[站点准备](docs/portable-linux.md)和[版本说明](docs/release-4.9.1.md)介绍面板要求、软件与测试方法。新批次只使用本版目录。

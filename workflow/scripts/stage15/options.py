@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+from workflow.genome_meta import parse_rice_chrom
+
 
 def items(value):
     parts = value if isinstance(value, list) else str(value).split(",")
@@ -87,7 +89,7 @@ def nonnegative(raw):
     return value
 
 
-def custom_loci(raw, names, default_kb):
+def custom_loci(raw, names, default_kb, chrom_map=None):
     if not raw:
         return []
     from .genome import LENGTH
@@ -103,18 +105,18 @@ def custom_loci(raw, names, default_kb):
         else:
             parts = str(entry).split(":")
             is_trait = len(parts) > 2 and parts[0] in names
-            if (is_trait and len(parts) == 3 and re.fullmatch(r"chr(?:[1-9]|1[0-2])", parts[0], re.I)
+            if (is_trait and len(parts) == 3 and parse_rice_chrom(parts[0], chrom_map)
                     and parts[1].isdigit() and 1 <= int(parts[1]) <= 12):
                 raise ValueError(f"Ambiguous locus {entry}. Use 2:3:120 for all traits or Chr2:Chr3:120 for one")
             if is_trait and len(parts) == 3 and parts[1].isdigit() and int(parts[1]) > 12:
-                is_trait = not re.fullmatch(r"chr(?:[1-9]|1[0-2])", parts[0], re.I)
+                is_trait = not parse_rice_chrom(parts[0], chrom_map)
             selected = [parts.pop(0)] if is_trait else names
         if len(parts) not in (2, 3) or not set(selected) <= set(names):
             raise ValueError(f"Use [Trait:]Chr:Position[:kb]: {entry}")
-        chrom = int(parts[0].lower().removeprefix("chr"))
+        chrom = parse_rice_chrom(parts[0], chrom_map)
         bp = int(parts[1])
         kb = int(parts[2]) if len(parts) == 3 else default_kb
-        if not 1 <= chrom <= 12 or not 1 <= bp <= LENGTH[chrom] or kb <= 0:
+        if chrom is None or not 1 <= bp <= LENGTH[chrom] or kb <= 0:
             raise ValueError(f"Invalid rice locus: {entry}")
         result.extend((t, chrom, bp, kb) for t in selected)
     if len(set(result)) != len(result):
@@ -122,7 +124,7 @@ def custom_loci(raw, names, default_kb):
     return result
 
 
-def choices(raw, names, enabled):
+def choices(raw, names, enabled, chrom_map=None):
     unknown = set(raw) - {f.name for f in fields(Choices)}
     if unknown:
         raise ValueError(f"Unknown Stage 15 settings: {sorted(unknown)}")
@@ -183,9 +185,9 @@ def choices(raw, names, enabled):
     if isinstance(opts.loci, list):
         for d in opts.loci:
             if isinstance(d, dict) and d.get("label"):
-                for spec in custom_loci([d], opts.traits, opts.window_kb):
+                for spec in custom_loci([d], opts.traits, opts.window_kb, chrom_map):
                     opts.locus_labels[spec] = str(d["label"])
-    opts.loci = custom_loci(opts.loci, opts.traits, opts.window_kb)
+    opts.loci = custom_loci(opts.loci, opts.traits, opts.window_kb, chrom_map)
     opts.higher = subset(opts.higher, opts.traits, "higher") if opts.higher else []
     opts.lower = subset(opts.lower, opts.traits, "lower") if opts.lower else []
     if set(opts.higher) & set(opts.lower):

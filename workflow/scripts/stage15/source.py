@@ -24,8 +24,9 @@ from workflow.tables import table, source_labels, gene_labels
 def configuration(run):
     file = run/"config/config.yaml"
     cfg = yaml.safe_load(file.read_bytes())
-    if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in ("4.4.0", "4.5.0", *V46_SOURCES):
-        raise ValueError("Unsupported source version. Provide a complete 4.4.0, 4.5.0, 4.6.0, 4.6.0-rc.2, 4.7.0 or current batch.")
+    supported = ("4.4.0", "4.5.0", *V46_SOURCES)
+    if not isinstance(cfg, dict) or cfg.get("pipeline_version") not in supported:
+        raise ValueError("Unsupported source version. Supported batches: " + ", ".join(supported))
     if (run.parent.name != "runs" or cfg["project_dir"] != str(run.parent.parent)
             or cfg["output_dir"] != str(run/"output") or file.is_symlink()):
         raise ValueError("Source paths disagree with the original batch")

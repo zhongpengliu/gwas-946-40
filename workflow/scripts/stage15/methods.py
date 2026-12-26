@@ -161,8 +161,8 @@ def evidence(batch):
     window = f"{int(g['gene_up_bp']) // 1000}/{int(g['gene_down_bp']) // 1000} kb"
     version = c.get("pipeline_version", VERSION)
     if version in V49_SOURCES:
-        cn_rule = "按基因区间中点距内部切口的净距选定单一收敛主窗，并记录不同窗口的第一维判定差异。"
-        en_rule = ("A single converged window was selected by the gene interval midpoint's interior-cut clearance. "
+        cn_rule = "按含上下游扩展的基因区间中点距内部切口的净距选定单一收敛主窗，并记录不同窗口的第一维判定差异。"
+        en_rule = ("A single converged window was selected by the extended gene interval midpoint's interior-cut clearance. "
                    "Disagreements in dimension one were flagged separately.")
     elif version == "4.8.1":
         cn_rule = "从收敛且有可用位点的窗口中，按第一维是否得分、可信集成员资格和最大 PIP 依次优先选择一个证据窗口。"
@@ -172,6 +172,8 @@ def evidence(batch):
         cn_rule = "跨收敛窗口汇总基因范围内的位点，分别取最大 PIP 及是否有任一位点进入可信集。"
         en_rule = ("Variants in each gene interval were pooled across converged windows. "
                    "Maximum PIP and any credible-set membership were evaluated separately.")
+    tie_cn = "再按基因编号排序" if version in V49_SOURCES else "保留原始录入次序"
+    tie_en = "by gene ID" if version in V49_SOURCES else "in input order"
     dims = 4 if use_rp else 3
     criteria = (f"PIP ≥ {g['dim1_pip_min']}, MAGMA P < {g['dim2_magma_p_max']}, "
                 f"rMVP MLM P < {g['dim3_mlm_p_max']}")
@@ -180,12 +182,12 @@ def evidence(batch):
     cn += (f"\n\nMAGMA 使用 {mag['source_model']} 的 P 值，执行方式为 {mag['mode']}，上下游窗口为 {window}。"
            f"{'' if use_rp else '本批未启用 RicePilaf。'}非转座元件基因按 {dims} 项证据等权计分（0–{dims} 分）。"
            f"判据为 {criteria}。{cn_rule}可信集成员也可获得第一维分数。第三项限 SnpEff 高或中等影响变异。"
-           f"按总分、可用 PIP、MAGMA P{'、RicePilaf 分数' if use_rp else ''}和基因编号排序，每区间最多选 {limit} 个。")
+           f"按总分、可用 PIP、MAGMA P{'、RicePilaf 分数' if use_rp else ''}排序。仍并列时{tie_cn}，每区间最多选 {limit} 个。")
     en += (f"\n\nMAGMA used {mag['source_model']} P values in {mag['mode']} mode with {window} upstream/downstream windows. "
            f"{'Non-transposon' if use_rp else 'With RicePilaf disabled, non-transposon'} genes received one point per dimension "
            f"(0–{dims} points) under {criteria}. {en_rule} Credible-set membership also qualified for dimension one. "
            "Dimension three required a high- or moderate-impact SnpEff variant. Genes were ordered by total points, "
-           f"eligible PIP, MAGMA P{', RicePilaf score' if use_rp else ''} and gene ID, retaining up to {limit} per interval.")
+           f"eligible PIP, MAGMA P{', RicePilaf score' if use_rp else ''}. Remaining ties were resolved {tie_en}, retaining up to {limit} per interval.")
     if c["models"]["remmax"]:
         if version == "4.8.1" or version in V49_SOURCES:
             cn += " 收敛模型中仅 Bonferroni 命中计为正式互作，BH 命中仅作探索性报告。"

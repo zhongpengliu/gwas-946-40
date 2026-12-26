@@ -234,13 +234,16 @@ def index(batch, atlas, qc_rows, dest):
     scope = scope_text(batch.coverage, len(qc_rows))
     warnings = locus_warnings(dest)
     if not atlas.has_subspecies:
-        warnings.append("没有亚种/分组注释，亚群等位基因分化表为空；ADMIXTURE 群体结构分组单独显示。")
+        warnings.append("没有可用的亚种注释。分化分析采用 ADMIXTURE 分组，每对亚群在该位点均需至少 20 份有效分型。")
+    unknown_hubs = sum(r.get("REMMAX_Hub_Warn") == "NOT_RECORDED" for r in qc_rows)
+    if unknown_hubs:
+        warnings.append(f"源批次有 {unknown_hubs} 个所选性状未记录 REMMAX BH 集中度。不能据此判断是否存在高频互作位点，详见 S1。")
     if not atlas.known:
         warnings.append("没有已知基因参考表，未分类为新基因。")
     if batch.coverage[0]["Correction_Scope"] != "COMPLETE":
         warnings.append("计划内候选校正未完成。BH_Planned 为空，合并全部计划批次后再作判读。")
     if any(r["Direction"] == "increasing" for r in qc_rows):
-        warnings.append("未指定育种方向的列（Direction=increasing）仅输出数值升高方向的描述性等位基因计分，不会生成 Top20_Accessions / Table_S6_Top20 优异材料榜单，亦不计入 Composite_Score；如需优异材料筛选请通过 --trait-meta / --higher / --lower 声明 higher 或 lower。")
+        warnings.append("未声明育种方向的性状仅按数值升高作描述性计分，不进入 Top20_Accessions、Table_S6_Top20 或 Composite_Score。可通过 --trait-meta、--higher 或 --lower 声明方向。")
     if batch.mode != "matched":
         warnings.append("本批为 Wald 对照模式。请和配套计算分开解读。")
     for t in opts.traits:
@@ -255,8 +258,6 @@ def index(batch, atlas, qc_rows, dest):
         summary = batch.summaries[t]
         if summary.get("REMMAX_Hub_Warn") == "Yes":
             warnings.append(f"{t} · REMMAX BH 存在 Hub 膨胀提示（{summary.get('REMMAX_Top_Hub')} 占 {summary.get('REMMAX_Top_Hub_Share', 0)*100:.1f}%），BH 仅作探索性参考。")
-        if summary.get("REMMAX_Hub_Warn") == "NOT_RECORDED":
-            warnings.append(f"{t} · 源批次没有记录 REMMAX BH 集中度，不能据此判断是否存在高频互作位点。")
         warnings.extend(fit_warnings(t, summary))
         if summary.get("Fast3_Scale_Change")=="YES":
             warnings.append(f"{t} · Fast3 在配对尺度对照下出现不同的求解状态。正式计算沿用原尺度，详见 S1。")

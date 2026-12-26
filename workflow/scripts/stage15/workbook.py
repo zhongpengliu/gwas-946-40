@@ -14,7 +14,7 @@ def cell_value(field, val):
     if len(text) > 32767:
         raise ValueError(f"Value would be truncated by Excel in {field}")
     if field in ("Taxa", "Code", "Name", "Z编号", "品种名", "Subspecies", "Subpop", "Label",
-                 "Group", "Known_Symbol", "Trait", "Rank_Label", "Study", "Batch") or field.endswith(("_ID", "SNP")):
+                 "Group", "Group_A", "Group_B", "Known_Symbol", "Trait", "Rank_Label", "Study", "Batch") or field.endswith(("_ID", "SNP")):
         return text
     if re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
         n = float(text)

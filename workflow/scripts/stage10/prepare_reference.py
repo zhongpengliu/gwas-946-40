@@ -7,7 +7,8 @@ import sys
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from workflow.genome_meta import parse_rice_chrom, read_chrom_map, require_nuclear_chromosomes
+from workflow.genome_meta import (indexed_chromosomes, parse_rice_chrom, read_chrom_map,
+                                  read_fasta_sizes, require_nuclear_chromosomes)
 
 
 def copy_fasta(source, target, cmap, native):
@@ -40,7 +41,8 @@ def copy_fasta(source, target, cmap, native):
     return sizes
 
 
-def copy_gff(source, target, cmap, native, sizes):
+def mapped_gff(source, cmap, native, sizes):
+    """Stage 00 checks the same records that Stage 10 will send to SnpEff."""
     names, genes = {}, set()
 
     def sequence(raw, start, stop):
@@ -52,11 +54,11 @@ def copy_gff(source, target, cmap, native, sizes):
             raise ValueError(f"GFF3 entry outside FASTA: {raw} {start}-{stop}")
         return name, c
 
-    with source.open() as inp, target.open("x") as out:
+    with source.open() as inp:
         for n, line in enumerate(inp, 1):
             if line.startswith("##FASTA"):
                 break  # The separately declared FASTA is the sequence source.
-            if line.startswith("##sequence-region "):
+            if line.startswith(("##sequence-region ", "##sequence-region\t")):
                 flag, raw, start, stop = line.split()
                 name, _ = sequence(raw, start, stop)
                 line = f"{flag} {name} {start} {stop}\n"
@@ -68,17 +70,31 @@ def copy_gff(source, target, cmap, native, sizes):
                 if c and fields[2] == "gene":
                     genes.add(c)
                 line = "\t".join(fields)
-            out.write(line)
+            yield line
     missing = sorted(set(native) - genes)
     if missing:
         raise ValueError(f"No GFF3 genes on chromosomes {missing}. Check chrom_map and the annotation.")
+
+
+def validate_reference(fasta, gff, cmap, native):
+    """Reject missing or incompatible annotations without writing any copies."""
+    require_nuclear_chromosomes(native)
+    sizes = read_fasta_sizes(fasta, verify=True)
+    names = indexed_chromosomes(sizes, cmap)
+    require_nuclear_chromosomes(names)
+    lengths = {c: sizes.pop(raw) for c, raw in names.items()}
+    sizes.update({native[c]: size for c, size in lengths.items()})
+    for _ in mapped_gff(gff, cmap, native, sizes):
+        pass
+    return lengths
 
 
 def prepare(fasta, gff, cmap, native, target):
     require_nuclear_chromosomes(native)
     target.mkdir(parents=True, exist_ok=False)
     sizes = copy_fasta(fasta, target/"sequences.fa", cmap, native)
-    copy_gff(gff, target/"genes.gff", cmap, native, sizes)
+    with (target/"genes.gff").open("x") as out:
+        out.writelines(mapped_gff(gff, cmap, native, sizes))
     for c, name in sorted(native.items()):
         print(f"Chr{c}\t{name}\t{sizes[name]}")
 

@@ -284,15 +284,27 @@ for result in independent_probes(conda_jobs):
     record_environment(*result)
 
 sys.path.insert(0, str(Path(cfg["project_dir"])))
-from workflow.genome_meta import (is_nipponbare_coordinate_system, read_fasta_chrom_lengths,
-                                  require_nuclear_chromosomes)
+from workflow.genome_meta import indexed_chromosomes, is_nipponbare_coordinate_system, read_chrom_map
+from workflow.scripts.stage10.prepare_reference import validate_reference
 ref_lengths = {}
 try:
-    ref_lengths = read_fasta_chrom_lengths(inp.get("ref_fasta"), inp.get("chrom_map"), verify=True)
-    require_nuclear_chromosomes(ref_lengths)
+    cmap = read_chrom_map(inp["chrom_map"])
+    expected = {c: name for name, c in cmap.items()}
+    native = {int(c): name for c, name in cfg.get("panel_contigs", {}).get("clean", expected).items()}
+    ref_lengths = validate_reference(Path(inp["ref_fasta"]), Path(inp["ref_gff3"]), cmap, native)
     record("input", "reference_lengths", True, str(ref_lengths))
-except (OSError, ValueError) as error:
+except (KeyError, OSError, ValueError) as error:
     record("input", "reference_lengths", False, str(error))
+
+if "vcf" in inp and not cfg.get("panel_dir"):
+    try:
+        import pysam
+        with pysam.TabixFile(inp["vcf"], index=str(tbi)) as raw:
+            contigs = indexed_chromosomes(raw.contigs, read_chrom_map(inp["chrom_map"]))
+        expected = {int(c): name for c, name in cfg["panel_contigs"]["keep"].items()}
+        record("input", "vcf_contigs", contigs == expected, f"VCF={contigs} chrom_map={expected}")
+    except (ImportError, KeyError, OSError, ValueError) as error:
+        record("input", "vcf_contigs", False, str(error))
 
 if use_ricepilaf:
     nb_ok, nb_detail = is_nipponbare_coordinate_system(ref_lengths)
